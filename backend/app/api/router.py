@@ -54,6 +54,7 @@ from app.core.security import (
     optional_current_user,
     require_admin,
     require_enrolled_admin,
+    require_display_snapshot_sync,
     require_private_access,
     session_cookie_name,
 )
@@ -69,6 +70,8 @@ from app.services.auth_service import (
 from app.services.board_service import BoardService
 from app.services.dashboard_service import DashboardService
 from app.services.decision_board_service import DecisionBoardRefreshBusy, DecisionBoardService
+from app.services.display_snapshot_contract import DisplaySnapshotContractError
+from app.services.display_snapshot_service import DisplaySnapshotService
 from app.services.demo_service import DemoService
 from app.services.holding_import_service import (
     HoldingImportConflict,
@@ -93,6 +96,10 @@ from app.services.task_service import TaskBusyError, TaskExecutionError, TaskSer
 
 router = APIRouter(prefix="/api")
 private_router = APIRouter(dependencies=[Depends(require_private_access)])
+internal_router = APIRouter(
+    prefix="/internal",
+    dependencies=[Depends(require_display_snapshot_sync)],
+)
 _USER_SCOPED_EVENT_TYPES = frozenset({"holdings.updated", "report.generated", "portfolio.optimization.completed"})
 
 
@@ -1219,4 +1226,57 @@ async def events(
     )
 
 
+
+
+@internal_router.post("/display-snapshot")
+def upsert_display_snapshot(
+    payload: Annotated[dict[str, Any], Body()],
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    response: Response,
+) -> dict[str, Any]:
+    """Accept a local-compute display envelope and overwrite the latest mirror."""
+    response.headers["Cache-Control"] = "private, no-store"
+    try:
+        result = DisplaySnapshotService(settings).upsert_latest(db, payload)
+        db.commit()
+        return result
+    except DisplaySnapshotContractError as exc:
+        db.rollback()
+        detail = str(exc)
+        code = status.HTTP_413_REQUEST_ENTITY_TOO_LARGE if "max_bytes" in detail else status.HTTP_422_UNPROCESSABLE_ENTITY
+        raise HTTPException(status_code=code, detail=detail) from None
+
+
+@internal_router.get("/display-snapshot")
+def get_internal_display_snapshot(
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    response: Response,
+) -> dict[str, Any]:
+    response.headers["Cache-Control"] = "private, no-store"
+    payload = DisplaySnapshotService(settings).read_latest(db)
+    if payload is None:
+        raise HTTPException(status_code=404, detail="display snapshot mirror not found")
+    return payload
+
+
+@private_router.get("/display-snapshot")
+def get_display_snapshot(
+    db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    response: Response,
+) -> dict[str, Any]:
+    """Logged-in read of the mirrored display snapshot (remote display path)."""
+    response.headers["Cache-Control"] = "private, no-store"
+    payload = DisplaySnapshotService(settings).read_latest(db)
+    if payload is None:
+        raise HTTPException(
+            status_code=404,
+            detail="display snapshot mirror not found; waiting for local compute sync",
+        )
+    return payload
+
+
+router.include_router(internal_router)
 router.include_router(private_router)

@@ -248,3 +248,29 @@ def optional_current_user(
     if not settings.auth_enabled:
         return None
     return require_current_user(request)
+
+
+async def require_display_snapshot_sync(
+    settings: Annotated[Settings, Depends(get_settings)],
+    authorization: Annotated[str | None, Header()] = None,
+    x_display_snapshot_token: Annotated[str | None, Header(alias="X-Display-Snapshot-Token")] = None,
+) -> None:
+    """Authenticate machine push/pull for display-snapshot mirrors only.
+
+    Uses DISPLAY_SNAPSHOT_SYNC_TOKEN (Bearer or dedicated header). Soft-fails with
+    503 when the token is not configured so operators get a clear signal.
+    """
+
+    if not settings.display_snapshot_sync_configured:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="display snapshot sync is not configured (set DISPLAY_SNAPSHOT_SYNC_TOKEN)",
+        )
+    expected = settings.display_snapshot_sync_token.get_secret_value().strip()
+    supplied = _extract_bearer(authorization) or (x_display_snapshot_token or "").strip()
+    if not supplied or not hmac.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="missing or invalid display snapshot sync token",
+            headers={"WWW-Authenticate": "Bearer"},
+        )

@@ -1817,6 +1817,43 @@ class EventLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+
+class DisplaySnapshotMirror(Base):
+    """Single-slot overwrite mirror for local-compute → remote-display sync.
+
+    Exactly one logical row (slot_key='latest') holds the current display envelope.
+    Raw bars and heavy caches are never stored here.
+    """
+
+    __tablename__ = "display_snapshot_mirrors"
+    __table_args__ = (
+        CheckConstraint(
+            "freshness IN ('fresh', 'stale', 'missing', 'degraded', 'unknown')",
+            name="ck_display_snapshot_mirrors_freshness",
+        ),
+        CheckConstraint(
+            "slot_key = 'latest'",
+            name="ck_display_snapshot_mirrors_slot_latest",
+        ),
+        CheckConstraint(
+            "byte_size >= 0",
+            name="ck_display_snapshot_mirrors_byte_size",
+        ),
+    )
+
+    slot_key: Mapped[str] = mapped_column(String(32), primary_key=True)
+    schema_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_snapshot_id: Mapped[str | None] = mapped_column(String(64))
+    source_host: Mapped[str] = mapped_column(String(64), nullable=False, default="local_compute")
+    source_label: Mapped[str | None] = mapped_column(String(128))
+    generated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    synced_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    freshness: Mapped[str] = mapped_column(String(16), nullable=False, default="unknown")
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    byte_size: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    payload_json: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False, default=dict)
+
+
 class ReportArtifact(Base):
     __tablename__ = "report_artifacts"
 

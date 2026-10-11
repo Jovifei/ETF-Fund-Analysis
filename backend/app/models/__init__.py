@@ -13,6 +13,7 @@ from app.models.entities import (
     DecisionBoardProvisionalInput,
     DecisionBoardSlotRun,
     DecisionBoardSnapshot,
+    DisplaySnapshotMirror,
     EtfShareScale,
     EventLog,
     ForecastSnapshot,
@@ -47,7 +48,7 @@ from app.workspace.models import (
 
 __all__ = [
     "Instrument", "AuthUser", "AuthSession", "AuthBootstrapGuard", "AnalysisRun",
-    "AgentReviewCandidate", "DailyBar", "DecisionBoardSnapshot",
+    "AgentReviewCandidate", "DailyBar", "DecisionBoardSnapshot", "DisplaySnapshotMirror",
     "DecisionBoardProvisionalInput", "DecisionBoardSlotRun", "QuoteSnapshot",
     "MarketContextRegistry", "MarketContextSnapshot", "IndicatorSnapshot",
     "ForecastSnapshot", "CalibrationProfile", "SignalSnapshot", "Holding",
