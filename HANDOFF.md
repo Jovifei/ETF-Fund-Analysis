@@ -101,3 +101,7 @@ Hub revision本轮WinError10061连接拒绝，没有上报成功；草稿 `hub-p
 ## 浏览器认证部署契约
 
 生产保持`AUTH_ENABLED=true`、持久`DATABASE_URL`、`AUTO_CREATE_SCHEMA=false`、HTTPS `AUTH_COOKIE_SECURE=true`；首次管理员由`auth-bootstrap-admin`初始化。已有用户与持仓保留，不把展示库当账户库，不回显凭据。
+
+## 历史备注（2026-10-22，仅存档）
+
+PR [#49](https://github.com/Jovifei/ETF-Fund-Analysis/pull/49) 于 2026-10-16 合并后，2026-10-22 只读远端核验记录当时 main 与调度候选均为 `3d1ab1696653403cab2f6942495a1abc0e8c5dfb`（tree `bd59fa1acc2ca50e9564e8f40e0109a77e0c86e2`），当时「候选未归主线、最终 CI 未结束」等说法属合并前记录。该轮只核对源码、PR 与 CI，未重跑应用测试、未部署、未接触真实数据库，不构成生产验收或当前运行身份证明。当前源码与生产状态以本文最新记录为准；精确 SHA 的 CI 核验见 [STATUS.md](STATUS.md)。
