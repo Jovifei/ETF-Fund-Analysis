@@ -9,6 +9,11 @@ from app.workspace.shadow_bundle import canonical
 from test_receiver_admission import candidate
 
 
+# Synthetic capacity headroom for growing acceptance-history pointers and
+# their temporary atomic replacements. Runtime quota/accounting is unchanged.
+ROLLING_METADATA_HEADROOM = 8 * 1024
+
+
 def watch_atomic_peak(domain, monkeypatch):
     peaks = []
     native = os.replace
@@ -30,7 +35,8 @@ def test_single_request_keeps_rolling_under_fixed_peak_budget(tmp_path, monkeypa
     value["manifest"]["parts_hashes"] = compute_parts_hashes(value["parts"])
     # Both committed pointers now carry bounded acceptance history. Reserve its
     # real temporary peak; the explicit generation cap still forces collection.
-    store = LocalDisplayStore(tmp_path, max_bytes=3 * len(canonical(value)) + 8192, max_generations=3)
+    store = LocalDisplayStore(tmp_path, max_bytes=3 * len(canonical(value)) + ROLLING_METADATA_HEADROOM,
+                              max_generations=3)
     peaks = watch_atomic_peak(store.domain, monkeypatch)
     for sequence in range(1, 12):
         item = deepcopy(value)
@@ -86,7 +92,7 @@ def test_chunk_commit_reclaims_old_cache_without_discounting_staged_bytes(tmp_pa
     value["parts"]["overview"]["padding"] = "x" * 4096
     value["manifest"]["parts_hashes"] = compute_parts_hashes(value["parts"])
     domain = SyncDomain(tmp_path / "sync", roots=(tmp_path / "display",),
-                        max_bytes=4 * len(canonical(value)) + 8192 + 1024)
+                        max_bytes=4 * len(canonical(value)) + ROLLING_METADATA_HEADROOM + 1024)
     store = LocalDisplayStore(tmp_path / "display", domain=domain, max_generations=3)
     peaks = watch_atomic_peak(domain, monkeypatch)
     for sequence in range(1, 4):
