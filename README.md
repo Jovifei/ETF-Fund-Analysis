@@ -11,8 +11,9 @@
 | 当前可用情况与阻塞 | [STATUS](STATUS.md) |
 | 启动与正常访问 | [QUICKSTART](QUICKSTART.md) |
 | 工程接手 | [HANDOFF](HANDOFF.md) |
-| 数据流与安全边界 | [架构](docs/ARCHITECTURE.md) |
+| 数据流与安全边界 | [架构](docs/contracts/ARCHITECTURE.md) |
 | 产品下一步 | [路线](docs/PROJECT_MASTER_ROADMAP.md) |
+| 提交流程与错误记录 | [维护手册](OPERATIONS.md) |
 | 专业合同、证据与历史 | [文档地图](docs/README.md) |
 
 ## 已有功能

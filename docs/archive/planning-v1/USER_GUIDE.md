@@ -1,4 +1,4 @@
-> **历史基础合同保留**：本文描述旧 main 基础或历史路线；本次 Vue/P0–P4 新增实现、实际测试与未完成项以 [DELIVERY_P0_P4.md](DELIVERY_P0_P4.md) 为准。算法真实性/安全限制继续有效。
+> 历史资料。当前启动入口见 [QUICKSTART.md](../../../QUICKSTART.md)。旧版 Vue/P0–P4 的实现、测试和未完成项见 [DELIVERY_P0_P4.md](../../DELIVERY_P0_P4.md)。
 
 # 使用说明（本地研究看板）
 
@@ -42,7 +42,7 @@ FTShare 不是必填 Token，也不是演示数据源。应用只重实现固定
 不执行第三方 Skill，不接受前端自定义 URL/工具名，默认 `FTSHARE_ENABLED=false`、
 `FTSHARE_QUALIFICATION=unverified`。运行有界资格探测并人工确认服务许可、额度、缓存和再分发条款后，
 才可将两项配置成 `true` / `qualified`；否则应用跳过 FTShare，失败不会静默回退 Mock。操作和当前证据见
-[`docs/FTSHARE_PROVIDER.md`](contracts/FTSHARE_PROVIDER.md)。
+[FTShare 供应商合同](../../contracts/FTSHARE_PROVIDER.md)。
 
 ### Tushare 要不要付钱
 

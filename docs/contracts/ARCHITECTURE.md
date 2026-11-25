@@ -37,4 +37,4 @@ UNKNOWN、research_only、actionable=false、not_calibrated保持；许可/PIT/�
 
 生产AUTH_ENABLED=true、持久DATABASE_URL、AUTO_CREATE_SCHEMA=false、AUTH_COOKIE_SECURE=true；auth-bootstrap-admin初始化，浏览器正常登录。不读取或回显.env/Token/Cookie/密码。先备份、精确验证和复审，再可回滚发布；不直接写生产库。
 
-详见 [文档地图](README.md)、[调度合同](contracts/LOCAL_CADENCE_V1.md)、[报价路由合同](contracts/QUOTE_ROUTE_DEFERRAL_V2.md)。
+详见 [文档地图](../README.md)、[调度合同](LOCAL_CADENCE_V1.md)、[报价路由合同](QUOTE_ROUTE_DEFERRAL_V2.md)。
