@@ -233,7 +233,7 @@ class NotificationQueue:
             row=db.execute("SELECT id FROM messages WHERE event_key=?",(event_key,)).fetchone()
             return row["id"] if row else None
 
-    def send_one(self, transport, *, recipient_id, now, enabled=False):
+    def send_one(self, transport, *, recipient_id, now, enabled=False, slots=None):
         now = _time(now)
         if enabled is not True:
             return {"state":"DISABLED"}
@@ -243,19 +243,23 @@ class NotificationQueue:
         try:
             with self._transaction() as db:
                 rows = db.execute("SELECT * FROM messages WHERE attempts<? AND (state='READY' OR (state='FAILED' AND retryable=1 AND retry_at<=?)) ORDER BY created_at,id", (MAX_ATTEMPTS,now.isoformat())).fetchall()
-                row = next((r for r in rows if json.loads(r["binding"])["recipient_id"] == recipient_id), None)
+                row,invalid_result=None,None
+                for candidate in rows:
+                    binding=json.loads(candidate["binding"])
+                    if binding["recipient_id"]!=recipient_id or slots is not None and binding["slot"] not in slots:
+                        continue
+                    expired=(binding["session"]<now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+                        or binding.get("expires_at") is not None and now>=_time(datetime.fromisoformat(binding["expires_at"])))
+                    actual=digest({"subject":candidate["subject"],"body":candidate["body"],"binding":binding})
+                    reason="notification_expired" if expired else "payload_integrity_failed" if actual!=candidate["payload_hash"] else None
+                    if reason:
+                        db.execute("UPDATE messages SET state='FAILED',retryable=0,reason=? WHERE id=?",(reason,candidate["id"]))
+                        invalid_result={"state":"FAILED","notification_id":candidate["id"],"reason":reason}
+                        continue
+                    row=candidate
+                    break
                 if row is None:
-                    return {"state":"IDLE"}
-                binding=json.loads(row["binding"])
-                expired=(binding["session"]<now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
-                    or binding.get("expires_at") is not None and now>=_time(datetime.fromisoformat(binding["expires_at"])))
-                if expired:
-                    db.execute("UPDATE messages SET state='FAILED',retryable=0,reason='notification_expired' WHERE id=?",(row["id"],))
-                    return {"state":"FAILED","notification_id":row["id"],"reason":"notification_expired"}
-                actual=digest({"subject":row["subject"],"body":row["body"],"binding":binding})
-                if actual!=row["payload_hash"]:
-                    db.execute("UPDATE messages SET state='FAILED',retryable=0,reason='payload_integrity_failed' WHERE id=?",(row["id"],))
-                    return {"state":"FAILED","notification_id":row["id"],"reason":"payload_integrity_failed"}
+                    return invalid_result or {"state":"IDLE"}
                 db.execute("UPDATE messages SET state='SENDING',attempts=attempts+1,reason=NULL,last_attempt_at=? WHERE id=?", (now.isoformat(),row["id"]))
             message = Notification(row["id"],row["subject"],row["body"],json.loads(row["binding"]),now)
             state, retryable, reason = "ACCEPTED", False, None

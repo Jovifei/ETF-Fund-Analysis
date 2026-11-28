@@ -152,3 +152,155 @@ def test_main_forces_utf8_stdio_before_printing(cli,tmp_path,monkeypatch):
     assert out.reconfigure_calls==[{"encoding":"utf-8"}]
     assert err.reconfigure_calls==[{"encoding":"utf-8"}]
     assert "CONFIG_REQUIRED" in "".join(out.written)
+
+
+def test_main_preview_only_selected_eod_slot_reads_settlement(cli,tmp_path,monkeypatch,capsys):
+    from types import SimpleNamespace
+    cli=cli()
+    (tmp_path/".local-live").touch()
+    observed=[]
+    at=AT.replace(hour=10,minute=0)
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):return at.astimezone(tz) if tz else at.replace(tzinfo=None)
+    class Analysis:
+        analyze=None
+        def __init__(self,*args,**kwargs):pass
+        def __enter__(self):return self
+        def __exit__(self,*args):pass
+    def read(root,session,slot,*identity):
+        observed.append((session,slot))
+        return None
+    monkeypatch.setattr(cli,"datetime",Clock)
+    monkeypatch.setattr(cli,"read_delivery",read)
+    monkeypatch.setattr("app.services.analysis_service.AnalysisService",Analysis)
+    monkeypatch.setattr("app.services.trading_calendar_service.TradingCalendarService.decision",
+                        lambda self,day:SimpleNamespace(verified=True,is_trade_day=True))
+    assert cli.main(["preview","--root",str(tmp_path),"--code-sha","a"*40,
+                     "--config-hash","b"*64,"--slots","18:00"])==0
+    result=json.loads(capsys.readouterr().out)
+    assert observed==[("2026-10-26","17:40")]
+    assert [(x["slot"],x["kind"]) for x in result["notices"]]==[("18:00","status")]
+    assert result["deliveries"]==[]
+
+
+def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(cli,tmp_path,packet,monkeypatch):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig
+    from app.workspace.local_display_contract import compute_parts_hashes
+    cli=cli()
+    at=AT.replace(hour=10,minute=0)
+    bundle,receipt=packet
+    generated=at-timedelta(minutes=15)
+    bundle["manifest"].update(generated_at=generated.isoformat(),expires_at=(at+timedelta(hours=1)).isoformat(),
+        input_observation={"contract_version":"settled-daily-research-input-v1","type":"settled_daily_research",
+            "basis":"settled_daily_bars","source_session":"2026-10-26","scope_hash":digest(["510300.SH"]),
+            "is_realtime":False,"source_qualification":"UNKNOWN","actionable":False,
+            "calibration_status":"not_calibrated","daily_input_hash":"d"*64,
+            "quote_batch_hash":"e"*64,"quote_task_hash":"f"*64})
+    bundle["parts"]["overview"]["generated_at"]=generated.isoformat()
+    bundle["parts"]["details"]["510300.SH"]["daily_as_of"]="2026-10-26"
+    bundle["manifest"]["parts_hashes"]=compute_parts_hashes(bundle["parts"])
+    receipt.update(bundle_id=digest(bundle["manifest"]),manifest_hash=digest(bundle["manifest"]),
+                   received_at=(generated+timedelta(minutes=1)).isoformat())
+    seed(tmp_path,bundle,receipt)
+    with sqlite3.connect(tmp_path/"state"/"schedule.sqlite3") as db:
+        db.execute("UPDATE attempts SET slot_id='2026-10-26 17:40',finished_at=?",(receipt["received_at"],))
+    queue=NotificationQueue(tmp_path)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    recipient=config.recipient_id
+    for days in range(1,5):
+        queue.enqueue(subject="ETF研究状态",body="合成过期状态",now=at-timedelta(days=1),
+            binding={"session":(at-timedelta(days=days)).date().isoformat(),"slot":"18:00","kind":"status","generation":None,
+                     "bundle_id":None,"recipient_id":recipient})
+    other=queue.enqueue(subject="ETF研究状态",body="另一个档位",now=at-timedelta(minutes=1),
+        binding={"session":"2026-10-26","slot":"14:30","kind":"status","generation":None,
+                 "bundle_id":None,"recipient_id":recipient})
+    corrupt=queue.enqueue(subject="ETF研究状态",body="合成损坏状态",now=at-timedelta(minutes=1),
+        binding={"session":"2026-10-26","slot":"18:00","kind":"late","generation":6,
+                 "bundle_id":"d"*64,"recipient_id":recipient})
+    with queue._transaction() as db:
+        db.execute("UPDATE messages SET body='tampered' WHERE id=?",(corrupt,))
+    sent=[]
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:lambda message:sent.append(message))
+    args=dict(now=at,code_sha="a"*40,config_hash="b"*64,slots=("18:00",),calendar_verified=True)
+    result=cli.dispatch(tmp_path,**args)
+    assert len(sent)==1 and sent[0].binding["session"]=="2026-10-26"
+    assert sent[0].binding["slot"]=="18:00" and sent[0].binding["kind"]=="eod"
+    assert sent[0].binding["generation"]==7 and sent[0].binding["bundle_id"]==receipt["bundle_id"]
+    rows=NotificationQueue(tmp_path).summary()
+    assert len([r for r in rows if r["state"]=="FAILED" and r["reason"]=="notification_expired" and r["attempts"]==0])==4
+    assert next(r for r in rows if r["notification_id"]==corrupt)["reason"]=="payload_integrity_failed"
+    assert next(r for r in rows if r["notification_id"]==other)["state"]=="READY"
+    assert len([r for r in rows if r["state"]=="ACCEPTED" and r["attempts"]==1])==1
+    assert result["queued"]==1
+    assert cli.dispatch(tmp_path,**args)["queued"]==0 and len(sent)==1
+
+
+@pytest.mark.parametrize("slots",[(),("14:50",),("18:00","18:00")])
+def test_invalid_slot_selection_is_rejected_before_queue_or_configuration(cli,tmp_path,slots,monkeypatch):
+    cli=cli()
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:pytest.fail("invalid selection must not load configuration"))
+    with pytest.raises(ValueError,match="notification slots"):
+        cli.dispatch(tmp_path,now=AT,code_sha="a"*40,config_hash="b"*64,slots=slots)
+    assert list(tmp_path.iterdir())==[]
+
+
+@pytest.mark.parametrize("outcome",["accepted","rejected","ambiguous"])
+def test_dispatch_limits_actual_transport_attempts_even_when_unsuccessful(cli,tmp_path,monkeypatch,outcome):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig,DeliveryRejected
+    cli=cli()
+    (tmp_path/".local-live").touch()
+    at=AT.replace(hour=10,minute=0)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    queue=NotificationQueue(tmp_path)
+    identifiers=[]
+    for index,(slot,kind) in enumerate([*( (slot,"status") for slot in cli.MAIL_SLOTS ),("18:00","late")]):
+        identifiers.append(queue.enqueue(subject="ETF研究状态",body="合成发送额度",now=at-timedelta(seconds=10-index),
+            binding={"session":"2026-10-26","slot":slot,"kind":kind,
+                     "generation":None if kind=="status" else 7,"bundle_id":None if kind=="status" else "d"*64,
+                     "recipient_id":config.recipient_id}))
+    sent=[]
+    def transport(message):
+        sent.append(message.notification_id)
+        if outcome=="rejected":raise DeliveryRejected(retryable=True)
+        if outcome=="ambiguous":raise TimeoutError("synthetic unknown result")
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:transport)
+    result=cli.dispatch(tmp_path,now=at,code_sha="a"*40,config_hash="b"*64,calendar_verified=True)
+    assert sent==identifiers[:4] and len(result["deliveries"])==4
+    rows={row["notification_id"]:row for row in NotificationQueue(tmp_path).summary()}
+    assert rows[identifiers[4]]["state"]=="READY" and rows[identifiers[4]]["attempts"]==0
+    expected={"accepted":"ACCEPTED","rejected":"FAILED","ambiguous":"AMBIGUOUS"}[outcome]
+    assert all(rows[identifier]["state"]==expected and rows[identifier]["attempts"]==1 for identifier in identifiers[:4])
+
+
+@pytest.mark.skipif(sys.platform!="win32",reason="Windows task action contract")
+@pytest.mark.parametrize("slots",[("18:00",),("11:40","14:30","14:45","18:00")])
+def test_registration_preview_passes_selected_slots_without_registering(tmp_path,slots):
+    import shutil,subprocess
+    shell=shutil.which("pwsh") or shutil.which("powershell")
+    assert shell
+    root=Path(__file__).resolve().parents[2]
+    (tmp_path/".local-live").touch()
+    def quote(value):return "'"+str(value).replace("'","''")+"'"
+    command="""
+$ErrorActionPreference='Stop'
+function Get-TimeZone { [pscustomobject]@{Id='China Standard Time'} }
+function Get-ScheduledTask { param($TaskName,$ErrorAction) $null }
+function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) $global:captured=$Argument; [pscustomobject]@{Arguments=$Argument} }
+function New-ScheduledTaskTrigger { param([switch]$Daily,$At) [pscustomobject]@{At=$At} }
+function New-ScheduledTaskSettingsSet { param($MultipleInstances,$ExecutionTimeLimit) [pscustomobject]@{Enabled=$true} }
+function Register-ScheduledTask { throw 'must never register a task in this test' }
+"""
+    command+="& "+quote(root/"scripts"/"register_local_notification_task.ps1")
+    command+=" -Python "+quote(sys.executable)+" -Workspace "+quote(root)+" -LocalRoot "+quote(tmp_path)
+    command+=" -Slots @("+",".join(quote(slot) for slot in slots)+")\n"
+    command+="$global:captured | ConvertTo-Json -Compress\n"
+    result=subprocess.run([shell,"-NoProfile","-NonInteractive","-Command",command],capture_output=True,text=True,timeout=30)
+    assert result.returncode==0,result.stderr
+    arguments=json.loads(result.stdout.splitlines()[-1])
+    assert arguments.endswith(" --slots "+" ".join(slots))
+    assert "PREVIEW ONLY" in result.stdout and "Registered DISABLED" not in result.stdout

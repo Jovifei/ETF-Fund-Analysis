@@ -90,6 +90,8 @@ def read_delivery(root,session,slot,code_sha,config_hash):
 
 def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slots=MAIL_SLOTS,
              calendar_verified=None,analyzer=None,consumer=None):
+    if not slots or len(set(slots))!=len(slots) or any(slot not in MAIL_SLOTS for slot in slots):
+        raise ValueError("supported unique notification slots required")
     root=owned_root(root)
     if (now.tzinfo is None or not re.fullmatch(r"[a-f0-9]{40}",code_sha)
             or not re.fullmatch(r"[a-f0-9]{64}",config_hash)):
@@ -161,7 +163,7 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
         if not dry_run and config is not None:
             for _ in range(4):
                 item=queue.send_one(SMTPTransport(config),recipient_id=recipient_id,now=now,
-                                    enabled=policy["enabled"] and policy["owner_confirmed"])
+                                    enabled=policy["enabled"] and policy["owner_confirmed"],slots=slots)
                 deliveries.append(item)
                 if item["state"] in {"DISABLED","IDLE","BUSY"}:
                     break
@@ -181,6 +183,7 @@ def main(argv=None):
     parser.add_argument("--root",required=True)
     parser.add_argument("--code-sha")
     parser.add_argument("--config-hash")
+    parser.add_argument("--slots",nargs="+",choices=MAIL_SLOTS,default=MAIL_SLOTS)
     parser.add_argument("--enable",action="store_true")
     parser.add_argument("--overwrite",action="store_true")
     parser.add_argument("--confirm-owner-switchover",action="store_true")
@@ -221,7 +224,7 @@ def main(argv=None):
                     chash = "0" * 64
             with AnalysisService(settings) as service:
                 result=dispatch(args.root,now=datetime.now(timezone.utc),code_sha=sha,
-                    config_hash=chash,dry_run=args.command=="preview",analyzer=service.analyze)
+                    config_hash=chash,dry_run=args.command=="preview",analyzer=service.analyze,slots=args.slots)
         print(json.dumps(result,ensure_ascii=False))
         return 1 if result["state"] in {"CONFIG_REQUIRED","CALENDAR_UNKNOWN"} else 0
     except Exception as exc:

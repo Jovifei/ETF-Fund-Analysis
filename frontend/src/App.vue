@@ -9,7 +9,7 @@ import { useSession } from './stores/session'
 import { api, errorText } from './lib/api'
 import type { Status } from './lib/types'
 import { olderThan } from './lib/format'
-import { drawerFocusTargets } from './lib/navigationFocus'
+import { moveDrawerFocus } from './lib/navigationFocus'
 const session = useSession(), route = useRoute(), router = useRouter(), sidebar = ref('expanded'), mobileOpen = ref(false), status = ref<Status | null>(null), notice = ref(''), reduced = ref(false)
 const groups = [
   { title: '日常研究', items: [{ path: '/', label: '市场总览', icon: LayoutDashboard }, { path: '/analysis', label: 'ETF 分析', icon: ChartCandlestick }, { path: '/watchlist', label: '我的自选', icon: Star }, { path: '/holdings', label: '我的持仓', icon: BriefcaseBusiness }] },
@@ -26,7 +26,7 @@ function breakpointChanged(event: MediaQueryListEvent | MediaQueryList) {
 }
 watch(mobileOpen, async value => {
   document.body.classList.toggle('mobile-navigation-open', value && narrow.value)
-  if (value) { restoreFocus = document.activeElement as HTMLElement; await nextTick(); document.querySelector<HTMLElement>('.sidebar a')?.focus() }
+  if (value) { restoreFocus = document.querySelector<HTMLElement>('.mobile-menu') ?? document.activeElement as HTMLElement; await nextTick(); document.querySelector<HTMLElement>('.sidebar a')?.focus() }
   else { await nextTick(); if (restoreFocus?.isConnected) restoreFocus.focus(); restoreFocus = null }
 })
 async function loadPreferences() {
@@ -47,14 +47,10 @@ function escape(event: KeyboardEvent) {
   if (event.key === 'Escape') mobileOpen.value = false
   if (event.key !== 'Tab' || !mobileOpen.value) return
   const aside = document.querySelector<HTMLElement>('.sidebar')
-  const focusable = aside ? drawerFocusTargets(aside) : []
-  const first = focusable[0], last = focusable.at(-1)
-  if (!first || !last) return
-  if (event.shiftKey && (document.activeElement === first || !focusable.includes(document.activeElement as HTMLElement))) { event.preventDefault(); last.focus() }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+  if (aside && moveDrawerFocus(aside, event.shiftKey)) event.preventDefault()
 }
 watch(() => route.fullPath, () => { mobileOpen.value = false; notice.value = '' })
-watch(() => session.authenticated, value => { if (value) { void readStatus(); void loadPreferences() } })
+watch(() => session.authenticated, value => { if (value) { void readStatus(); void loadPreferences() } }, { immediate: true })
 watch([() => session.ready, () => session.authenticated, () => route.path], () => {
   if (!session.ready) return
   const isAuth = ['/login','/register'].includes(route.path)
@@ -68,7 +64,7 @@ let timer: ReturnType<typeof setInterval> | undefined
 onMounted(async () => { if (typeof window.matchMedia==='function') {
   narrowQuery=window.matchMedia('(max-width:680px)');breakpointChanged(narrowQuery)
   narrowQuery.addEventListener('change',breakpointChanged)
-} try { const saved = localStorage.getItem('etf-workspace-sidebar'); if (saved && ['expanded', 'compact', 'hidden'].includes(saved)) sidebar.value = saved } catch {} window.addEventListener('workspace-preferences', applyPreferences); window.addEventListener('session-expired', expire); window.addEventListener('keydown', escape); await session.load(); await readStatus(); timer = setInterval(() => { if (!document.hidden) void readStatus() }, 60000) })
+} try { const saved = localStorage.getItem('etf-workspace-sidebar'); if (saved && ['expanded', 'compact', 'hidden'].includes(saved)) sidebar.value = saved } catch {} window.addEventListener('workspace-preferences', applyPreferences); window.addEventListener('session-expired', expire); window.addEventListener('keydown', escape); await session.load(); timer = setInterval(() => { if (!document.hidden) void readStatus() }, 60000) })
 onBeforeUnmount(() => { narrowQuery?.removeEventListener('change',breakpointChanged);document.body.classList.remove('mobile-navigation-open'); clearInterval(timer); window.removeEventListener('workspace-preferences', applyPreferences); window.removeEventListener('session-expired', expire); window.removeEventListener('keydown', escape) })
 </script>
 <template>

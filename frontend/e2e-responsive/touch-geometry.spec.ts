@@ -5,7 +5,11 @@ import { test, expect, type Page, type TestInfo } from '@playwright/test'
 // Its initial DPR fallback may remain supersampled until the observer redraws.
 // Compare complete width/height pairs for either documented renderer path,
 // never accept arbitrary dimensions or mix axes from different paths.
-test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+test.use({
+  viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, hasTouch: true,
+  // Firefox supports injected touch events but not mobile layout emulation.
+  isMobile: async ({ browserName }, use) => { await use(browserName !== 'firefox') },
+})
 type Measurement = { probe: boolean; width: number; height: number; expectedWidth: number; expectedHeight: number; estimatedWidth: number; estimatedHeight: number;
   cssWidth: number; cssHeight: number; hostWidth: number; hostHeight: number; dpr: number; basis: string }
 
@@ -66,13 +70,20 @@ async function canvasFitsHost(page: Page, info: TestInfo, stage: string) {
   })).toBeLessThanOrEqual(1)
 }
 
-test('touch controls and orientation preserve chart sizing at DPR 2', async ({ page }, info) => {
+test('touch controls and orientation preserve chart sizing at DPR 2', async ({ page, browserName }, info) => {
   const errors: string[] = [], writes: string[] = []
   page.on('pageerror', e => errors.push(e.message))
   page.on('request', r => { if (r.method() === 'POST' && new URL(r.url()).pathname.startsWith('/api/')) writes.push(new URL(r.url()).pathname) })
   await page.goto('/etf/512480.SH')
-  expect(await page.evaluate(() => navigator.maxTouchPoints)).toBeGreaterThan(0)
-  expect(await page.evaluate(() => devicePixelRatio)).toBe(2)
+  const maxTouchPoints = await page.evaluate(() => navigator.maxTouchPoints)
+  if (browserName === 'chromium') expect(maxTouchPoints).toBeGreaterThan(0)
+  await page.evaluate(() => {
+    ;(window as any).__etfTrustedTouchStarts = 0
+    document.addEventListener('touchstart', event => {
+      if (event.isTrusted) (window as any).__etfTrustedTouchStarts++
+    }, { passive: true })
+  })
+  expect(await page.evaluate(() => devicePixelRatio)).toBeCloseTo(2, 6)
   const viewport = await page.locator('meta[name="viewport"]').getAttribute('content')
   expect(viewport).toContain('width=device-width')
   expect(viewport).not.toMatch(/user-scalable\s*=\s*no|maximum-scale\s*=\s*1(?:[,\s]|$)/i)
@@ -107,6 +118,9 @@ test('touch controls and orientation preserve chart sizing at DPR 2', async ({ p
     await canvasFitsHost(page, info, `${viewport.width}x${viewport.height}`)
   }
   await page.getByTestId('chart-reset').tap()
+  const trustedTouchStarts = await page.evaluate(() => (window as any).__etfTrustedTouchStarts as number)
+  expect(trustedTouchStarts).toBeGreaterThanOrEqual(5)
+  await info.attach('input-mode', { body: JSON.stringify({ input: 'emulated-touch', maxTouchPoints, trustedTouchStarts, mobileLayoutEmulation: browserName !== 'firefox' }), contentType: 'application/json' })
   await page.getByTestId('etf-chart').screenshot({ path: info.outputPath('touch-dpr2-chart.png') })
   expect(errors).toEqual([])
   expect(writes).toEqual([])
