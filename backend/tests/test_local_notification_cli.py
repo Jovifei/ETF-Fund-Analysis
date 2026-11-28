@@ -5,6 +5,7 @@ import json,sqlite3,sys
 import pytest
 from app.workspace.shadow_bundle import digest
 from test_local_digest import packet as packet
+from test_local_digest import settled_packet as settled_packet
 from test_local_digest import AT
 
 @pytest.fixture
@@ -184,24 +185,11 @@ def test_main_preview_only_selected_eod_slot_reads_settlement(cli,tmp_path,monke
     assert result["deliveries"]==[]
 
 
-def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(cli,tmp_path,packet,monkeypatch):
+def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(cli,tmp_path,settled_packet,monkeypatch):
     from app.workspace.local_notifications import NotificationQueue,SMTPConfig
-    from app.workspace.local_display_contract import compute_parts_hashes
     cli=cli()
     at=AT.replace(hour=10,minute=0)
-    bundle,receipt=packet
-    generated=at-timedelta(minutes=15)
-    bundle["manifest"].update(generated_at=generated.isoformat(),expires_at=(at+timedelta(hours=1)).isoformat(),
-        input_observation={"contract_version":"settled-daily-research-input-v1","type":"settled_daily_research",
-            "basis":"settled_daily_bars","source_session":"2026-10-26","scope_hash":digest(["510300.SH"]),
-            "is_realtime":False,"source_qualification":"UNKNOWN","actionable":False,
-            "calibration_status":"not_calibrated","daily_input_hash":"d"*64,
-            "quote_batch_hash":"e"*64,"quote_task_hash":"f"*64})
-    bundle["parts"]["overview"]["generated_at"]=generated.isoformat()
-    bundle["parts"]["details"]["510300.SH"]["daily_as_of"]="2026-10-26"
-    bundle["manifest"]["parts_hashes"]=compute_parts_hashes(bundle["parts"])
-    receipt.update(bundle_id=digest(bundle["manifest"]),manifest_hash=digest(bundle["manifest"]),
-                   received_at=(generated+timedelta(minutes=1)).isoformat())
+    bundle,receipt=settled_packet
     seed(tmp_path,bundle,receipt)
     with sqlite3.connect(tmp_path/"state"/"schedule.sqlite3") as db:
         db.execute("UPDATE attempts SET slot_id='2026-10-26 17:40',finished_at=?",(receipt["received_at"],))
@@ -236,6 +224,92 @@ def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(
     assert len([r for r in rows if r["state"]=="ACCEPTED" and r["attempts"]==1])==1
     assert result["queued"]==1
     assert cli.dispatch(tmp_path,**args)["queued"]==0 and len(sent)==1
+
+
+@pytest.mark.parametrize("outcome",["accepted","ambiguous","interrupted","rejected"])
+def test_eod_status_blocks_late_package_new_batch_and_restart(cli,tmp_path,settled_packet,monkeypatch,outcome):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig,DeliveryRejected
+    from app.workspace.local_digest import build_digest
+    cli=cli()
+    (tmp_path/".local-live").touch()
+    at=AT.replace(hour=10,minute=0)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    sent=[]
+    def transport(message):
+        sent.append(message)
+        if len(sent)==1 and outcome=="ambiguous":raise TimeoutError("synthetic unknown outcome")
+        if len(sent)==1 and outcome=="interrupted":raise KeyboardInterrupt()
+        if len(sent)==1 and outcome=="rejected":raise DeliveryRejected(retryable=True)
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:transport)
+    args=dict(code_sha="a"*40,config_hash="b"*64,slots=("18:00",),calendar_verified=True)
+    if outcome=="interrupted":
+        with pytest.raises(KeyboardInterrupt):cli.dispatch(tmp_path,now=at,**args)
+    else:cli.dispatch(tmp_path,now=at,**args)
+    assert len(sent)==1 and sent[0].binding["kind"]=="status"
+    before=NotificationQueue(tmp_path).summary()
+    expected_state={"accepted":"ACCEPTED","ambiguous":"AMBIGUOUS","interrupted":"AMBIGUOUS","rejected":"FAILED"}[outcome]
+    assert len(before)==1 and before[0]["state"]==expected_state
+    bundle,receipt=settled_packet
+    seed(tmp_path,bundle,receipt)
+    for sequence in (7,8):
+        bundle["manifest"]["sequence"]=sequence
+        receipt.update(sequence=sequence,bundle_id=digest(bundle["manifest"]),manifest_hash=digest(bundle["manifest"]))
+        path=tmp_path/"outbox"/f"bundle_{sequence}.json"
+        path.write_text(json.dumps(bundle),encoding="utf-8")
+        path.with_suffix(".receipt.json").write_text(json.dumps(receipt),encoding="utf-8")
+        with sqlite3.connect(tmp_path/"state"/"schedule.sqlite3") as db:
+            db.execute("UPDATE attempts SET slot_id='2026-10-26 17:40',bundle_file=?,sequence=?,receipt=?,finished_at=?",
+                       (path.name,sequence,json.dumps(receipt),receipt["received_at"]))
+        loaded=cli.read_delivery(tmp_path,"2026-10-26","17:40","a"*40,"b"*64)
+        assert loaded[0]["manifest"]["sequence"]==loaded[1]["sequence"]==sequence
+        assert loaded[1]["bundle_id"]==digest(loaded[0]["manifest"])==receipt["bundle_id"]
+        observed_at=at+timedelta(minutes=sequence-6)
+        qualified=build_digest(bundle=loaded[0],receipt=loaded[1],session="2026-10-26",slot="18:00",kind="eod",
+            recipient_id=config.recipient_id,now=observed_at,expected_code_sha="a"*40,expected_config_hash="b"*64)
+        assert qualified.binding["generation"]==sequence and qualified.binding["bundle_id"]==receipt["bundle_id"]
+        result=cli.dispatch(tmp_path,now=observed_at,**args)
+        assert result["queued"]==0 and len(sent)==(2 if outcome=="rejected" else 1)
+        if outcome=="rejected":
+            assert (sent[0].notification_id,sent[0].subject,sent[0].body,sent[0].binding)==(
+                sent[1].notification_id,sent[1].subject,sent[1].body,sent[1].binding)
+            rows=NotificationQueue(tmp_path).summary()
+            assert len(rows)==1 and rows[0]["notification_id"]==before[0]["notification_id"]
+            assert rows[0]["state"]=="ACCEPTED" and rows[0]["attempts"]==2
+        else:
+            assert NotificationQueue(tmp_path).summary()==before
+    assert {p.name for p in (tmp_path/"outbox").glob("bundle_*.json") if not p.name.endswith(".receipt.json")}=={"bundle_7.json","bundle_8.json"}
+
+
+@pytest.mark.parametrize("ready_before_deadline",[True,False])
+def test_intraday_first_send_before_deadline_or_status_without_late_resend(cli,tmp_path,packet,monkeypatch,ready_before_deadline):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig
+    from app.workspace.local_digest import build_digest
+    cli=cli()
+    (tmp_path/".local-live").touch()
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    sent=[]
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    args=dict(code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
+    assert cli.dispatch(tmp_path,now=AT.replace(minute=31),**args)["queued"]==0 and sent==[]
+    if not ready_before_deadline:
+        result=cli.dispatch(tmp_path,now=AT.replace(minute=40),**args)
+        assert result["queued"]==1 and len(sent)==1 and sent[0].binding["kind"]=="status"
+    bundle,receipt=packet
+    seed(tmp_path,bundle,receipt)
+    observed_at=AT.replace(minute=39 if ready_before_deadline else 41)
+    qualified=build_digest(bundle=bundle,receipt=receipt,session="2026-10-26",slot="14:30",
+        kind="normal" if ready_before_deadline else "late",recipient_id=config.recipient_id,now=observed_at,
+        expected_code_sha="a"*40,expected_config_hash="b"*64)
+    assert qualified.binding["generation"]==7 and qualified.binding["bundle_id"]==receipt["bundle_id"]
+    result=cli.dispatch(tmp_path,now=observed_at,**args)
+    assert result["queued"]==(1 if ready_before_deadline else 0)
+    assert len(sent)==1 and sent[0].binding["kind"]==("normal" if ready_before_deadline else "status")
+    assert cli.dispatch(tmp_path,now=AT.replace(minute=42),**args)["queued"]==0 and len(sent)==1
+    assert len(NotificationQueue(tmp_path).summary())==1
 
 
 @pytest.mark.parametrize("slots",[(),("14:50",),("18:00","18:00")])

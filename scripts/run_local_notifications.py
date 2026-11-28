@@ -125,7 +125,7 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
             if local<planned:
                 continue
             base_binding={"session":session,"slot":slot,"kind":"eod" if slot=="18:00" else "normal","recipient_id":recipient_id}
-            if queue.event_id(base_binding):
+            if queue.event_id(base_binding) or queue.event_id({**base_binding,"kind":"status"}):
                 continue
             source_slot="17:40" if slot=="18:00" else slot
             failure_reason="data_not_ready"
