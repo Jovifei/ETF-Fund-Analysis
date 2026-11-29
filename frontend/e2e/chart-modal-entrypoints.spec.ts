@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test'
+import { openLegacyDecisionBoard } from './legacy-decision-board'
 
 async function paneHeight(chart: Locator) {
   const canvas = chart.locator('canvas').first()
@@ -67,8 +68,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 720 }
 }
 
 test('Overview index K-line compact surface opens the same dialog', async ({ page }, info) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: '查看沪深300历史数据' }).click()
+  await page.goto('/#market-pulse')
+  await page.getByRole('button', { name: /沪深300.*查看指数 K 线/ }).click()
   const chart = page.locator('.market-context-detail [data-testid=etf-chart]')
   await openFromCompactChart(page, chart, 'overview-index', info)
 })
@@ -84,7 +85,7 @@ test('global search to ETF Detail retains chart-surface modal entry', async ({ p
 
 test('original-board row uses its real parent navigation contract then opens the shared chart dialog', async ({ page }, info) => {
   await page.goto('/')
-  const frame = page.frameLocator('iframe[title="原版 ETF 决策快照"]')
+  const frame = await openLegacyDecisionBoard(page)
   await frame.locator('#searchInput').fill('512480')
   const row = frame.locator('.decision-data-row[data-code="512480.SH"]').first()
   await expect(row).toBeVisible()

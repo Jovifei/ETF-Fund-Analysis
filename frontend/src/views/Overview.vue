@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onActivated, onDeactivated, ref, nextTick } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onDeactivated, ref, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { RefreshCw } from 'lucide-vue-next'
 import { useQuery } from '../lib/query'
@@ -9,17 +9,23 @@ import { api, errorText } from '../lib/api'
 import { num, pct, direction, stamp, record, numeric } from '../lib/format'
 import { useSession } from '../stores/session'
 import OriginalDecisionBoard from '../components/OriginalDecisionBoard.vue'
+import DeferredContent from '../components/DeferredContent.vue'
 import Badge from '../components/Badge.vue'
-import EtfChart from '../components/EtfChart.vue'
 import TaskProgress from '../components/TaskProgress.vue'
-import OutlookPanel from '../components/OutlookPanel.vue'
 import PageState from '../components/PageState.vue'
 import DataHealth from '../components/DataHealth.vue'
 import ContextReadStatus from '../components/ContextReadStatus.vue'
-import SectorDrawer, { type SectorItem } from '../components/SectorDrawer.vue'
+import type { SectorItem } from '../components/SectorDrawer.vue'
 import UsMarketsResearchCard, { type UsMarketsReadView } from '../components/UsMarketsResearchCard.vue'
 import type { ChartData, ContextReadView, DataJob } from '../lib/types'
 defineOptions({ name: 'MarketOverview' })
+const EtfChart = defineAsyncComponent(() => import('../components/EtfChart.vue'))
+const OutlookPanel = defineAsyncComponent(() => import('../components/OutlookPanel.vue'))
+const SectorDrawer = defineAsyncComponent(() => import('../components/SectorDrawer.vue'))
+const outlookOpened = ref(false)
+function openOutlook(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) outlookOpened.value = true
+}
 type IndexChart = ChartData & {summary?:{price:number|null;change_ratio:number|null;source_time:string|null}}
 // Keep this list aligned with the bounded index-history provider contract.
 const INDEX_HISTORY_CONTEXTS = new Set(['cn-shanghai-composite', 'cn-csi300', 'cn-csi-all'])
@@ -36,6 +42,7 @@ const hs300Ratio = useQuery<{status:string;reason?:string;items?:Record<string,u
 const sectors = useQuery<Record<string, unknown>>(()=>captured('/api/workspace/sectors'))
 const discovery = useQuery<Record<string, unknown>>(()=>snapshot.data.value&&!localMode.value?'/api/workspace/discovery':null)
 const indexCache=useQuery<ContextReadView>(()=>captured('/api/workspace/indexes'))
+const layoutReady=computed(()=>!!board.value?.layoutReady && !snapshot.loading.value && !market.loading.value && !usMarkets.loading.value && !sectors.loading.value && !indexCache.loading.value && !hs300Ratio.loading.value)
 const indexHistoryAvailable = computed(() => !localMode.value && market.data.value?.index_history_available !== false)
 const contextCards = computed(() => {
   const items=(Array.isArray(market.data.value?.latest_view)?market.data.value!.latest_view:[]).map(record).filter(x=>['index','tradable_proxy'].includes(String(x.context_kind)))
@@ -60,6 +67,11 @@ function openContext(item: Record<string, unknown>) {
   if (item.is_tradable_proxy && code) { void router.push(withGeneration(`/etf/${encodeURIComponent(code)}`,generation.value)); return }
   if (!indexHistoryAvailable.value) return
   selectedContextId.value = String(item.context_id ?? '')
+}
+function openContextWithSpace(event: KeyboardEvent, item: Record<string, unknown>) {
+  if (!indexHistoryAvailable.value && !(item.is_tradable_proxy && item.display_code)) return
+  event.preventDefault()
+  openContext(item)
 }
 async function syncIndex() {
   if (!canSync.value || !indexHistoryAvailable.value || !selectedIndexSupported.value) return
@@ -100,37 +112,37 @@ async function syncDiscovery() {
 async function reload() { await snapshot.reload(); await Promise.all([market.reload(), usMarkets.reload(), hs300Ratio.reload(), sectors.reload(), discovery.reload(), board.value?.reload(), contextHistory.reload(), indexCache.reload(), dataHealth.value?.reload()]) }
 async function refreshVisible() { await snapshot.refresh(); return Promise.all([market.refresh(), usMarkets.refresh(), hs300Ratio.refresh(), sectors.refresh(), discovery.refresh(), board.value?.refresh(), contextHistory.refresh(), indexCache.refresh(), dataHealth.value?.reload()]) }
 useVisibleRefresh(refreshVisible)
-let scrollY = 0
+let savedScroll: number | null = null
 onActivated(async () => {
   await nextTick()
-  if (!route.hash) window.scrollTo(0, scrollY)
+  if (!route.hash && savedScroll !== null) window.scrollTo(0, savedScroll)
 })
-onDeactivated(() => { scrollY = window.scrollY })
+onDeactivated(() => { savedScroll = window.scrollY })
 async function recompute(){if(busy.value)return;busy.value=true;error.value='';try{const r=await api<{job:DataJob}>('/api/workspace/data-jobs',{method:'POST',body:{task:'recompute',request_key:crypto.randomUUID()}});activeTasks.value=[r.job.job_id];notice.value='已排队重算已存历史：不重新取行情，不调用模型。完成后点击重新读取；可在设置查看任务。'}catch(e){error.value=errorText(e)}finally{busy.value=false}}
 </script>
-<template><section>
+<template><section :data-overview-layout="layoutReady ? 'ready' : 'pending'">
   <div class="page-heading"><div><p class="eyebrow">MARKET OVERVIEW / ETF</p><h1>市场总览</h1><p>A 股市场 → 行业 / 概念板块 → ETF 决策快照。所有分析都在同一工作站。</p></div>
     <button class="button" @click="reload"><RefreshCw :size="14"/>重新读取</button></div>
   <p v-if="snapshot.error.value" class="notice" role="alert">{{snapshot.error.value}}</p><nav class="section-tabs" aria-label="总览内容"><a href="#etf-decisions">ETF 决策快照</a><a href="#market-pulse">宏观与美股</a><a href="#market-boards">行业与概念</a><RouterLink to="/analysis">搜索全部 ETF / LOF</RouterLink></nav>
   <div v-if="route.query.mode === '1430'" class="notice warning-notice">14:30 为同一总览的研究模式，不是另一套动作。历史分钟验证尚未取得资格。</div>
   <p v-if="localMode" class="notice" data-testid="local-bundle-generation">网站只读展示 · 批次 {{generation??'尚未收到'}}{{snapshot.data.value?.is_stale?' · 已过期或历史版本':''}}；采集和计算在本机完成。<span v-if="!snapshotReady">尚无可消费批次，未回退其他数据源。</span></p>
-  <DataHealth v-if="canSync" ref="dataHealth"/>
   <p v-if="localMode && !snapshotReady" class="notice" role="status">尚无可消费批次；请在本机更新后主动重新读取。</p>
   <p v-if="market.error.value" data-testid="market-context-read-error" class="notice warning-notice" role="alert">市场上下文读取失败，保留同批次上次结果：{{market.error.value}}</p>
   <ContextReadStatus v-if="market.data.value?.read_contract" data-testid="market-context-status" :view="market.data.value"/>
 
   <!-- 1. PRIMARY HERO: ETF 决策快照矩阵 (Top Fold) -->
-  <section id="etf-decisions" class="etf-decisions-section">
-    <OriginalDecisionBoard ref="board" :generation="generation" :ready="snapshotReady"/>
+  <section class="etf-decisions-section">
+    <OriginalDecisionBoard ref="board" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
   </section>
+  <DataHealth v-if="canSync" ref="dataHealth"/>
 
   <!-- 2. 大盘与美股研究联动 -->
-  <section id="market-pulse" class="market-pulse-section">
+  <DeferredContent as="section" id="market-pulse" class="market-pulse-section" role="region" aria-label="宏观与美股" tabindex="0" :ready="layoutReady" :eager="route.hash === '#market-boards'" :estimated-height="2000">
     <UsMarketsResearchCard :view="usMarkets.data.value" :error="usMarkets.error.value"/>
-    <div class="cards market-context-cards"><article v-for="item in contextCards" :key="String(item.context_id)" class="stat-card market-context-card" :class="{interactive:indexHistoryAvailable || item.is_tradable_proxy && item.display_code}" :role="indexHistoryAvailable || item.is_tradable_proxy && item.display_code ? 'button' : undefined" :tabindex="indexHistoryAvailable || item.is_tradable_proxy && item.display_code ? 0 : undefined" :aria-label="indexHistoryAvailable || item.is_tradable_proxy && item.display_code ? `查看${item.label}历史数据` : undefined" @click="openContext(item)" @keydown.enter="openContext(item)"><div class="label">{{ item.label }}</div><div class="value">{{ num(item.observed_value) }} <span class="delta" :class="direction(numeric(item.today_pct_change))">{{ pct(numeric(item.today_pct_change) == null ? null : Number(item.today_pct_change)/100) }}</span></div><small>{{item.freshness==='historical'?(item.is_partial?'盘中日线未收盘':'最近历史收盘'):'最近观测'}} · {{ item.source ?? '尚未取得指数数据' }} · {{ record(item.display_time).precision === 'date_assumed' ? record(item.display_time).date_label : item.freshness === 'historical' && item.source_timestamp ? String(item.source_timestamp).slice(0,10) : stamp(item.source_timestamp) }} · {{ displayStatus(item) }}<small v-if="record(item.display_time).note">{{record(item.display_time).note}}</small></small><span class="small-note">{{ item.is_tradable_proxy && item.display_code ? '打开对应 ETF K 线' : indexHistoryAvailable ? '查看指数 K 线' : '本地展示包未发布指数历史' }}</span></article>
+    <div class="cards market-context-cards"><article v-for="item in contextCards" :key="String(item.context_id)" class="stat-card market-context-card" :class="{interactive:indexHistoryAvailable || item.is_tradable_proxy && item.display_code}" :role="indexHistoryAvailable || item.is_tradable_proxy && item.display_code ? 'button' : undefined" :tabindex="indexHistoryAvailable || item.is_tradable_proxy && item.display_code ? 0 : undefined" @click="openContext(item)" @keydown.enter="openContext(item)" @keydown.space="openContextWithSpace($event, item)"><div class="label">{{ item.label }}</div><div class="value">{{ num(item.observed_value) }} <span class="delta" :class="direction(numeric(item.today_pct_change))">{{ pct(numeric(item.today_pct_change) == null ? null : Number(item.today_pct_change)/100) }}</span></div><small>{{item.freshness==='historical'?(item.is_partial?'盘中日线未收盘':'最近历史收盘'):'最近观测'}} · {{ item.source ?? '尚未取得指数数据' }} · {{ record(item.display_time).precision === 'date_assumed' ? record(item.display_time).date_label : item.freshness === 'historical' && item.source_timestamp ? String(item.source_timestamp).slice(0,10) : stamp(item.source_timestamp) }} · {{ displayStatus(item) }}<small v-if="record(item.display_time).note">{{record(item.display_time).note}}</small></small><span class="small-note">{{ item.is_tradable_proxy && item.display_code ? '打开对应 ETF K 线' : indexHistoryAvailable ? '查看指数 K 线' : '本地展示包未发布指数历史' }}</span></article>
       <article v-if="!contextCards.length" class="stat-card"><div class="label">市场指数上下文</div><div class="value">{{ localMode ? '无上下文观察' : '待同步' }}</div><small>{{ market.error.value || '使用原有市场数据接入，不使用 ETF 样本冒充指数。' }}</small></article></div>
     <section v-if="indexHistoryAvailable && selectedContext" class="card market-context-detail" aria-live="polite"><div class="card-header"><div><h2>{{selectedContext.label}} · 指数 K 线</h2><small>最近历史收盘 {{num(contextHistory.data.value?.summary?.price)}} · {{pct(contextHistory.data.value?.summary?.change_ratio)}} · {{contextHistory.data.value?.source_as_of??'尚未同步'}}；不冒充今日实时</small></div><div class="actions"><button v-if="canSync && selectedIndexSupported" class="button small" :disabled="busy" @click="syncIndex">下载指数历史</button><button class="button small" @click="contextHistory.reload()">重新读取 K 线</button><button class="button small" @click="selectedContextId=''">关闭</button></div></div><p v-if="!selectedIndexSupported" class="notice" role="status">当前版本仅支持三个 A 股指数历史下载；该指数保留原有观测卡片，暂不提供 OHLC 缓存。</p><PageState :loading="contextHistory.loading.value" :error="contextHistory.error.value" :empty="!contextHistory.data.value?.available" title="指数历史尚未准备" :description="selectedIndexSupported ? '需要管理员下载真实开高低收数据。旧点位快照不拼成蜡烛图；下载失败保留已有历史。' : '当前版本暂不支持该指数的历史 OHLC 缓存；保留原有观测，不拼造蜡烛图。'" @retry="contextHistory.reload"><EtfChart v-if="contextHistory.data.value?.available" :data="contextHistory.data.value" :label="String(selectedContext.label)" @period="indexPeriod=$event"/></PageState></section>
-  </section>
+  </DeferredContent>
 
   <!-- 3. 市场宽度与沪深300被动比例 -->
   <section class="card section hs300-ratio-card" data-testid="hs300-ratio-card" aria-labelledby="hs300-ratio-heading"><div class="card-header"><div><h2 id="hs300-ratio-heading">沪深300 被动配置比例</h2><p>研究快照：ETF 市值 / 沪深300 成分股流通市值。仅用于研究上下文。</p></div><span class="small-note">不进入评分或仓位</span></div><div class="card-body"><div v-if="hs300Ratio.data.value?.status==='available'" class="hs300-ratio-grid"><article v-for="item in hs300Ratio.data.value.items" :key="String(item.numerator_basis)" class="hs300-ratio-item"><strong>{{ item.numerator_basis === 'aum_at_nav' ? '单位净值口径' : '收盘口径' }}</strong><span class="value">{{ typeof item.ratio === 'number' ? (item.ratio * 100).toFixed(3) + '%' : '—' }}</span><small>{{ item.trade_date }} · 滞后 {{ item.lag_days }} 天 · {{ item.observation_kind ?? '研究快照' }}</small></article></div><p v-else class="muted">{{ hs300Ratio.data.value?.reason === 'research_ratio_not_published' ? '本机展示包未发布该研究快照。' : '尚无可用研究快照；清单确认和收盘后采集完成后才会显示。' }}</p><small class="small-note">research_only=true · actionable=false · qualification=UNKNOWN · 未完成校准</small></div></section>
@@ -169,7 +181,7 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
 
   <!-- 5. 离线工具与预测边界 (Collapsible) -->
   <details v-if="canSync" class="card section"><summary class="card-header">优先准备 ETF 历史与存储检查</summary><div class="card-body"><p>目录可搜索不等于历史已下载。先预览最多30只，再确认加入研究池；按已知市场市值/成交额优先，未知规模排后。不会下载所有市场基金。</p><div class="toolbar"><label>每批 <input v-model.number="prepareLimit" type="number" min="1" max="30" style="width:80px"/></label><label>已知市值至少 <input v-model.number="prepareScale" type="number" min="0" max="1000" style="width:90px"/>亿元</label><button class="button" @click="previewHistory">预览历史准备清单</button></div><div v-if="plan"><p>{{plan.note}}</p><p v-for="item in plan.items" :key="item.ts_code">{{item.name}} {{item.ts_code}} · 已存 {{item.bars}} 根 · {{item.market_cap_cny==null?'市值未知':num(item.market_cap_cny/1e8)+'亿元'}}</p><button class="button primary" :disabled="!plan.codes.length" @click="prepareHistory">确认准备 {{plan.codes.length}} 只历史</button></div><p>当前数据库 {{bytes(storage.data.value?.database_bytes)}} · 已存日线 {{storage.data.value?.daily_bar_rows??'—'}} 条 · 应用所在文件系统可用 {{bytes(storage.data.value?.application_disk_free_bytes)}}</p><small>{{storage.data.value?.note}}。E盘归档使用 docs/HISTORY_STORAGE_V103.md 中的只读导出流程；不会同步正在运行的SQLite文件。</small><div v-if="!localMode" class="toolbar" style="margin-top: 12px;"><button class="button" :disabled="busy" @click="recompute">重算已存历史指标</button><span class="small-note">已有 K 线但决策快照为空：可先离线重算。单只基金数据不全，不影响其他标的；无历史时在 ETF 详情补齐。</span></div></div></details>
-  <details class="card section"><summary class="card-header">日／周／月预测的计算与边界</summary><div class="card-body"><OutlookPanel/></div></details>
+  <details class="card section" @toggle="openOutlook"><summary class="card-header">日／周／月预测的计算与边界</summary><div class="card-body"><OutlookPanel v-if="outlookOpened"/></div></details>
   <SectorDrawer v-if="drawerOpen" v-model="drawerOpen" :sector="selectedSector" :generation="generation" />
 </section></template>
 <style scoped>

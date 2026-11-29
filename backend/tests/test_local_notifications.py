@@ -2,7 +2,7 @@
 from datetime import datetime, timedelta, timezone
 import pytest
 
-AT = datetime(2026, 10, 26, 10, tzinfo=timezone.utc)
+AT = datetime(2026, 10, 26, 6, 30, tzinfo=timezone.utc)
 BINDING = {"session": "2026-10-26", "slot": "14:30", "kind": "normal", "generation": 7,
            "bundle_id": "a"*64, "recipient_id": "b"*64}
 
@@ -72,6 +72,76 @@ def test_crashed_claim_is_ambiguous_and_is_not_released_for_resend(tmp_path):
         q.send_one(crash, recipient_id="b"*64, now=AT, enabled=True)
     q=NotificationQueue(tmp_path)
     assert q.summary()[0]["state"] == "AMBIGUOUS"
+
+
+@pytest.mark.parametrize("kind", ["normal", "late"])
+def test_intraday_backlog_at_cutoff_or_legacy_late_never_sends(tmp_path, kind):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path)
+    identifier=enqueue(q,binding={**BINDING,"kind":kind})
+    result=q.send_one(lambda m:pytest.fail("closed slot must not send"),recipient_id="b"*64,
+                      now=AT+timedelta(minutes=10),enabled=True)
+    row=q.summary()[0]
+    assert result["state"]=="FAILED" and row["notification_id"]==identifier
+    assert row["attempts"]==0 and row["state"]=="FAILED"
+    assert q.send_one(lambda m:pytest.fail("closed slot must not retry"),recipient_id="b"*64,
+                      now=AT+timedelta(minutes=11),enabled=True)["state"]=="IDLE"
+
+
+def test_intraday_queue_waits_until_its_planned_time(tmp_path):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path);enqueue(q);sent=[]
+    assert q.send_one(sent.append,recipient_id="b"*64,now=AT-timedelta(seconds=1),enabled=True)["state"]=="IDLE"
+    assert sent==[] and q.summary()[0]["state"]=="READY"
+    assert q.send_one(sent.append,recipient_id="b"*64,now=AT,enabled=True)["state"]=="ACCEPTED"
+    assert len(sent)==1
+
+
+def test_definite_rejection_retry_crossing_cutoff_is_not_sent(tmp_path):
+    from app.workspace.local_notifications import NotificationQueue, DeliveryRejected
+    q=NotificationQueue(tmp_path);enqueue(q)
+    calls=[]
+    def rejected(message):
+        calls.append(message.notification_id)
+        raise DeliveryRejected(retryable=True)
+    assert q.send_one(rejected,recipient_id="b"*64,now=AT+timedelta(minutes=9),enabled=True)["state"]=="FAILED"
+    assert q.send_one(rejected,recipient_id="b"*64,now=AT+timedelta(minutes=10),enabled=True)["state"]=="FAILED"
+    assert len(calls)==1 and q.summary()[0]["attempts"]==1
+    assert q.send_one(rejected,recipient_id="b"*64,now=AT+timedelta(minutes=11),enabled=True)["state"]=="IDLE"
+
+
+def test_definite_rejection_retries_same_notice_inside_window(tmp_path):
+    from app.workspace.local_notifications import NotificationQueue, DeliveryRejected
+    q=NotificationQueue(tmp_path);identifier=enqueue(q);sent=[]
+    def transport(message):
+        sent.append((message.notification_id,message.subject,message.body,message.binding))
+        if len(sent)==1: raise DeliveryRejected(retryable=True)
+    assert q.send_one(transport,recipient_id="b"*64,now=AT+timedelta(minutes=2),enabled=True)["state"]=="FAILED"
+    assert q.send_one(transport,recipient_id="b"*64,now=AT+timedelta(minutes=3),enabled=True)["state"]=="ACCEPTED"
+    assert sent[0]==sent[1] and sent[0][0]==identifier
+    assert len(q.summary())==1 and q.summary()[0]["attempts"]==2
+
+
+def test_ambiguous_intraday_does_not_resend_after_cutoff(tmp_path):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path);enqueue(q);calls=[]
+    def uncertain(message):
+        calls.append(message.notification_id)
+        raise TimeoutError("synthetic")
+    assert q.send_one(uncertain,recipient_id="b"*64,now=AT+timedelta(minutes=9),enabled=True)["state"]=="AMBIGUOUS"
+    q=NotificationQueue(tmp_path)
+    assert q.send_one(uncertain,recipient_id="b"*64,now=AT+timedelta(minutes=10),enabled=True)["state"]=="IDLE"
+    assert len(calls)==1 and q.summary()[0]["state"]=="AMBIGUOUS"
+
+
+def test_clock_crossing_after_claim_does_not_call_transport(tmp_path):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path);enqueue(q)
+    times=iter([AT+timedelta(minutes=9,seconds=59),AT+timedelta(minutes=10)])
+    result=q.send_one(lambda m:pytest.fail("cutoff crossed before transport"),recipient_id="b"*64,
+                      now=AT,enabled=True,clock=lambda:next(times))
+    assert result["state"]=="FAILED"
+    assert q.summary()[0]["attempts"]==0
 
 
 def test_changed_recipient_cannot_consume_an_old_pending_message(tmp_path):

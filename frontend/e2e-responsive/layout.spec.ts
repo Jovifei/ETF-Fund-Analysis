@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
+import { openLegacyDecisionBoard } from '../e2e/legacy-decision-board'
 
 const screens = [[320, 720], [390, 844], [430, 932], [768, 1024],
   [1024, 768], [1440, 1050], [1920, 1080], [3840, 1920]] as const
@@ -20,10 +21,18 @@ for (const [width, height] of screens) {
         if (width <= 680) {
           await expect(page.getByTestId('mobile-decision-board')).toBeVisible()
           await expect(page.getByTestId('mobile-decision-row').first()).toBeVisible()
+          await page.getByTestId('mobile-decision-row').first().scrollIntoViewIfNeeded()
+          await expect(page.getByTestId('mobile-decision-row').first()).toBeInViewport()
+          await expect(page.getByTestId('mobile-decision-row').first()).toHaveAttribute('aria-busy', 'false')
           await expect(page.getByTestId('mobile-decision-row').first()).toContainText('历史收盘')
+          await expect(page.getByTestId('mobile-decision-row').first().locator('.mobile-price-pair').first()).toBeVisible()
+          await page.getByTestId('mobile-decision-row').first().locator('.mobile-price-pair').first().scrollIntoViewIfNeeded()
+          await expect(page.getByTestId('mobile-decision-row').first().locator('.mobile-price-pair').first()).toBeInViewport()
           await page.getByTestId('mobile-decision-row').first().screenshot({path:info.outputPath(`summary-${width}.png`)})
         } else {
-          const frame = page.frameLocator('iframe[title="原版 ETF 决策快照"]')
+          await expect(page.locator('#etf-decisions .decision-row').first()).toBeVisible()
+          await noPageOverflow(page)
+          const frame = await openLegacyDecisionBoard(page)
           await expect(frame.locator('.decision-data-row').first()).toBeVisible()
           await expect.poll(() => frame.locator('html').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1)
         }
@@ -52,9 +61,11 @@ test('mobile drawer isolates focus and restores it; breakpoint releases scroll l
   await expect(page.locator('.mobile-menu')).toHaveAttribute('aria-expanded', 'true')
   await expect(page.locator('.sidebar')).toHaveAttribute('aria-modal', 'true')
   await expect(page.locator('.main-shell')).toHaveAttribute('inert', '')
-  for (let i = 0; i < 25; i++) {
-    await page.keyboard.press('Tab')
-    expect(await page.evaluate(() => document.querySelector('.sidebar')!.contains(document.activeElement))).toBe(true)
+  for (const key of ['Tab', 'Shift+Tab']) {
+    for (let i = 0; i < 25; i++) {
+      await page.keyboard.press(key)
+      expect(await page.evaluate(() => document.querySelector('.sidebar')!.contains(document.activeElement)), `${key} step ${i}`).toBe(true)
+    }
   }
   await page.keyboard.press('Escape')
   await expect(open).toBeFocused()
@@ -78,15 +89,24 @@ test('mobile and original table share filters, horizons, actions and safe explan
   await expect(mobile).toBeVisible()
   await mobile.getByLabel('筛选决策标的').fill('512480')
   await expect(page.getByTestId('mobile-decision-row')).toHaveCount(1)
+  await page.getByTestId('mobile-decision-row').first().scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('mobile-decision-row').first()).toBeInViewport()
+  await expect(page.getByTestId('mobile-decision-row').first()).toHaveAttribute('aria-busy', 'false')
   await expect(mobile).toContainText('数据异常')
   await expect(mobile).toContainText('缺量额；仅可查看历史价格')
+  await expect(page.getByTestId('mobile-decision-row').first().locator('.mobile-reason')).toBeVisible()
+  await page.getByTestId('mobile-decision-row').first().locator('.mobile-reason').scrollIntoViewIfNeeded()
+  await expect(page.getByTestId('mobile-decision-row').first().locator('.mobile-reason')).toBeInViewport()
   expect(await page.evaluate(() => (window as any).badReason)).toBeUndefined()
   expect(await mobile.getByLabel('研究期限').locator('option').evaluateAll(options =>
     options.map(option => (option as HTMLOptionElement).value),
   )).toEqual(['1', '3', '7', '20', '60'])
   await mobile.getByLabel('研究期限').selectOption('7')
   await page.setViewportSize({ width: 1440, height: 1050 })
-  const frame = page.frameLocator('iframe[title="原版 ETF 决策快照"]')
+  const native = page.locator('#etf-decisions .native-decision-wrapper')
+  await expect(native.getByLabel('搜索决策标的')).toHaveValue('512480')
+  await expect(native.getByLabel('研究期限')).toHaveValue('7')
+  const frame = await openLegacyDecisionBoard(page)
   await expect(frame.locator('#searchInput')).toHaveValue('512480')
   await expect(frame.locator('#horizonSelect')).toHaveValue('7')
   await page.setViewportSize({ width: 390, height: 844 })

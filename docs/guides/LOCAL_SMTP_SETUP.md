@@ -1,6 +1,8 @@
 # 本机 SMTP 安全配置
 
-用途：给 ETF 定时邮件设置无人值守发送通道。授权码只由你在自己的终端隐藏输入，使用 Windows CurrentUser DPAPI 加密并保存在 F 盘私有目录；不写入聊天、仓库、命令参数或日志。
+用途：配置独立、默认停用的本机纯文本 SMTP 通知。正式策略图文邮件由 Box 例程发送，其 PNG/CID 封装需要单独验收。本机 18:00 通知读取同交易日 17:40 已受理的结算包；产包、网站受理、SMTP 受理和真实收件分别核验。
+
+授权码只由你在自己的终端隐藏输入，使用 Windows CurrentUser DPAPI 加密并保存在 F 盘私有目录；不写入聊天、仓库、命令参数或日志。
 
 ## 1. 终端配置（首选安全通道）
 
@@ -54,3 +56,11 @@
 powershell -ExecutionPolicy Bypass -File 'E:\project\ETF-Fund-Analysis\scripts\register_local_notification_task.ps1' -Apply
 ```
 注册后任务默认处于 `Disabled` 状态，人工复核后右键启用即可。
+
+只需结算通知时，先预览单独的 18:00 任务定义：
+
+```powershell
+& 'E:\project\ETF-Fund-Analysis\scripts\register_local_notification_task.ps1' -Slots @('18:00')
+```
+
+这条命令不注册任务。所选槽通过 `--slots` 传给 CLI，同时约束建单和队列消费；只支持 11:40、14:30、14:45、18:00，拒绝空集合、重复或未知槽。过期及载荷损坏的队列项保留失败审计并跳过，不占实际发送额度；每轮最多四次发送尝试。结果不明的通知仍不自动重试，未选择的槽保持原状。

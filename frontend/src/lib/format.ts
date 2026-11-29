@@ -2,14 +2,32 @@ import type { Forecast, Metric, SupportLevel } from './types'
 export const horizons = [1, 3, 7, 20, 60] as const
 export const horizonLabels: Record<number, string> = { 1: '明日', 3: '3日', 7: '7日', 20: '一个月', 60: '3个月' }
 export const grades = ['可加仓', '可入场', '可试探', '观望', '减仓']
-export function num(value: unknown, digits = 2): string { return typeof value === 'number' && Number.isFinite(value) ? value.toLocaleString('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: digits }) : '—' }
+const numberFormats = new Map<number, Intl.NumberFormat>()
+function numberFormat(digits: number): Intl.NumberFormat {
+  const cacheable = Number.isInteger(digits) && digits >= 0 && digits <= 8
+  const existing = cacheable ? numberFormats.get(digits) : undefined
+  if (existing) return existing
+  const formatter = new Intl.NumberFormat('zh-CN', { maximumFractionDigits: digits, minimumFractionDigits: digits })
+  if (cacheable) numberFormats.set(digits, formatter)
+  return formatter
+}
+export function num(value: unknown, digits = 2): string { return typeof value === 'number' && Number.isFinite(value) ? numberFormat(digits).format(value) : '—' }
 export function pct(value: unknown, digits = 2): string { return typeof value === 'number' && Number.isFinite(value) ? `${value > 0 ? '+' : ''}${num(value * 100, digits)}%` : '—' }
 export function direction(value: unknown) { return typeof value !== 'number' || !Number.isFinite(value) || value === 0 ? 'neutral' : value > 0 ? 'bull' : 'bear' }
 export function compact(value: unknown): string { if (typeof value !== 'number' || !Number.isFinite(value)) return '—'; return value >= 1e8 ? `${num(value / 1e8)} 亿` : value >= 1e4 ? `${num(value / 1e4)} 万` : num(value) }
+let dateTimeFormat: Intl.DateTimeFormat | undefined, timeFormat: Intl.DateTimeFormat | undefined
+function timestampFormat(withDate: boolean): Intl.DateTimeFormat {
+  const existing = withDate ? dateTimeFormat : timeFormat
+  if (existing) return existing
+  const formatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', ...(withDate ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', hour12: false })
+  if (withDate) dateTimeFormat = formatter
+  else timeFormat = formatter
+  return formatter
+}
 export function stamp(value: unknown, withDate = true): string {
   if (typeof value !== 'string' || !value) return '尚无记录'
   const date = parseTimestamp(value)
-  return !date ? '时间未知' : new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', ...(withDate ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', hour12: false }).format(date)
+  return !date ? '时间未知' : timestampFormat(withDate).format(date)
 }
 export function olderThan(value: string | null | undefined, seconds: number) { const date = parseTimestamp(value); return !date || Date.now() - date.valueOf() > seconds * 1000 }
 export function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }

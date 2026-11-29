@@ -1,10 +1,11 @@
 import {test,expect} from '@playwright/test'
+import { openLegacyDecisionBoard } from './legacy-decision-board'
 
 test('index cards open actual cached OHLC candles, not point history',async({page,request},info)=>{
  const r=await request.get('/api/workspace/indexes/cn-csi300/chart');expect(r.ok()).toBeTruthy()
  const d=await r.json();expect(d.available).toBe(true);expect(d.actionable).toBe(false);expect(d.qualification).toBe('mock');expect(d.bars.length).toBeGreaterThan(60)
  expect(d.bars.some((b:any)=>b.open!==b.close&&b.high>b.low)).toBe(true)
- await page.goto('/');await page.getByRole('button',{name:'查看沪深300历史数据'}).click()
+ await page.goto('/#market-pulse');await page.getByRole('button',{name:/沪深300.*查看指数 K 线/}).click()
  await expect(page.locator('.market-context-detail [data-testid=etf-chart] canvas').first()).toBeVisible()
  await expect(page.locator('.market-context-detail .chart-legend').first()).toContainText('开')
  await page.screenshot({path:info.outputPath('v103-index-history.png'),fullPage:true})
@@ -21,7 +22,7 @@ test('unsupported index cards do not offer the A-share download action', async (
   }]
   await route.fulfill({response, json:payload})
  })
- await page.goto('/')
+ await page.goto('/#market-pulse')
  const unsupported = page.locator('.market-context-card').filter({hasText:'S&P 500'}).first()
  await unsupported.click()
  await expect(page.locator('.market-context-detail')).toContainText('当前版本仅支持三个 A 股指数历史下载')
@@ -36,7 +37,7 @@ test('favorites work in catalog and original decision template without navigatio
  await expect(page).toHaveURL(/analysis/)
  await expect(page.getByRole('button',{name:'取消收藏 '+code,exact:true})).toBeVisible()
  await page.goto('/watchlist');await expect(page.locator('tbody')).toContainText(code)
- await page.goto('/');const frame=page.frameLocator('iframe[title="原版 ETF 决策快照"]')
+ await page.goto('/');const frame=await openLegacyDecisionBoard(page)
  await frame.locator('#searchInput').fill(code)
  await expect(frame.locator('[data-favorite="'+code+'"]').first()).toHaveAttribute('aria-pressed','true')
  await frame.locator('[data-favorite="'+code+'"]').first().click()

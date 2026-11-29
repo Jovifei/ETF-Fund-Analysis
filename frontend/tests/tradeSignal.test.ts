@@ -67,15 +67,29 @@ describe('tradeSignal classifyBar', () => {
 })
 
 describe('tradeSignal signalSeries + atrPercentileThreshold', () => {
-  it('首根无 previous 不产生跨线信号，中性纯 ATR 序列只在高分位触发警示', () => {
+  it('keeps every historical ATR decision when future values are appended', () => {
+    const prefix = [bar('d1', { atr_pct: 0.1 }), bar('d2', { atr_pct: 0.9 }), bar('d3', { atr_pct: 0.5 })]
+    const later = [...prefix, bar('d4', { atr_pct: 5 }), bar('d5', { atr_pct: 10 })]
+    expect(signalSeries(later).filter(item => item.kind === 'atr_warning' && item.date !== 'd4' && item.date !== 'd5'))
+      .toEqual(signalSeries(prefix).filter(item => item.kind === 'atr_warning'))
+    const flags = atrPercentileThreshold(later, 0.9).byDate
+    expect([flags.get('d1'), flags.get('d2'), flags.get('d3'), flags.get('d4')]).toEqual([true, true, false, true])
+  })
+
+  it('keeps per-bar decisions even when a later candle repeats the same date', () => {
+    const first = bar('same', { atr_pct: 0.9 })
+    expect(signalSeries([first, bar('same', { atr_pct: 0.1 })]).slice(0, 1)).toEqual(signalSeries([first]))
+  })
+
+  it('首根无 previous 不产生跨线信号，递增 ATR 在各自前缀均达到高分位', () => {
     const bars: ChartBar[] = []
     for (let i = 0; i < 10; i++) {
       bars.push(bar(`2026-11-${String(i + 1).padStart(2, '0')}`, { kdj_j: 50, macd_hist: i === 0 ? 0 : 0.01, rsi14: 50, rsi6: 50, ma5: 1, ma10: 1, td_sell_setup: 0, atr_pct: 0.01 + i * 0.001 }))
     }
     const signals = signalSeries(bars)
-    // p95 下 10 根序列约有 0.5 根触发 ATR 警示，最多 1 根
     const atrSignals = signals.filter(s => s.kind === 'atr_warning')
-    expect(atrSignals.length).toBeLessThanOrEqual(1)
+    expect(atrSignals).toHaveLength(10)
+    expect(signals.filter(s => s.kind === 'buy' || s.kind === 'sell')).toEqual([])
   })
 
   it('atrPercentileThreshold 高分为时取到靠后值的日期', () => {
@@ -87,17 +101,42 @@ describe('tradeSignal signalSeries + atrPercentileThreshold', () => {
     const { threshold, byDate } = atrPercentileThreshold(bars, 0.9)
     expect(threshold).not.toBeNull()
     expect(byDate.get('d2')).toBe(true)
-    expect(byDate.get('d1')).toBe(false)
+    expect(byDate.get('d1')).toBe(true)
+    expect(byDate.get('d3')).toBe(false)
   })
 })
 
 describe('tradeSignal tradeScore', () => {
+  it.each(['kdj_j', 'rsi14', 'macd_hist', 'atr_pct'])('rejects missing or invalid core input %s', field => {
+    for (const value of [undefined, null, NaN, Infinity, -Infinity, '0']) {
+      const indicators = { kdj_j: 20, rsi14: 65, macd_hist: 0.02, atr_pct: 0.01, [field]: value }
+      expect(tradeScore(bar('2026-11-16', indicators as Record<string, number | null>),
+        structure({ wyckoff_score: 4, dow_score: 3 }))).toBeNull()
+    }
+  })
+
+  it.each(['wyckoff_score', 'dow_score'])('rejects missing or invalid structure input %s', field => {
+    const current = bar('2026-11-16', { kdj_j: 20, rsi14: 65, macd_hist: 0.02, atr_pct: 0.01 })
+    for (const value of [undefined, null, NaN, Infinity, -Infinity, '0']) {
+      expect(tradeScore(current, structure({ wyckoff_score: 4, dow_score: 3, [field]: value } as Partial<StructureV1>))).toBeNull()
+    }
+    expect(tradeScore(current, null)).toBeNull()
+  })
+
+  it('preserves the complete formula and accepts known zeroes', () => {
+    const result = tradeScore(bar('d1', { kdj_j: 0, rsi14: 0, macd_hist: 0, atr_pct: 0 }),
+      structure({ wyckoff_score: 0, dow_score: 0 }))
+    expect(result).toEqual({ score: 53, tier: '观望', components: {
+      kdj: 100, rsi: 0, macd: 50, atr_inverse: 50, wyckoff: 50, dow: 50,
+    }, label: 'trade_score 53 · 观望 · 研究参考' })
+  })
+
   it('强势指标 + 强势结构 → 高 score（可加/可试）', () => {
     const cur = bar('2026-11-16', { kdj_j: 20, macd_hist: 0.02, rsi14: 65, atr_pct: 0.01, td_sell_setup: 0 })
     const ts = tradeScore(cur, structure({ wyckoff_score: 4, dow_score: 3, atr_risk_bucket: 'low' }))
-    expect(ts).not.toBeNull()
-    expect(ts!.score).toBeGreaterThan(60)
-    expect(['可加', '可试']).toContain(ts!.tier)
+    expect(ts).toEqual({ score: 78, tier: '可加', components: {
+      kdj: 80, rsi: 65, macd: 100, atr_inverse: 30, wyckoff: 90, dow: 80,
+    }, label: 'trade_score 78 · 可加 · 研究参考' })
   })
 
   it('弱势指标 + 弱势结构 → 低 score（观望/可减）', () => {
@@ -108,11 +147,9 @@ describe('tradeSignal tradeScore', () => {
     expect(['观望', '可减']).toContain(ts!.tier)
   })
 
-  it('缺结构因子时退化为技术因子合成（不抛错）', () => {
+  it('缺结构因子时不生成分数', () => {
     const cur = bar('2026-11-16', { kdj_j: 50, macd_hist: 0, rsi14: 50, atr_pct: 0.015 })
     const ts = tradeScore(cur, null)
-    expect(ts).not.toBeNull()
-    expect(ts!.score).toBeGreaterThanOrEqual(0)
-    expect(ts!.score).toBeLessThanOrEqual(100)
+    expect(ts).toBeNull()
   })
 })

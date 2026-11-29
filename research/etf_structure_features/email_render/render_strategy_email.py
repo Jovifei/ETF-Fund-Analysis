@@ -6,18 +6,19 @@
 """
 import argparse
 import datetime as dt
+import hashlib
+import importlib
 import html
 import json
 import os
 import sys
+from uuid import uuid4
 import warnings
 from collections import Counter, OrderedDict
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from extract_slim import slim_bundle  # noqa: E402
-from market_summary import format_market_summary_text, format_market_summary_html, build_market_summary  # noqa: E402
 DEFAULT_ATTACH_DIR = "/home/box/agent-data/agents/16301bb9-f7e1-4e48-8d7e-6a397eb81271/attachments"
 CST = dt.timezone(dt.timedelta(hours=8))
 GRADES = ["可入场", "可试探", "观望", "减仓"]
@@ -34,6 +35,7 @@ def ret_color(x):
     return UP_COLOR if x > 0 else DOWN_COLOR
 SLOT_TAG = {"11:40": "1140", "14:30": "1430", "14:45": "1445", "收盘复核": "close"}
 STRATEGY_SLOTS = ("11:40", "14:30", "14:45")
+STRATEGY_GATES = tuple(f"G{i}" for i in range(1, 8))
 WEEKDAY = "一二三四五六日"
 GATE_DESC = OrderedDict([
     ("G1", "上一交易日完整日线"),
@@ -49,6 +51,21 @@ CJK_FONT_FILES = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 ]
 CJK_FONT_NAME = "Noto Sans CJK SC"
+
+
+def format_market_summary_text(*args, **kwargs):
+    from market_summary import format_market_summary_text as implementation
+    return implementation(*args, **kwargs)
+
+
+def format_market_summary_html(*args, **kwargs):
+    from market_summary import format_market_summary_html as implementation
+    return implementation(*args, **kwargs)
+
+
+def build_market_summary(*args, **kwargs):
+    from market_summary import build_market_summary as implementation
+    return implementation(*args, **kwargs)
 
 
 # ---------------------------------------------------------------- helpers
@@ -123,6 +140,7 @@ def load_data(path):
     with open(path, encoding="utf-8") as f:
         d = json.load(f)
     if "parts" in d and "manifest" in d:
+        from extract_slim import slim_bundle
         return slim_bundle(d)
     if d.get("slim_version"):
         return d
@@ -157,9 +175,14 @@ def load_prev(path):
 def load_gates(path):
     if not path:
         return None
-    with open(path, encoding="utf-8") as f:
-        d = json.load(f)
+    try:
+        with open(path, encoding="utf-8") as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return {}
     g = d.get("gates", d) if isinstance(d, dict) else {}
+    if not isinstance(g, dict):
+        return {}
     out = OrderedDict()
     for k in sorted(g, key=lambda s: (len(s), s)):
         if not str(k).upper().startswith("G"):
@@ -168,7 +191,8 @@ def load_gates(path):
         if isinstance(v, bool):
             out[k] = {"pass": v, "note": None}
         elif isinstance(v, dict) and "pass" in v:
-            out[k] = {"pass": bool(v["pass"]), "note": v.get("note")}
+            note = v.get("note") if isinstance(v["pass"], bool) else "闸门结果必须是布尔值"
+            out[k] = {"pass": v["pass"] is True, "note": note}
     return out
 
 
@@ -1297,6 +1321,18 @@ def render_not_ready(slot, date, gates, reason):
 
 
 # ---------------------------------------------------------------- main
+def write_not_ready(out, slot, date, gates, reason, planned_images=(), render_id=None):
+    subject, txt, htm = render_not_ready(slot, date, gates, reason)
+    (out / "body.txt").write_text(txt, encoding="utf-8")
+    (out / "body.html").write_text(htm, encoding="utf-8")
+    manifest = {"variant": "not_ready", "ready": False, "subject": subject,
+                "slot": slot, "date": date, "reason": reason, "render_id": render_id,
+                "body_txt": str(out / "body.txt"), "body_html": str(out / "body.html"),
+                "attachments": [], "planned_images": list(planned_images), "gates": gates}
+    (out / "manifest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return manifest
+
+
 def main():
     ap = argparse.ArgumentParser(description="ETF Bot 图文版策略邮件渲染（不发送）")
     ap.add_argument("--input", help="bundle_*.json 或 extract_slim.py 输出的精简 JSON")
@@ -1306,6 +1342,7 @@ def main():
     ap.add_argument("--prev-label", default=None, help="上一时段名称，如 14:30")
     ap.add_argument("--gates", help="闸门结果 JSON：{G1: true|{pass,note}, ...} 或 {gates:{...}}")
     ap.add_argument("--bundle-id", default=None)
+    ap.add_argument("--render-id", default=None, help="本次调用前生成的唯一 UUID hex；不得从旧清单抄取")
     ap.add_argument("--bundle-name", default=None, help="展示用 bundle 文件名")
     ap.add_argument("--not-ready", action="store_true", help="强制输出『数据未就绪』版本")
     ap.add_argument("--reason", default=None, help="数据未就绪版本的补充说明")
@@ -1319,16 +1356,26 @@ def main():
     ap.add_argument("--market-summary", default=None,
                     help="jovi_gate_extract 产出的 market_summary.json；缺省则仅用跟踪池字段拼装")
     a = ap.parse_args()
+    a.render_id = a.render_id or uuid4().hex
+    if len(a.render_id) != 32 or any(c not in "0123456789abcdef" for c in a.render_id):
+        ap.error("render-id must be 32 lowercase hex characters")
 
     tag = SLOT_TAG.get(a.slot, a.slot.replace(":", ""))
     stamp = a.date.replace("-", "")
     out = Path(a.out or HERE / "out" / f"{stamp}_{tag}")
     out.mkdir(parents=True, exist_ok=True)
     attach = Path(a.attach_dir)
+    # Invalidate previous successful output before any fallible input/render step.
+    write_not_ready(out, a.slot, a.date, None, "本次渲染尚未完成或失败，禁止使用残留策略文件", render_id=a.render_id)
     attach.mkdir(parents=True, exist_ok=True)
     gates = load_gates(a.gates)
+    if a.slot in STRATEGY_SLOTS and not (a.allow_missing_gates and gates is None):
+        gates = gates if gates is not None else {}
+        for name in STRATEGY_GATES:
+            gates.setdefault(name, {"pass": False, "note": "缺少闸门结果"})
 
-    if a.recheck_g4 and a.input and gates is not None and a.slot in ("14:30", "14:45") \
+    if a.recheck_g4 and a.input and gates and all(v["pass"] for v in gates.values()) \
+            and not a.not_ready and a.slot in ("14:30", "14:45") \
             and gates.get("G4", {}).get("pass"):
         qts = [r.get("quote_source_time") for r in load_data(a.input)["rows"] if r.get("quote_source_time")]
         if qts:
@@ -1337,23 +1384,29 @@ def main():
             if age > a.g4_max_age_min:
                 gates["G4"] = {"pass": False, "note": f"渲染时（{dt.datetime.now(CST):%H:%M:%S} 北京时间）最旧报价"
                                f" {oldest:%H:%M:%S} 已过 {age:.1f} 分钟，超过 {a.g4_max_age_min:g} 分钟闸门"}
-    failed = gates is not None and not all(v["pass"] for v in gates.values())
-    if a.slot in STRATEGY_SLOTS and gates is None and not a.not_ready and not a.allow_missing_gates:
-        raise SystemExit("策略时段必须提供 --gates（或 --not-ready）；测试请加 --allow-missing-gates")
+    failed = gates is not None and (not gates or not all(v["pass"] for v in gates.values()))
     if a.not_ready or failed or not a.input:
-        subject, txt, htm = render_not_ready(a.slot, a.date, gates, a.reason)
-        (out / "body.txt").write_text(txt, encoding="utf-8")
-        (out / "body.html").write_text(htm, encoding="utf-8")
-        man = {"variant": "not_ready", "subject": subject, "slot": a.slot, "date": a.date,
-               "body_txt": str(out / "body.txt"), "body_html": str(out / "body.html"), "attachments": [],
-               "gates": gates}
-        (out / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
+        man = write_not_ready(out, a.slot, a.date, gates, a.reason, render_id=a.render_id)
         print(json.dumps(man, ensure_ascii=False, indent=2))
         return
 
+    # The real host formatter is required; never replace it with a silent
+    # simplified-body fallback when unavailable.
+    importlib.import_module("market_summary")
+    input_hash = hashlib.sha256(Path(a.input).read_bytes()).hexdigest()
     data = load_data(a.input)
     if not data["rows"]:
         raise SystemExit("输入中没有 rows")
+    quote_times = []
+    if a.slot in STRATEGY_SLOTS:
+        for row in data["rows"]:
+            value = row.get("quote_source_time")
+            if not isinstance(value, str):
+                raise ValueError("every strategy row requires a quote timestamp")
+            quote = dt.datetime.fromisoformat(value)
+            if quote.tzinfo is None or quote.utcoffset() is None:
+                raise ValueError("quote timestamp timezone required")
+            quote_times.append(quote.astimezone(CST).isoformat())
     prev = load_prev(a.prev) if a.prev else None
     prev_label = a.prev_label or ("上一时段" if prev else None)
     bundle_name = a.bundle_name or (Path(a.input).name if Path(a.input).name.startswith("bundle_") else None)
@@ -1371,6 +1424,26 @@ def main():
         ms["indices_note"] = "本次渲染未附 Jovi market_summary；指数与全市场宽度未取数，仅列跟踪池"
     ctx = build_context(data, a.slot, a.date, prev, prev_label, gates, bundle_name, a.bundle_id, market_summary=ms)
 
+    has_r1 = any(is_num(r.get("return_1d")) for r in ctx["rows"])
+    con = (ctx.get("market_summary") or {}).get("concepts")
+    has_concept = bool(con and (con.get("strongest") or con.get("weakest") or any(
+        not x.get("missing") for x in (con.get("pinned") or []))))
+    cols = horizon_cols(ctx["rows"])
+    has_sr = any(lvl_zone(r.get("nearest_support"), r.get("support_zone")) for r in ctx["rows"])
+    suffixes = ["1_grade_dist", "2_grade_tiles"]
+    if ctx["changes"] is not None:
+        suffixes.append("3_vs_prev")
+    if has_r1 and not a.no_rank_chart:
+        suffixes.append("4_return_rank")
+    if has_concept:
+        suffixes.append("7_concept_board")
+    if any(h for _, _, h in cols):
+        suffixes.append("5_forecast_horizons")
+    if has_sr:
+        suffixes.append("6_support_resistance")
+    planned_images = [f"etf_{stamp}_{tag}_{suffix}.png" for suffix in suffixes]
+    write_not_ready(out, a.slot, a.date, gates, "本次计划图片尚未全部通过校验", planned_images, a.render_id)
+
     plt = setup_matplotlib()
     charts = []
     title_tail = f"{a.date} {slot_title(a.slot)}"
@@ -1380,7 +1453,6 @@ def main():
         charts.append({"key": "dist", "filename": fn, "title": "分级分布", "caption": "图1 分级分布（标的数与占比）"})
         fn = f"etf_{stamp}_{tag}_2_grade_tiles.png"
         chart_grade_tiles(plt, ctx["rows"], f"逐标的分级总览 · {title_tail}", attach / fn)
-        has_r1 = any(is_num(r.get("return_1d")) for r in ctx["rows"])
         charts.append({"key": "tiles", "filename": fn, "title": "逐标的分级总览",
                        "caption": "图2 逐标的分级总览（颜色=分级" + ("，数字=当日涨跌幅" if has_r1 else "") + "）"})
         if ctx["changes"] is not None:
@@ -1395,22 +1467,17 @@ def main():
             chart_return_rank(plt, ctx["rows"], f"当日涨跌幅排行 · {title_tail}", attach / fn)
             charts.append({"key": "rank", "filename": fn, "title": "当日涨跌幅排行",
                            "caption": "图4 当日涨跌幅排行（颜色=分级；口径见文末数据说明）"})
-        con = (ctx.get("market_summary") or {}).get("concepts")
-        if con and (con.get("strongest") or con.get("weakest") or any(not x.get("missing") for x in (con.get("pinned") or []))):
-            try:
-                fn = f"etf_{stamp}_{tag}_7_concept_board.png"
-                chart_concept_board(plt, con, f"概念强弱榜 · {title_tail}", attach / fn)
-                charts.append({"key": "concept", "filename": fn, "title": "概念强弱榜",
-                               "caption": "图7 概念强弱榜（★钉住 CPO概念；红涨绿跌）"})
-            except Exception as exc:
-                print(f"跳过概念榜图: {type(exc).__name__}: {exc}", file=sys.stderr)
-        cols = horizon_cols(ctx["rows"])
+        if has_concept:
+            fn = f"etf_{stamp}_{tag}_7_concept_board.png"
+            chart_concept_board(plt, con, f"概念强弱榜 · {title_tail}", attach / fn)
+            charts.append({"key": "concept", "filename": fn, "title": "概念强弱榜",
+                           "caption": "图7 概念强弱榜（★钉住 CPO概念；红涨绿跌）"})
         if any(h for _, _, h in cols):
             fn = f"etf_{stamp}_{tag}_5_forecast_horizons.png"
             chart_forecast_heat(plt, ctx["rows"], cols, f"多期限预测（未校准）· {title_tail}", attach / fn)
             charts.append({"key": "fc", "filename": fn, "title": "多期限预测",
                            "caption": "图5 多期限预测（明日/3日/7日/一个月/3个月）：预测涨幅（红正绿负）与上涨概率；" + "、".join(lab for lab, _, h in cols if not h) + ("：" + NA if any(not h for _, _, h in cols) else "")})
-        if any(lvl_zone(r.get("nearest_support"), r.get("support_zone")) for r in ctx["rows"]):
+        if has_sr:
             fn = f"etf_{stamp}_{tag}_6_support_resistance.png"
             chart_sr_range(plt, ctx["rows"], f"支撑/压力区间 · {title_tail}", attach / fn)
             charts.append({"key": "sr", "filename": fn, "title": "支撑压力",
@@ -1419,18 +1486,35 @@ def main():
     txt = render_text(ctx, keys)
     htm = render_html(ctx, charts)
     subject = f"【ETF Bot】{slot_title(a.slot)}（{date_label(a.date)}）"
+    if planned_images != [c["filename"] for c in charts]:
+        raise ValueError("planned image list differs from rendered image list")
+    images = [{"filename": c["filename"], "data": (attach / c["filename"]).read_bytes()} for c in charts]
+    # Pure validation only: no transport, mailbox or credential access.
+    from gmail_payload import prepare_gmail_payload
+    prepare_gmail_payload(subject=subject, body=txt, html=htm, images=images,
+                          recipients=["preflight@example.invalid"])
+    if hashlib.sha256(Path(a.input).read_bytes()).hexdigest() != input_hash:
+        raise ValueError("render input changed during generation")
     (out / "body.txt").write_text(txt, encoding="utf-8")
     (out / "body.html").write_text(htm, encoding="utf-8")
     if len(htm.encode("utf-8")) > 95 * 1024:
         print(f"警告：body.html {len(htm.encode('utf-8'))} 字节，接近 Gmail 102KB 截断阈值", file=sys.stderr)
-    att = [{"path": str(attach / c["filename"]), "cid": c["filename"], "bytes": os.path.getsize(attach / c["filename"])}
-           for c in charts]
-    man = {"variant": "strategy", "subject": subject, "slot": a.slot, "date": a.date,
+    att = [{"path": str(attach / image["filename"]), "cid": image["filename"], "bytes": len(image["data"]),
+            "sha256": hashlib.sha256(image["data"]).hexdigest()} for image in images]
+    source_manifest = data.get("manifest") or {}
+    man = {"variant": "strategy", "ready": True, "subject": subject, "slot": a.slot, "date": a.date,
+           "render_id": a.render_id,
            "body_txt": str(out / "body.txt"), "body_html": str(out / "body.html"),
+           "body_txt_sha256": hashlib.sha256((out / "body.txt").read_bytes()).hexdigest(),
+           "body_html_sha256": hashlib.sha256((out / "body.html").read_bytes()).hexdigest(),
+           "planned_images": planned_images, "bundle_id": a.bundle_id,
+           "sequence": source_manifest.get("sequence"), "generated_at": source_manifest.get("generated_at"),
+           "expires_at": source_manifest.get("expires_at"), "oldest_quote_at": min(quote_times) if quote_times else None,
            "attachments": att, "attachments_total_bytes": sum(x["bytes"] for x in att),
            "gates": gates, "grade_counts": dict(ctx["counts"]), "rows": len(ctx["rows"]),
-           "input": str(Path(a.input).resolve()), "prev": str(Path(a.prev).resolve()) if a.prev else None,
-           "send_hint": "SendEmail(from=jovi-bot@mail.grokbot.com, subject, body=body.txt, html_body=body.html, attachments=[...path])"}
+           "input": str(Path(a.input).resolve()), "input_sha256": input_hash,
+           "prev": str(Path(a.prev).resolve()) if a.prev else None,
+           "send_hint": "user-Gmail.send_email(to, subject, body=<inline text>, htmlBody=<inline HTML>, attachments=[{content:<base64>, filename:<cid>, mimeType:image/png, inline:true}]); prepare only, never send here"}
     (out / "manifest.json").write_text(json.dumps(man, ensure_ascii=False, indent=2), encoding="utf-8")
     print(json.dumps(man, ensure_ascii=False, indent=2))
 
