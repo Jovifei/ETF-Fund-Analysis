@@ -62,6 +62,17 @@ def test_missing_delivery_emits_status_at_deadline(cli,tmp_path):
     assert "body" not in str(result)
 
 
+@pytest.mark.parametrize("seconds", [600, 601, 3600])
+def test_ready_package_first_seen_at_cutoff_never_creates_late_strategy(cli,tmp_path,packet,monkeypatch,seconds):
+    cli=cli(); b,r=packet; seed(tmp_path,b,r)
+    monkeypatch.setattr(cli,"build_digest",lambda **kwargs: pytest.fail("expired slot must not build strategy"))
+    args=dict(now=AT+timedelta(seconds=seconds),code_sha="a"*40,config_hash="b"*64,
+        dry_run=True,recipient_id="c"*64,slots=("14:30",),calendar_verified=True)
+    first=cli.dispatch(tmp_path,**args)
+    assert first["queued"]==1 and [n["kind"] for n in first["notices"]]==["status"]
+    assert cli.dispatch(tmp_path,**args)["queued"]==0
+
+
 def test_corrupt_receipt_produces_deadline_status_and_continues_other_slots(cli,tmp_path,packet):
     cli=cli();b,r=packet;seed(tmp_path,b,r)
     (tmp_path/"outbox"/"bundle_7.receipt.json").write_text("not JSON")
@@ -310,6 +321,72 @@ def test_intraday_first_send_before_deadline_or_status_without_late_resend(cli,t
     assert len(sent)==1 and sent[0].binding["kind"]==("normal" if ready_before_deadline else "status")
     assert cli.dispatch(tmp_path,now=AT.replace(minute=42),**args)["queued"]==0 and len(sent)==1
     assert len(NotificationQueue(tmp_path).summary())==1
+
+
+@pytest.mark.parametrize("seconds, expected", [(599,"normal"),(600,"status"),(601,"status")])
+def test_intraday_exact_slot_window(cli,tmp_path,packet,seconds,expected):
+    cli=cli(); bundle,receipt=packet; seed(tmp_path,bundle,receipt)
+    at=AT.replace(minute=30)+timedelta(seconds=seconds)
+    result=cli.dispatch(tmp_path,now=at,code_sha="a"*40,config_hash="b"*64,
+                        dry_run=True,recipient_id="c"*64,slots=("14:30",),calendar_verified=True)
+    assert [item["kind"] for item in result["notices"]]==[expected]
+
+
+def test_existing_legacy_late_blocks_new_slot_event_and_cannot_send(cli,tmp_path,packet,monkeypatch):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig
+    cli=cli(); bundle,receipt=packet; seed(tmp_path,bundle,receipt)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    queue=NotificationQueue(tmp_path)
+    identifier=queue.enqueue(subject="合成研究",body="合成内容",now=AT,
+        binding={"session":"2026-10-26","slot":"14:30","kind":"late","generation":7,
+                 "bundle_id":receipt["bundle_id"],"recipient_id":config.recipient_id})
+    sent=[]
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    args=dict(now=AT.replace(minute=41),code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
+    assert cli.dispatch(tmp_path,**args)["queued"]==0
+    assert cli.dispatch(tmp_path,**args)["queued"]==0 and sent==[]
+    assert [row["notification_id"] for row in NotificationQueue(tmp_path).summary()]==[identifier]
+
+
+def test_intraday_ambiguous_restart_and_cutoff_never_create_second_notice(cli,tmp_path,packet,monkeypatch):
+    from app.workspace.local_notifications import NotificationQueue,SMTPConfig
+    cli=cli(); bundle,receipt=packet; seed(tmp_path,bundle,receipt)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    sent=[]
+    def uncertain(message):
+        sent.append(message.notification_id)
+        raise TimeoutError("synthetic unknown outcome")
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:uncertain)
+    args=dict(code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
+    assert cli.dispatch(tmp_path,now=AT.replace(minute=35),**args)["queued"]==1
+    before=NotificationQueue(tmp_path).summary()
+    assert len(sent)==1 and len(before)==1 and before[0]["state"]=="AMBIGUOUS"
+    assert cli.dispatch(tmp_path,now=AT.replace(minute=41),**args)["queued"]==0
+    assert len(sent)==1 and NotificationQueue(tmp_path).summary()==before
+
+
+def test_dispatch_rechecks_clock_after_build_before_first_intraday_send(cli,tmp_path,packet,monkeypatch):
+    from app.workspace.local_notifications import SMTPConfig
+    cli=cli(); bundle,receipt=packet; seed(tmp_path,bundle,receipt)
+    config=SMTPConfig(host="smtp.example.invalid",port=465,mode="ssl",username="owner@example.invalid",
+                      password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
+    sent=[]; clock_value=[AT.replace(minute=39)]
+    real_build=cli.build_digest
+    def build_then_cross(**kwargs):
+        result=real_build(**kwargs)
+        clock_value[0]=AT.replace(minute=40)
+        return result
+    monkeypatch.setattr(cli,"build_digest",build_then_cross)
+    monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    result=cli.dispatch(tmp_path,now=AT.replace(minute=39),clock=lambda:clock_value[0],
+        code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
+    assert [item["kind"] for item in result["notices"]]==["status"]
+    assert [item.binding["kind"] for item in sent]==["status"]
 
 
 @pytest.mark.parametrize("slots",[(),("14:50",),("18:00","18:00")])

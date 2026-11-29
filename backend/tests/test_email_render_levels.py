@@ -193,3 +193,123 @@ def test_extract_cli_preserves_structure_into_rendered_rows(mod, tmp_path):
     assert slim['rows'][0]['structure_v1']['research_only'] is True
     html = mod.render_html(_ctx(mod, slim['rows']), [])
     assert all(label in html for label in ('吸筹', '上升趋势', '高波'))
+
+
+def _synthetic_render(mod, monkeypatch, tmp_path, *, fail=None, concepts=False):
+    from PIL import Image
+
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps({
+        "slim_version": "fixture", "manifest": {"sequence": 42},
+        "rows": [{"ts_code": "510300.SH", "name": "合成", "grade": "观望", "price": 1,
+                  "quote_source_time": "2026-11-30T14:29:00+08:00"}],
+        "market_summary": {"concepts": {"strongest": [{}]}} if concepts else {"indices_note": "fixture"},
+    }), encoding="utf-8")
+    gates = tmp_path / "gates.json"
+    gates.write_text(json.dumps({f"G{i}": True for i in range(1, 8)}), encoding="utf-8")
+    out, images = tmp_path / "out", tmp_path / "images"
+    out.mkdir(); images.mkdir()
+    (out / "manifest.json").write_text('{"variant":"strategy","ready":true}', encoding="utf-8")
+    (out / "body.html").write_text("old strategy", encoding="utf-8")
+    monkeypatch.setattr(mod, "setup_matplotlib", lambda: None)
+
+    def draw(*args):
+        path = args[-1]
+        if fail == "raise":
+            raise RuntimeError("synthetic render failure")
+        if fail == "corrupt":
+            path.write_bytes(b"not a PNG")
+        else:
+            Image.new("RGB", (2, 2)).save(path, format="PNG")
+
+    for name in ("chart_grade_dist", "chart_grade_tiles", "chart_concept_board"):
+        monkeypatch.setattr(mod, name, draw)
+    monkeypatch.setattr(sys, "argv", [
+        "render_strategy_email.py", "--input", str(source), "--date", "2026-11-30",
+        "--slot", "14:30", "--gates", str(gates), "--bundle-id", "b" * 64,
+        "--out", str(out), "--attach-dir", str(images),
+    ])
+    return out
+
+
+@pytest.mark.parametrize("failure", ["raise", "corrupt"])
+def test_failed_png_cannot_leave_previous_strategy_ready(mod, monkeypatch, tmp_path, failure):
+    out = _synthetic_render(mod, monkeypatch, tmp_path, fail=failure)
+    with pytest.raises((RuntimeError, ValueError)):
+        mod.main()
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["variant"] == "not_ready" and manifest["ready"] is False
+    assert manifest["attachments"] == []
+    assert "old strategy" not in (out / "body.html").read_text(encoding="utf-8")
+
+
+def test_render_manifest_binds_planned_images_and_body_bytes(mod, monkeypatch, tmp_path):
+    import hashlib
+
+    out = _synthetic_render(mod, monkeypatch, tmp_path, concepts=True)
+    mod.main()
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready"] is True and manifest["variant"] == "strategy"
+    assert manifest["bundle_id"] == "b" * 64 and manifest["sequence"] == 42
+    assert manifest["planned_images"] == [p["cid"] for p in manifest["attachments"]]
+    assert len(manifest["planned_images"]) == 3
+    for part in manifest["attachments"]:
+        data = Path(part["path"]).read_bytes()
+        assert part["bytes"] == len(data) and part["sha256"] == hashlib.sha256(data).hexdigest()
+    for key in ("body_txt", "body_html"):
+        assert manifest[key + "_sha256"] == hashlib.sha256(Path(manifest[key]).read_bytes()).hexdigest()
+    assert "htmlBody" in manifest["send_hint"] and "html_body" not in manifest["send_hint"]
+
+
+def test_planned_concept_chart_failure_cannot_be_silently_omitted(mod, monkeypatch, tmp_path):
+    out = _synthetic_render(mod, monkeypatch, tmp_path, concepts=True)
+    def fail(*args):
+        raise RuntimeError("synthetic concept chart failure")
+    monkeypatch.setattr(mod, "chart_concept_board", fail)
+    with pytest.raises(RuntimeError, match="concept chart failure"):
+        mod.main()
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready"] is False and manifest["attachments"] == []
+    assert len(manifest["planned_images"]) == 3
+
+
+@pytest.mark.parametrize("bad", [None, "2026-11-30T14:29:00"])
+def test_every_strategy_row_requires_aware_quote_time(mod, monkeypatch, tmp_path, bad):
+    out = _synthetic_render(mod, monkeypatch, tmp_path)
+    source = tmp_path / "input.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    data["rows"].append({**data["rows"][0], "ts_code": "510500.SH", "quote_source_time": bad})
+    source.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="quote"):
+        mod.main()
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["ready"] is False
+
+
+def test_attachment_directory_failure_invalidates_old_output_first(mod, monkeypatch, tmp_path):
+    out = _synthetic_render(mod, monkeypatch, tmp_path)
+    images = tmp_path / "images"; images.rmdir(); images.write_bytes(b"obstructed directory")
+    with pytest.raises(OSError):
+        mod.main()
+    assert json.loads((out / "manifest.json").read_text(encoding="utf-8"))["ready"] is False
+
+
+def test_real_renderer_process_dependency_failure_cannot_reuse_old_manifest(mod, monkeypatch, tmp_path):
+    out = _synthetic_render(mod, monkeypatch, tmp_path)
+    # Deliberately fail a host-only dependency in the real process. No silent
+    # formatter stub or simplified HTML may turn this into a successful send.
+    program = """import runpy, sys
+class RejectHostModule:
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname == 'market_summary':
+            raise ImportError('synthetic missing host dependency')
+sys.meta_path.insert(0, RejectHostModule())
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+"""
+    command = [sys.executable, "-I", "-B", "-c", program, str(_RENDERER), *sys.argv[1:]]
+    result = subprocess.run(command, capture_output=True, timeout=30)
+    assert result.returncode != 0
+    assert b"synthetic missing host dependency" in result.stderr
+    manifest = json.loads((out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["ready"] is False and manifest["variant"] == "not_ready"
+    assert "old strategy" not in (out / "body.html").read_text(encoding="utf-8")
