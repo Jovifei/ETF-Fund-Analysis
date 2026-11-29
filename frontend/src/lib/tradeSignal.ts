@@ -8,8 +8,8 @@
  * 规则随 B-c（软约束自适应权重 + IC 更新）演进，本模块只承载第一版写死的
  * 基线启发式。
  *
- * 版本：trade-signal-baseline-v0（research_only，不属于生产策略的
- * signal-v0.7.6 体系，也不改变规范五档决策；权重/阈值改动须经 B-c 版本化）。
+ * 版本：trade-signal-baseline-v0.0.2（research_only / not_calibrated）；
+ * 仅修正输入、身份、价格口径与历史可见范围，不改变生产五档、权重、阈值或策略版本。
  */
 import type { ChartBar, StructureV1 } from './types'
 
@@ -49,33 +49,36 @@ export function tradeScore(current: ChartBar, structure?: StructureV1 | null): T
   const rsi14 = num(ind.rsi14)
   const macd = num(ind.macd_hist)
   const atrPct = num(ind.atr_pct)
+  const wyckoff = num(structure?.wyckoff_score)
+  const dow = num(structure?.dow_score)
+  if (j == null || rsi14 == null || macd == null || atrPct == null || wyckoff == null || dow == null) return null
 
   // KDJ_J 0-100 已是 0-100 量纲，直接作为子分；高位是超买(偏减)，低位超卖(偏加)。
-  const kdjSub = j != null ? 100 - j : 50
+  const kdjSub = 100 - j
 
   // RSI14 此处刻意按「趋势强度」而非「超买反转」解释（50 中性枢，>50 偏强）。
   // 与 KDJ 的反转口径不同是基线 v0 的已知取舍：单靠阈值无法同时表达趋势与超买，
   // 待 B-c 用历史 IC 校准权重/口径，不在此处偷偷调参。
-  const rsiSub = rsi14 != null ? clamp(50 + (rsi14 - 50)) : 50
+  const rsiSub = clamp(50 + (rsi14 - 50))
 
   // MACD_hist 用 ATR_pct 量纲估算强度（对不同标的量级不同，作为相对强度）。
-  const macdSub = macd != null && atrPct != null && atrPct > 0
+  const macdSub = atrPct > 0
     ? clamp(50 + 50 * Math.max(-1, Math.min(1, macd / atrPct)))
     : 50
 
-  // ATR_pct：波动越大越偏风险（减）；用小/大 0-100 反比。缺省 50。
-  const atrSub = atrPct != null ? clamp(50 - Math.min(50, atrPct * 2000)) : 50
+  // ATR_pct：波动越大越偏风险（减）；用小/大 0-100 反比。
+  const atrSub = clamp(50 - Math.min(50, atrPct * 2000))
 
   // 结构因子：wyckoff_score/dow_score 带符号强度分（正值偏强），映射到 0-100。
-  const wyckoffSub = structure?.wyckoff_score != null ? clamp(50 + structure.wyckoff_score * 10) : 50
-  const dowSub = structure?.dow_score != null ? clamp(50 + structure.dow_score * 10) : 50
+  const wyckoffSub = clamp(50 + wyckoff * 10)
+  const dowSub = clamp(50 + dow * 10)
 
   const components: Record<string, number> = {
     kdj: kdjSub, rsi: rsiSub, macd: macdSub, atr_inverse: atrSub,
     wyckoff: wyckoffSub, dow: dowSub,
   }
   const weights: Record<string, number> = { kdj: 0.25, rsi: 0.2, macd: 0.2, atr_inverse: 0.1, wyckoff: 0.15, dow: 0.1 }
-  const score = Math.round(Object.entries(weights).reduce((acc, [k, w]) => acc + w * (components[k] ?? 50), 0))
+  const score = Math.round(Object.entries(weights).reduce((acc, [k, w]) => acc + w * components[k], 0))
   const tier = tierOf(score)
   return { score, tier, components, label: `trade_score ${score} · ${tier} · 研究参考` }
 }
@@ -139,34 +142,43 @@ export function classifyBar(ctx: SignalContext): TradeSignal[] {
   return out
 }
 
-/** 计算序列 ATR_pct 的给定分位阈值（缺省 0.95）。返回可复用的阈值。 */
-export function atrPercentileThreshold(bars: ChartBar[], q = 0.95): { threshold: number | null; byDate: Map<string, boolean> } {
+function atrPrefix(bars: ChartBar[], q: number): { threshold: number | null; flags: boolean[] } {
   const values: number[] = []
+  const flags: boolean[] = []
+  let threshold: number | null = null
   for (const bar of bars) {
     const v = num(bar.indicators?.atr_pct)
-    if (v != null) values.push(v)
+    if (v != null) {
+      let lo = 0, hi = values.length
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1
+        if (values[mid] < v) lo = mid + 1
+        else hi = mid
+      }
+      values.splice(lo, 0, v)
+      const idx = Math.min(values.length - 1, Math.max(0, Math.round(q * (values.length - 1))))
+      threshold = values[idx]
+    }
+    flags.push(v != null && threshold != null && v >= threshold)
   }
-  if (!values.length) return { threshold: null, byDate: new Map() }
-  const sorted = [...values].sort((a, b) => a - b)
-  const idx = Math.min(sorted.length - 1, Math.max(0, Math.round(q * (sorted.length - 1))))
-  const threshold = sorted[idx]
-  const byDate = new Map<string, boolean>()
-  for (const bar of bars) {
-    const v = num(bar.indicators?.atr_pct)
-    byDate.set(bar.date, v != null && threshold != null && v >= threshold)
-  }
-  return { threshold, byDate }
+  return { threshold, flags }
+}
+
+/** 最终阈值及每根 K 线当时可见前缀内的分位判定。 */
+export function atrPercentileThreshold(bars: ChartBar[], q = 0.95): { threshold: number | null; byDate: Map<string, boolean> } {
+  const { threshold, flags } = atrPrefix(bars, q)
+  return { threshold, byDate: new Map(bars.map((bar, index) => [bar.date, flags[index]])) }
 }
 
 /** 对整段历史 K 线序列求全部信号。序列按时间正序。首根不产生跨线信号。 */
 export function signalSeries(bars: ChartBar[]): TradeSignal[] {
-  const { byDate } = atrPercentileThreshold(bars, 0.95)
+  const { flags } = atrPrefix(bars, 0.95)
   const out: TradeSignal[] = []
   for (let i = 0; i < bars.length; i++) {
     out.push(...classifyBar({
       current: bars[i],
       previous: i > 0 ? bars[i - 1] : undefined,
-      atrWarning: byDate.get(bars[i].date) === true,
+      atrWarning: flags[i],
     }))
   }
   return out

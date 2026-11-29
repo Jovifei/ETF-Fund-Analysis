@@ -68,8 +68,8 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 320, height: 720 }
 }
 
 test('Overview index K-line compact surface opens the same dialog', async ({ page }, info) => {
-  await page.goto('/')
-  await page.getByRole('button', { name: '查看沪深300历史数据' }).click()
+  await page.goto('/#market-pulse')
+  await page.getByRole('button', { name: /沪深300.*查看指数 K 线/ }).click()
   const chart = page.locator('.market-context-detail [data-testid=etf-chart]')
   await openFromCompactChart(page, chart, 'overview-index', info)
 })

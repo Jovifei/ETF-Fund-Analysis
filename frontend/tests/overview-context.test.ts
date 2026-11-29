@@ -3,7 +3,9 @@ import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import Overview from '../src/views/Overview.vue'
+import DeferredContent from '../src/components/DeferredContent.vue'
 import { api } from '../src/lib/api'
+import { defineComponent, h, KeepAlive, ref } from 'vue'
 
 vi.mock('../src/lib/api', () => ({ api: vi.fn(), errorText: (error: Error) => error.message }))
 const cleanup: Array<() => void> = []
@@ -14,7 +16,7 @@ const local = { read_contract: 'local-display-context-read-v1', research_source:
   read_at: '2026-10-12T09:00:00Z', source_as_of: '2026-10-09', is_stale: true, is_expired: true,
   index_history_available: false, provider_called: false, actionable: false }
 
-async function openOverview(context: Record<string, unknown>, options: { local?: boolean; missingGeneration?: boolean; ratio?: Record<string, unknown> } = { local: true }) {
+async function openOverview(context: Record<string, unknown>, options: { local?: boolean; missingGeneration?: boolean; ratio?: Record<string, unknown>; keepAlive?: boolean } = { local: true }) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: Overview }, { path: '/etf/:code', component: { template: '<div />' } },
     { path: '/analysis', component: { template: '<div />' } }, { path: '/settings', component: { template: '<div />' } },
@@ -30,13 +32,15 @@ async function openOverview(context: Record<string, unknown>, options: { local?:
   })
   await router.push('/')
   await router.isReady()
-  const wrapper = mount(Overview, { global: { plugins: [createPinia(), router], stubs: {
-    OriginalDecisionBoard: { props: ['ready'], template: '<div data-testid="decision-board-stub" :data-ready="ready" />', methods: { reload() {}, refresh() {} } }, DataHealth: true, OutlookPanel: true, TaskProgress: true,
+  const alive = ref(true)
+  const root = defineComponent({ setup: () => () => h(KeepAlive, null, { default: () => alive.value ? h(Overview) : null }) })
+  const wrapper = mount(options.keepAlive ? root : Overview, { global: { plugins: [createPinia(), router], stubs: {
+    OriginalDecisionBoard: { props: ['ready','eager'], template: '<div data-testid="decision-board-stub" :data-ready="ready" :data-eager="eager" />', methods: { reload() {}, refresh() {} } }, DataHealth: true, OutlookPanel: true, TaskProgress: true,
     EtfChart: { template: '<div data-testid="index-chart">fixture chart</div>' },
   } } })
   cleanup.push(() => wrapper.unmount())
   await flushPromises()
-  return { wrapper, router }
+  return { wrapper, router, alive }
 }
 
 beforeEach(() => {
@@ -47,6 +51,35 @@ beforeEach(() => {
 afterEach(() => { cleanup.splice(0).forEach(unmount => unmount()); vi.unstubAllGlobals() })
 
 describe('published market context on the overview', () => {
+  it('eagerly prepares only content preceding a deep anchor', async () => {
+    const { wrapper, router } = await openOverview({ latest_view: [] }, { local: false })
+    const board = wrapper.get('[data-testid="decision-board-stub"]')
+    const macro = wrapper.getComponent(DeferredContent)
+    expect(board.attributes('data-eager')).toBe('false')
+    expect(macro.props('eager')).toBe(false)
+    await router.push('/#market-pulse'); await flushPromises()
+    expect(board.attributes('data-eager')).toBe('true')
+    expect(macro.props('eager')).toBe(false)
+    await router.push('/#market-boards'); await flushPromises()
+    expect(board.attributes('data-eager')).toBe('true')
+    expect(macro.props('eager')).toBe(true)
+  })
+  it('skips redundant first activation scroll but restores a deactivated overview', async () => {
+    const scroll = vi.spyOn(window, 'scrollTo').mockImplementation(() => {})
+    const previous = Object.getOwnPropertyDescriptor(window, 'scrollY')!
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 350 })
+    cleanup.push(() => { scroll.mockRestore(); Object.defineProperty(window, 'scrollY', previous) })
+    const { alive, router } = await openOverview({ latest_view: [] }, { keepAlive: true })
+    expect(scroll).not.toHaveBeenCalled()
+    alive.value = false; await flushPromises()
+    alive.value = true; await flushPromises()
+    expect(scroll).toHaveBeenCalledExactlyOnceWith(0, 350)
+    scroll.mockClear()
+    await router.push('/#market-boards')
+    alive.value = false; await flushPromises()
+    alive.value = true; await flushPromises()
+    expect(scroll).not.toHaveBeenCalled()
+  })
   it('distinguishes a historical identity from an expired bundle', async () => {
     const { wrapper } = await openOverview({ ...local, availability: 'available', latest_view: [item],
       historical_identity: true, is_expired: false })
@@ -102,6 +135,9 @@ describe('published market context on the overview', () => {
     expect(card.attributes('role')).not.toBe('button')
     await card.trigger('click')
     await card.trigger('keydown.enter')
+    const space = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    card.element.dispatchEvent(space)
+    expect(space.defaultPrevented).toBe(false)
     await flushPromises()
     expect(wrapper.find('.market-context-detail').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('下载指数历史')
@@ -112,6 +148,34 @@ describe('published market context on the overview', () => {
     expect(vi.mocked(api).mock.calls.some(([, init]) => (init as { method?: string })?.method === 'POST')).toBe(false)
     const contextRead = vi.mocked(api).mock.calls.find(([path]) => path.includes('/market-context'))![0]
     expect(new URL(contextRead, 'http://localhost').searchParams.get('generation')).toBe('7')
+  })
+
+  it.each(['click', 'Enter', ' '])('activates an index card with %s and keeps visible content as its name', async key => {
+    const { wrapper } = await openOverview({ latest_view: [item] }, { local: false })
+    const card = wrapper.get('.market-context-card')
+    expect(card.attributes('aria-label')).toBeUndefined()
+    expect(card.text()).toContain('沪深300')
+    expect(card.text()).toContain('4,000.00')
+    expect(card.text()).toContain('2026-10-09')
+    if (key === 'click') await card.trigger('click')
+    else {
+      const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })
+      card.element.dispatchEvent(event)
+      if (key === ' ') expect(event.defaultPrevented).toBe(true)
+    }
+    await flushPromises()
+    expect(wrapper.get('[data-testid="index-chart"]').text()).toContain('fixture chart')
+  })
+
+  it('activates a local proxy card with Space', async () => {
+    const { wrapper, router } = await openOverview({ ...local, latest_view: [
+      { ...item, context_kind: 'tradable_proxy', is_tradable_proxy: true, display_code: '510300.SH' },
+    ] })
+    const event = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true })
+    wrapper.get('.market-context-card').element.dispatchEvent(event)
+    await flushPromises()
+    expect(event.defaultPrevented).toBe(true)
+    expect(router.currentRoute.value.fullPath).toBe('/etf/510300.SH?generation=7')
   })
 
   it('retains proxy ETF navigation with its generation in local mode', async () => {

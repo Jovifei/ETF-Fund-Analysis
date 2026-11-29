@@ -49,6 +49,8 @@
   .mobile-decision-board { display:block; padding:14px; }
   .mobile-decision-controls { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; }
   .mobile-decision-controls label { display:grid; gap:6px; color:var(--muted); }
+  .mobile-decision-pagination { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px; margin:16px 0; }
+  .mobile-decision-pagination .button { min-height:44px; }
   .mobile-decision-controls input,.mobile-decision-controls select { width:100%; min-height:44px; }
   .mobile-decision-group h3 { display:flex; justify-content:space-between; margin:22px 0 10px; }
   .mobile-decision-row { border:1px solid var(--border); background:var(--bg); border-radius:8px; padding:14px; margin:10px 0; overflow-wrap:anywhere; }

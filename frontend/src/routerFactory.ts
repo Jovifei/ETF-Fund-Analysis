@@ -1,10 +1,23 @@
 import { createRouter, type RouterHistory } from 'vue-router'
+import { waitForOverviewLayout } from './lib/overviewLayout'
 const overview = () => import('./views/Overview.vue')
 const archive = () => import('./views/Research.vue')
 export function makeRouter(history: RouterHistory) {
-const router = createRouter({ history, scrollBehavior: (to, from, saved) => {
+let anchorScroll: AbortController | undefined
+const router = createRouter({ history, scrollBehavior: async (to, from, saved) => {
+  anchorScroll?.abort()
+  anchorScroll = undefined
   if (saved) return saved
-  if (to.hash && ['#etf-decisions','#market-boards'].includes(to.hash)) return { el: to.hash, top: 85 }
+  if (to.hash && ['#etf-decisions','#market-pulse','#market-boards'].includes(to.hash)) {
+    if (to.hash !== '#etf-decisions') {
+      const pending = new AbortController()
+      anchorScroll = pending
+      await waitForOverviewLayout(pending.signal)
+      if (pending.signal.aborted || router.currentRoute.value.fullPath !== to.fullPath) return false
+    }
+    return { el: to.hash, top: 85 }
+  }
+  if (!from.matched.length) return false
   if (to.path === '/' && from.path.startsWith('/etf/')) return false
   return { top: 0 }
 }, routes: [

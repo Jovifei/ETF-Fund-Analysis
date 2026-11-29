@@ -9,6 +9,8 @@ type Panel = {target_trade_date?:string;target_covered_instruments?:number|null;
 type Qualification = {ts_code:string;name:string;target_trade_date:string;available_through:string|null;history_rows:number;evidence_covered_rows:number;volume_amount_missing_rows:number;sources:string[];qualified:boolean;reasons:string[];affected_calculations:string[]}
 type Health = {as_of:string;catalog_count:number;tracked_count:number;worker_last_seen_at:string|null;balanced_refresh_enabled:boolean;note:string;panels:Panel[];instrument_qualification:Qualification[]}
 const q=useQuery<Health>('/api/workspace/data-health'), active=ref(''), error=ref(''),pending=ref(false)
+const opened=ref(false)
+function reveal(event: Event) { if ((event.currentTarget as HTMLDetailsElement).open) opened.value=true }
 async function refreshTask(panel:Panel){
   if(pending.value)return
   if(!window.confirm(`提交“${panel.label}”更新任务？可能请求真实数据源，但不调用模型、不改持仓。`))return
@@ -24,9 +26,9 @@ function sourceLabel(value:string|null|undefined){
 defineExpose({reload:q.refresh})
 </script>
 <template>
-  <details class="card section data-health" data-testid="data-health">
+  <details class="card section data-health" data-testid="data-health" @toggle="reveal">
     <summary class="card-header"><div><h2>数据更新与缺口</h2><small>查看每类数据的源日期、采集记录和失败状态，不把心跳当作成功。</small></div></summary>
-    <div class="card-body">
+    <div v-if="opened" class="card-body">
       <div class="toolbar"><button class="button small" @click="q.reload">重新读取状态（不抓取）</button><small>目录 {{q.data.value?.catalog_count??'—'}} · 研究池 {{q.data.value?.tracked_count??'—'}}</small></div>
       <p v-if="q.error.value||error" class="notice warning-notice" role="alert">{{error||q.error.value}}</p>
       <p v-if="q.loading.value" role="status">正在读取已存统计…</p>

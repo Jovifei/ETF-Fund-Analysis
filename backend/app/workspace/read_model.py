@@ -8,13 +8,18 @@ from __future__ import annotations
 
 from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 import json
+from collections import OrderedDict
 from datetime import UTC, datetime, time
 from pathlib import Path
+from threading import Lock
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import case, func, or_, select
+from fastapi.encoders import jsonable_encoder
+from sqlalchemy import Text, case, cast, func, or_, select
 from sqlalchemy.orm import Session
+from starlette.responses import JSONResponse, Response
 
 from app.core.config import Settings
 from app.models import (
@@ -211,6 +216,65 @@ def compact_row(row: dict) -> dict:
 
 def overview(db: Session, settings: Settings, horizon: int = 1, offset: int = 0, limit: int = 100, theme: str | None = None) -> dict:
     payload = DecisionBoardService(settings).read_latest(db, horizon=horizon) or {}
+    return _overview_projection(payload, settings, horizon, offset, limit, theme)
+
+
+_OVERVIEW_WIRE: OrderedDict[tuple, bytes] = OrderedDict()
+_OVERVIEW_WIRE_LOCK = Lock()
+
+def _overview_bytes(payload: dict) -> bytes:
+    # Reject NaN/Infinity rather than quietly cache them as missing values.
+    return JSONResponse(jsonable_encoder(payload)).body
+
+
+def overview_response(db: Session, settings: Settings, horizon: int = 1, offset: int = 0,
+                      limit: int = 100, theme: str | None = None) -> Response:
+    """Cache only immutable public projection bytes; re-resolve newest data per read.
+
+    Complete stored JSON and metadata are the revision key, including same-ID
+    repairs. Authentication and per-user feature checks stay outside this cache.
+    No holdings, favorites, sessions, or other account data enters it.
+    """
+    service = DecisionBoardService(settings)
+    service._validate_horizon(horizon)
+    row = db.execute(select(
+        DecisionBoardSnapshot.snapshot_id, DecisionBoardSnapshot.generated_at,
+        DecisionBoardSnapshot.next_refresh_at,
+        cast(DecisionBoardSnapshot.payload_json, Text).label('payload_text'),
+    ).order_by(DecisionBoardSnapshot.generated_at.desc(), DecisionBoardSnapshot.id.desc()).limit(1)).first()
+    if row is None:
+        content = _overview_bytes(_overview_projection(service._empty_payload(horizon), settings, horizon, offset, limit, theme))
+        return Response(content, media_type='application/json')
+    reference = datetime.now(settings.timezone)
+    generated = row.generated_at
+    generated = generated.replace(tzinfo=settings.timezone) if generated.tzinfo is None else generated.astimezone(settings.timezone)
+    config_hash = stable_hash(settings.load_strategy())
+    key = (row.snapshot_id, row.generated_at, row.next_refresh_at, row.payload_text,
+           config_hash, settings.market_provider,
+           str(settings.timezone), generated > reference, horizon, offset, limit, theme)
+    # Two complete keys, each at most 8M characters, bound retention. Large
+    # exceptional snapshots still work through the identical uncached projection.
+    cacheable = len(row.payload_text) <= 8 * 1024 * 1024
+    with _OVERVIEW_WIRE_LOCK:
+        content = _OVERVIEW_WIRE.get(key) if cacheable else None
+        if content is not None:
+            _OVERVIEW_WIRE.move_to_end(key)
+    if content is None:
+        snapshot = SimpleNamespace(snapshot_id=row.snapshot_id, generated_at=row.generated_at,
+                                   next_refresh_at=row.next_refresh_at, payload_json=json.loads(row.payload_text))
+        payload = service._read_snapshot(snapshot, horizon=horizon, at=reference, expected_config_hash=config_hash)
+        content = _overview_bytes(_overview_projection(payload, settings, horizon, offset, limit, theme))
+        if cacheable:
+            with _OVERVIEW_WIRE_LOCK:
+                _OVERVIEW_WIRE[key] = content
+                _OVERVIEW_WIRE.move_to_end(key)
+                while len(_OVERVIEW_WIRE) > 2:
+                    _OVERVIEW_WIRE.popitem(last=False)
+    return Response(content, media_type='application/json')
+
+
+def _overview_projection(payload: dict, settings: Settings, horizon: int, offset: int,
+                         limit: int, theme: str | None) -> dict:
     rows = payload.get("rows") or []
     if theme:
         rows = [row for row in rows if theme in (row.get("theme_l1"), row.get("theme_l2"))]
