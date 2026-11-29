@@ -5,6 +5,12 @@
 
 ## 一、每次提交前必须执行（按顺序，全部通过才能提交）
 
+2026-11-29 接续邮件预检：新增来源类型反例在旧实现中得到 5 失败／1 通过，原因是 `contains_mock is True` 只拒绝布尔真，数字、字符串、空值或缺失仍可通过。入口收紧为必须显式布尔 false；红测证据在 `E:\AI_Tools\Codex\tmp\etf-runtime-20261129-01\mock-red.xml`。后续回归结果见本轮变更记录，不把预期红测计为通过。
+
+同轮原始主目录密钥扫描退出 2：命中已忽略的 `.local/release-1-0-7/context/tree` 中三处旧测试夹具路径。未删除旧归档、未放宽扫描器；将当前 1263 份版本化／本轮新增候选文件按原路径复制到工具验证目录，运行同一原扫描器退出 0。`mock-secret-scan.log` 保留原失败，`tracked-scan-receipt.json` 记录隔离候选通过；不得把后者写成原主目录扫描通过。
+
+修复后专项 140 通过；完整后端 3252 通过／25 跳过，0 失败／错误、退出 0，782 份受验源码前后不变。编译／JS 语法／diff 检查通过，详见 ETF-20261129-03。只读服务器检查脚本曾因主机 Python 3.6 不支持 capture_output/text 参数启动失败；工具脚本改用 PIPE／universal_newlines，未修改生产应用或系统解释器。
+
 ```bash
 # 0) 环境确认——必须用项目 venv，系统 Python 缺 sqlalchemy 等依赖会造成假失败
 .venv/Scripts/python.exe --version && .venv/Scripts/python.exe -m pytest --version

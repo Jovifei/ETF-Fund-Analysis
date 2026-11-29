@@ -114,6 +114,27 @@ def test_exact_batch_prepares_related_png_without_transport(cli, material):
     assert len([p for p in msg.walk() if p.get_content_type() == "image/png"]) == 1
 
 
+@pytest.mark.parametrize("mock_flag", [True, 1, 0, "false", None])
+def test_mock_origin_requires_explicit_boolean_false(cli, material, mock_flag):
+    path, man, args, save = material
+    bundle = json.loads(args["bundle_path"].read_text(encoding="utf-8"))
+    bundle["parts"]["overview"]["contains_mock"] = mock_flag
+    _bind_source(man, args, bundle)
+    save()
+    with pytest.raises(ValueError, match="exact accepted current-slot original required"):
+        cli.prepare_from_manifest(path, **args)
+
+
+def test_missing_mock_origin_cannot_prepare(cli, material):
+    path, man, args, save = material
+    bundle = json.loads(args["bundle_path"].read_text(encoding="utf-8"))
+    del bundle["parts"]["overview"]["contains_mock"]
+    _bind_source(man, args, bundle)
+    save()
+    with pytest.raises(ValueError, match="exact accepted current-slot original required"):
+        cli.prepare_from_manifest(path, **args)
+
+
 @pytest.mark.parametrize("bad", ["date", "slot", "batch", "sequence", "gate-false", "gate-string", "no-gates",
     "missing", "empty", "image-hash", "body-hash", "plan", "total", "path", "not-ready", "late", "before-slot",
     "stale-quote", "future-quote", "old-generated", "expired", "naive", "input-hash", "source-content",

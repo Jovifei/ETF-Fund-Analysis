@@ -76,7 +76,7 @@ def _accepted_input(bundle_path, receipt_path, *, session, slot, bundle_id, sequ
     _validate_receipt(receipt, meta, "local-display-v2")
     if (digest(meta) != bundle_id or type(sequence) is not int or meta["sequence"] != sequence
             or not planned <= _moment(meta["generated_at"]) <= _moment(receipt["received_at"]) <= local
-            or source["parts"]["overview"].get("contains_mock") is True):
+            or source["parts"]["overview"].get("contains_mock") is not False):
         raise ValueError("exact accepted current-slot original required")
     rows = source["parts"]["overview"].get("rows")
     if (not isinstance(rows, list) or not rows or any(not isinstance(row, dict) for row in rows)
