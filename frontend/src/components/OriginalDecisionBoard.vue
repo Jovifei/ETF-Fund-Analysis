@@ -124,7 +124,7 @@ defineExpose({
 })
 </script>
 <template><section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
-  <div class="card-header"><div><h2 id="decision-heading">ETF 决策研判矩阵</h2><p>核心 34 只标的 · 统一五档分级与多周期技术指标 · 点击整行进入标的详情</p></div>
+  <div class="card-header"><div><h2 id="decision-heading">ETF 决策研判矩阵</h2><p>查看研究分级、收盘行情和关键价位。点击标的查看详情。</p></div>
     <div class="actions">
       <button type="button" class="text-button" @click="showIframe = !showIframe">
         {{ showIframe ? '切回原生表格' : '原版嵌入视图' }}

@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import EtfChart from '../src/components/EtfChart.vue'
 import type { ChartData } from '../src/lib/types'
-vi.mock('../src/lib/chartAdapter',()=>({
- groupsForLevel:()=>['PIVOT'],
+vi.mock('../src/lib/chartAdapter',async()=>({
+ ...await vi.importActual<typeof import('../src/lib/chartAdapter')>('../src/lib/chartAdapter'),
  ChartAdapter:class {chart={resize:vi.fn()};setIndicatorSelection(){};setStudySelection(){};range(){};reset(){};destroy(){}}
 }))
 const data={ts_code:'TEST.SH',interval:'1d',available:true,adjust:'none',sr_overlay_allowed:true,bars:[{date:'2026-09-01',open:1,high:2,low:1,close:2,volume:100,amount:null,indicators:{ma5:1}}]} as ChartData

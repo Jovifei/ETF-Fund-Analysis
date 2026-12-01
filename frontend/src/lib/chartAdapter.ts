@@ -5,6 +5,8 @@ import { levelDirection, levelDirectionLabel, levelPrice } from './format'
 import { serverStudies, studyAvailable, volumeAvailable } from './chartStudies'
 let registered = false
 const STUDY_GROUPS = ['PIVOT', 'MA', 'BOLL', 'ATR', 'FIB', 'DERIVED', 'MACD', 'KDJ', 'RSI', 'CHAN']
+export const nearestLevelGroup = 'NEAREST'
+export const supportResistanceGroups = new Set([nearestLevelGroup, 'BOX', ...STUDY_GROUPS.filter(group => group !== 'CHAN')])
 export function projectBars(bars: ChartBar[]): KLineData[] {
   return bars.map(bar => ({ ...bar, timestamp: Date.parse(bar.date.length === 10 ? `${bar.date}T15:00:00+08:00` : bar.date), volume: bar.volume ?? undefined, turnover: bar.amount ?? undefined }))
 }
@@ -38,6 +40,35 @@ export function groupsForLevel(level: SupportLevel): string[] {
   if (category === 'price_reference' || category === 'mixed_reference') push('DERIVED')
   return groups.length ? groups : ['PIVOT']
 }
+function nearestLevel(value: SupportLevel | number | null | undefined, kind: 'support' | 'resistance'): SupportLevel | null {
+  const price = levelPrice(value)
+  if (price == null || !Number.isFinite(price) || price <= 0) return null
+  if (value == null || typeof value === 'number') return { price, kind }
+  if ((value.kind != null || value.type != null) && levelDirection(value) !== kind) return null
+  return { ...value, price, kind }
+}
+
+export function chartPriceLevels(data: ChartData, selected: string[]): SupportLevel[] {
+  const panel = data.support_resistance
+  const close = data.bars.at(-1)?.close
+  if (!data.sr_overlay_allowed || !panel || close == null || !Number.isFinite(close)) return []
+
+  const nearest = selected.some(group => supportResistanceGroups.has(group))
+    ? [nearestLevel(panel.nearest_support, 'support'), nearestLevel(panel.nearest_resistance, 'resistance')]
+        .filter((level): level is SupportLevel => level != null)
+    : []
+  const additional = (panel.levels ?? []).filter(level => levelPrice(level) != null &&
+    groupsForLevel(level).some(group => selected.includes(group)))
+    .sort((a, b) => Math.abs(levelPrice(a)! - close) - Math.abs(levelPrice(b)! - close))
+  const positions = new Set<string>()
+  return [...nearest, ...additional].filter(level => {
+    const key = levelDirection(level) + ':' + levelPrice(level)
+    if (positions.has(key)) return false
+    positions.add(key)
+    return true
+  }).slice(0, 12)
+}
+
 type ChanSettlement = { label: string; dashed: boolean }
 // This describes the accepted observation input, never engine/structure confirmation.
 function chanSettlement(status: unknown): ChanSettlement {
@@ -174,9 +205,7 @@ export class ChartAdapter {
     this.chart.removeOverlay({groupId:'server_research_studies'})
     const lastTime=projectBars(data.bars.slice(-1))[0]?.timestamp
     if(!lastTime)return
-    const levels = data.sr_overlay_allowed ? data.support_resistance?.levels ?? [] : []
-      const nearest = [...levels].filter(level => levelPrice(level) != null && groupsForLevel(level).some(group => selected.includes(group))).sort((a, b) => Math.abs(levelPrice(a)! - data.bars.at(-1)!.close) - Math.abs(levelPrice(b)! - data.bars.at(-1)!.close)).slice(0, 12)
-      for (const level of nearest) this.zone(level, lastTime)
+    for (const level of chartPriceLevels(data, selected)) this.zone(level, lastTime)
       if(selected.includes('DERIVED')) {
         const lines=data.studies?.trend_lines
         if(Array.isArray(lines))for(const raw of lines){
