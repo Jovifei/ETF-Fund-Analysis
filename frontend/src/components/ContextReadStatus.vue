@@ -2,12 +2,16 @@
 import { computed } from 'vue'
 import { stamp } from '../lib/format'
 import type { ContextReadView } from '../lib/types'
-const props = defineProps<{ view: ContextReadView }>()
+const props = defineProps<{
+  view: ContextReadView;
+  summary: string;
+  missing: Array<{ label: string; reason: string }>;
+}>()
 const label = computed(() => {
-  const labels: Record<string, string> = { available: '已有观察', partial: '部分数据',
+  const labels: Record<string, string> = { partial: '部分数据',
     carried_forward: '沿用既有数据', unpublished: '本批次未发布', unavailable: '当前不可用' }
   if (props.view.reason === 'optional_refresh_failed') return '本次更新失败'
-  return labels[props.view.availability ?? ''] ?? '状态未知'
+  return labels[props.view.availability ?? '']
 })
 const reason = computed(() => {
   const reasons: Record<string, string> = { optional_refresh_failed: '可选上下文更新失败，缺失项保持为空。',
@@ -19,13 +23,22 @@ const reason = computed(() => {
 })
 </script>
 <template>
-  <div class="notice context-read-status" role="status">
-    <strong>{{label}}</strong><span v-if="view.is_expired"> · 展示包已过期</span><span v-if="view.historical_identity"> · 历史版本</span>
-    <span v-if="reason"> · {{reason}}</span>
-    <small>批次 {{view.generation ?? view.requested_generation ?? '未知'}} · 来源日期 {{view.source_as_of ?? '未知'}} · 生成 {{stamp(view.generated_at)}} · 上下文更新 {{stamp(view.refreshed_at)}} · 读取 {{stamp(view.read_at)}}</small>
+  <div class="context-read-status small-note">
+    <p role="status">{{ summary }}</p>
+    <details>
+      <summary>查看市场数据详情</summary>
+      <small v-if="label">{{ label }}</small>
+      <small v-if="view.is_expired || view.historical_identity">{{ [view.is_expired && '展示包已过期', view.historical_identity && '历史版本'].filter(Boolean).join(' · ') }}</small>
+      <small v-if="reason">{{ reason }}</small>
+      <ul v-if="missing.length">
+        <li v-for="(item, index) in missing" :key="index">{{ item.label }} · {{ item.reason }}</li>
+      </ul>
+      <small>批次 {{view.generation ?? view.requested_generation ?? '未知'}} · 来源日期 {{view.source_as_of ?? '未知'}} · 生成 {{stamp(view.generated_at)}} · 上下文更新 {{stamp(view.refreshed_at)}} · 读取 {{stamp(view.read_at)}}</small>
+    </details>
   </div>
 </template>
 <style scoped>
-.context-read-status { display: block; }
+.context-read-status { margin-block: 0.75rem; }
+.context-read-status p { margin: 0 0 0.25rem; }
 .context-read-status small { display: block; margin-top: 4px; overflow-wrap: anywhere; }
 </style>
