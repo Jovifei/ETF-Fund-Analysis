@@ -144,6 +144,51 @@ def test_clock_crossing_after_claim_does_not_call_transport(tmp_path):
     assert q.summary()[0]["attempts"]==0
 
 
+@pytest.mark.parametrize("kind", ["eod", "status"])
+@pytest.mark.parametrize("seconds", [-1, 0, 599, 600, 601])
+def test_eod_queue_creation_has_half_open_slot_window(tmp_path,kind,seconds):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path)
+    at=AT.replace(hour=10,minute=0)
+    binding={**BINDING,"slot":"18:00","kind":kind}
+    if kind=="status":binding.update(generation=None,bundle_id=None)
+    if 0<=seconds<600:
+        enqueue(q,binding=binding,now=at+timedelta(seconds=seconds))
+        assert len(q.summary())==1
+    else:
+        with pytest.raises(ValueError,match="notification_(before_slot|slot_expired)"):
+            enqueue(q,binding=binding,now=at+timedelta(seconds=seconds))
+        assert q.summary()==[]
+
+
+@pytest.mark.parametrize("kind", ["eod", "status"])
+@pytest.mark.parametrize("seconds", [-1, 0, 599, 600, 601])
+def test_eod_queue_transport_has_half_open_slot_window(tmp_path,kind,seconds):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path);at=AT.replace(hour=10,minute=0)
+    binding={**BINDING,"slot":"18:00","kind":kind}
+    if kind=="status":binding.update(generation=None,bundle_id=None)
+    enqueue(q,binding=binding,now=at)
+    sent=[]
+    result=q.send_one(sent.append,recipient_id="b"*64,now=at+timedelta(seconds=seconds),enabled=True)
+    assert len(sent)==(1 if 0<=seconds<600 else 0)
+    assert result["state"]==("IDLE" if seconds<0 else "ACCEPTED" if seconds<600 else "FAILED")
+
+
+@pytest.mark.parametrize("kind", ["eod", "status"])
+def test_eod_clock_crossing_after_claim_does_not_call_transport(tmp_path,kind):
+    from app.workspace.local_notifications import NotificationQueue
+    q=NotificationQueue(tmp_path);at=AT.replace(hour=10,minute=0)
+    binding={**BINDING,"slot":"18:00","kind":kind}
+    if kind=="status":binding.update(generation=None,bundle_id=None)
+    enqueue(q,binding=binding,now=at)
+    times=iter([at+timedelta(seconds=599),at+timedelta(seconds=600)])
+    result=q.send_one(lambda m:pytest.fail("EOD cutoff crossed before transport"),recipient_id="b"*64,
+        now=at,enabled=True,clock=lambda:next(times))
+    assert result["state"]=="FAILED" and result["reason"]=="notification_slot_expired"
+    assert q.summary()[0]["attempts"]==0
+
+
 def test_changed_recipient_cannot_consume_an_old_pending_message(tmp_path):
     from app.workspace.local_notifications import NotificationQueue
     q=NotificationQueue(tmp_path);enqueue(q)
