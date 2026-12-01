@@ -9,7 +9,7 @@ from math import isfinite
 from inspect import Parameter, signature
 from time import monotonic
 
-from app.workspace.local_job_ledger import LocalJobLedger, public_error_type
+from app.workspace.local_job_ledger import LocalJobLedger, public_error_type, COMPUTE_TASKS, DAILY_COVERAGE_COUNTS
 from app.workspace.local_schedule import LOCAL_SCHEDULE_SLOTS, LocalRunLock, SHANGHAI
 from app.workspace.local_compute import closed_session_result_accepted, quote_control_coverage, settled_daily_control, OPTIONAL_TASK_PARTS
 from app.workspace.shadow_bundle import digest
@@ -216,6 +216,10 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
                 return
             details = {key: result[key] for key in ('requested', 'completed', 'failed_count', 'degraded_count', 'coverage_complete')
                        if key in result}
+            if name in COMPUTE_TASKS and 'failure_stage' in result:
+                details.update({key: result[key] for key in ('failure_stage', 'reason', 'error_type') if key in result})
+            if name == 'refresh_bars' and DAILY_COVERAGE_COUNTS & set(result):
+                details.update({key: result[key] for key in (*DAILY_COVERAGE_COUNTS, 'target_trade_date') if key in result})
             details.update({'source_task_status': result.get('status', 'unknown'),
                             'accepted_closed_session': closed_session_result_accepted(result)})
             if name in task_starts:

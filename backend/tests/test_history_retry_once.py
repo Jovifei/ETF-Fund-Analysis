@@ -199,3 +199,219 @@ def test_any_explicit_restriction_blocks_retry_even_with_another_generic_failure
         history_db, codes=["510300.SH"], retry_history_once=True)
     assert normalize_outcome(result)["status"] == "partial"
     assert len(restricted.calls) == len(generic.calls) == 1
+
+
+@pytest.mark.parametrize("case,response_date,stored_date,status", [
+    ("stale_response", "2026-10-14", "2026-10-15", "failed"),
+    ("unverified_tail", "2026-10-15", "2026-10-14", "partial"),
+    ("mixed_adjustment", "2026-10-15", None, "succeeded"),
+    ("missing_quantity", "2026-10-14", None, "failed"),
+    ("provider_failure", None, "2026-10-15", "failed"),
+    ("invalid_response", None, "2026-10-15", "failed"),
+    ("future_stored", "2026-10-15", None, "succeeded"),
+])
+def test_response_coverage_is_distinct_from_stored_shared_history(history_db, case, response_date, stored_date, status):
+    target = date(2026, 10, 15)
+    instrument = history_db.scalar(select(Instrument))
+    seed_date = target - timedelta(days=1) if case in {"unverified_tail", "mixed_adjustment"} else target
+    if case == "future_stored":
+        seed_date = target + timedelta(days=1)
+    history_db.add(DailyBar(instrument_id=instrument.id, trade_date=seed_date,
+        adjust="qfq" if case == "mixed_adjustment" else "none", open=1.2, high=1.3, low=1.1,
+        close=1.2, volume=None if case == "missing_quantity" else 1000, amount=1200,
+        source="tencent:stock_zh_a_hist_tx:v101", quality_hash="a"*64))
+    history_db.flush()
+    if case == "provider_failure":
+        adapter = PublicAdapter("tencent", errors=[ProviderError("private upstream detail")])
+    elif case == "invalid_response":
+        class InvalidHistory(PublicAdapter):
+            def fetch_daily_bars(self, *args):
+                rows = super().fetch_daily_bars(*args)
+                rows[0].high = 0.5
+                return rows
+        adapter = InvalidHistory("tencent")
+    elif case in {"stale_response", "missing_quantity"}:
+        adapter = DelayedHistory(recovers=False)
+    else:
+        adapter = PublicAdapter("akshare", price_only=case == "unverified_tail")
+    result, _ = run(history_db, adapter, enabled=False, primary=False)
+    assert result["status"] == status
+    assert len(adapter.calls) == 1
+    assert result["response_target_completed"] == int(response_date == target.isoformat())
+    assert result["stored_qualified_target_completed"] == int(stored_date == target.isoformat())
+    diagnostics = result["coverage_diagnostics"]
+    assert diagnostics["basis"] == "validated_response_vs_stored_shared_history_v1"
+    row, = diagnostics["rows"]
+    assert row["ts_code"] == "510300.SH"
+    assert row["response_received_through"] == response_date
+    assert row["response_status"] == ("validated" if response_date is not None else "unavailable")
+    assert row["stored_qualified_through"] == stored_date
+    assert row["response_target_complete"] is (response_date == target.isoformat())
+    assert row["stored_qualified_target_complete"] is (stored_date == target.isoformat())
+    assert "private" not in str(diagnostics)
+    assert history_db.scalar(select(DailyBar).where(DailyBar.trade_date == seed_date,
+        DailyBar.adjust == ("qfq" if case == "mixed_adjustment" else "none"))).quality_hash == "a"*64
+
+
+def test_task_run_persists_daily_observations_without_promoting_failed_refresh(history_db):
+    from app.models import TaskRun
+    from app.services.execution_policy import TaskExecutionPolicy
+    from app.services.task_service import TaskService
+    instrument = history_db.scalar(select(Instrument))
+    history_db.add(DailyBar(instrument_id=instrument.id, trade_date=date(2026, 10, 15), adjust="none",
+        open=1.2, high=1.3, low=1.1, close=1.2, volume=1000, amount=1200,
+        source="tencent:stock_zh_a_hist_tx:v101", quality_hash="a"*64))
+    history_db.flush()
+    adapter = DelayedHistory(recovers=False)
+    service = TaskService(Settings(_env_file=None, market_provider="public_composite"),
+        provider=CompositeProvider([adapter]), execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False))
+    try:
+        result = service.run(history_db, "refresh_bars", run_id="daily-observation", codes=["510300.SH"])
+        history_db.commit()
+        task = history_db.scalar(select(TaskRun).where(TaskRun.run_id == "daily-observation"))
+        assert task.status == result["status"] == "failed"
+        assert task.result_json["coverage_complete"] is False
+        assert task.result_json["response_target_completed"] == 0
+        assert task.result_json["stored_qualified_target_completed"] == 1
+        assert task.result_json["coverage_diagnostics"] == result["coverage_diagnostics"]
+        assert len(adapter.calls) == 1
+    finally:
+        service.close()
+
+
+def test_stored_qualification_error_remains_unknown_instead_of_zero(history_db, monkeypatch):
+    def unavailable(*args, **kwargs):
+        raise ValueError("private stored history detail")
+    monkeypatch.setattr("app.providers.data_contract.qualified_research_history", unavailable)
+    result, _ = run(history_db, PublicAdapter("tencent"), enabled=False, primary=False)
+    assert result["status"] == "succeeded" and result["coverage_complete"] is True
+    assert result["response_target_completed"] == 1
+    assert result["stored_qualified_target_completed"] is None
+    row, = result["coverage_diagnostics"]["rows"]
+    assert row["stored_history_status"] == "unavailable" and row["stored_qualified_through"] is None
+    assert row["stored_qualified_target_complete"] is None
+    assert "private" not in str(result["coverage_diagnostics"])
+
+
+@pytest.mark.parametrize("failure", ["query", "qualification"])
+def test_optional_daily_diagnostic_failure_does_not_break_core_commit(history_db, monkeypatch, failure):
+    from sqlalchemy import event, func
+    from app.models import TaskRun
+    from app.services.execution_policy import TaskExecutionPolicy
+    from app.services.task_service import TaskService
+    history_db.commit()
+    adapter = PublicAdapter("tencent")
+    service = TaskService(Settings(_env_file=None, market_provider="public_composite"),
+        provider=CompositeProvider([adapter]), execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False))
+    rolled_back = []
+    engine = history_db.get_bind()
+    def query_error(state):
+        if "ORDER BY daily_bars.instrument_id" in str(state.statement):
+            state.session.connection().exec_driver_sql("SELECT * FROM unavailable_diagnostic_fixture")
+    def qualification_error(*args, **kwargs):
+        raise RuntimeError("private qualification detail")
+    def rollback_savepoint(conn, name, context):
+        rolled_back.append(name)
+    if failure == "query":
+        event.listen(history_db, "do_orm_execute", query_error)
+    else:
+        monkeypatch.setattr("app.providers.data_contract.qualified_research_history", qualification_error)
+    event.listen(engine, "rollback_savepoint", rollback_savepoint)
+    try:
+        result = service.run(history_db, "refresh_bars", run_id="core-commit-survives", codes=["510300.SH"])
+        history_db.commit()
+        assert result["status"] == "succeeded" and result["coverage_complete"] is True
+        assert result["response_target_completed"] == 1
+        assert result["stored_qualified_target_completed"] is None
+        row, = result["coverage_diagnostics"]["rows"]
+        assert row["stored_history_status"] == "unavailable"
+        assert row["stored_qualified_target_complete"] is None
+        assert len(rolled_back) == 1
+        with Session(engine) as committed:
+            assert committed.scalar(select(func.count()).select_from(DailyBar)) == 1
+            tasks = committed.scalars(select(TaskRun).where(TaskRun.run_id == "core-commit-survives")).all()
+            assert len(tasks) == 1 and tasks[0].status == "succeeded"
+            assert tasks[0].result_json["stored_qualified_target_completed"] is None
+            assert "private" not in str(tasks[0].result_json)
+            assert "unavailable_diagnostic_fixture" not in str(tasks[0].result_json)
+        assert len(adapter.calls) == 1
+    finally:
+        if failure == "query":
+            event.remove(history_db, "do_orm_execute", query_error)
+        event.remove(engine, "rollback_savepoint", rollback_savepoint)
+        service.close()
+
+
+def test_core_daily_flush_failure_still_fails_and_rolls_back(history_db):
+    from sqlalchemy import event, func
+    from app.models import EventLog, TaskRun
+    from app.services.execution_policy import TaskExecutionPolicy
+    from app.services.task_service import TaskExecutionError, TaskService
+    history_db.commit()
+    service = TaskService(Settings(_env_file=None, market_provider="public_composite"),
+        provider=CompositeProvider([PublicAdapter("tencent")]),
+        execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False))
+    def core_failure(db, context, instances):
+        if any(isinstance(item, EventLog) and item.event_type == "bars.updated" for item in db.new):
+            raise RuntimeError("private core flush detail")
+    event.listen(history_db, "before_flush", core_failure)
+    try:
+        with pytest.raises(TaskExecutionError):
+            service.run(history_db, "refresh_bars", run_id="core-flush-fails", codes=["510300.SH"])
+        with Session(history_db.get_bind()) as committed:
+            assert committed.scalar(select(func.count()).select_from(DailyBar)) == 0
+            task = committed.scalar(select(TaskRun).where(TaskRun.run_id == "core-flush-fails"))
+            assert task is not None and task.status == "failed"
+            assert "private" not in str(task.result_json)
+    finally:
+        event.remove(history_db, "before_flush", core_failure)
+        service.close()
+
+
+def test_daily_diagnostic_does_not_start_sqlite_outer_transaction(history_db):
+    from sqlalchemy import event
+    from app.services.market_service import _daily_coverage_diagnostics
+    history_db.commit()
+    instrument = history_db.scalar(select(Instrument))
+    native = history_db.connection().connection.driver_connection
+    assert history_db.in_transaction() and not native.in_transaction
+    savepoints = []
+    def started(conn, name):
+        savepoints.append(name)
+    event.listen(history_db.get_bind(), "savepoint", started)
+    try:
+        result = _daily_coverage_diagnostics(history_db, [instrument], [], date(2026, 10, 15))
+        assert result["response_target_completed"] == 0
+        assert result["stored_qualified_target_completed"] is None
+        assert savepoints == [] and not native.in_transaction
+    finally:
+        event.remove(history_db.get_bind(), "savepoint", started)
+
+
+def test_daily_diagnostic_savepoint_does_not_commit_outer_writes(history_db):
+    from app.services.market_service import _daily_coverage_diagnostics
+    history_db.commit()
+    instrument = history_db.scalar(select(Instrument))
+    instrument.name = "uncommitted fixture"
+    history_db.flush()
+    result = _daily_coverage_diagnostics(history_db, [instrument], [], date(2026, 10, 15))
+    assert result["stored_qualified_target_completed"] == 0
+    history_db.rollback()
+    with Session(history_db.get_bind()) as committed:
+        assert committed.scalar(select(Instrument.name)) == "synthetic"
+
+
+def test_diagnostic_does_not_hide_loss_of_the_core_transaction(history_db):
+    from sqlalchemy import event
+    from sqlalchemy.exc import SQLAlchemyError
+    history_db.commit()
+    def lost_transaction(state):
+        if "ORDER BY daily_bars.instrument_id" in str(state.statement):
+            state.session.connection().connection.driver_connection.rollback()
+            raise RuntimeError("private core transaction lost")
+    event.listen(history_db, "do_orm_execute", lost_transaction)
+    try:
+        with pytest.raises((RuntimeError, SQLAlchemyError)):
+            run(history_db, PublicAdapter("tencent"), enabled=False, primary=False)
+    finally:
+        event.remove(history_db, "do_orm_execute", lost_transaction)

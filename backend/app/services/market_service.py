@@ -39,6 +39,61 @@ def _history_recovery_candidate(provider, records, end_date):
     return quality < 3 or not complete
 
 
+def _daily_coverage_diagnostics(db, instruments, coverage, target):
+    """Observe shared-history qualification without changing ingestion outcomes."""
+    from app.providers.data_contract import assess_history, qualified_research_history
+    returned = {item["ts_code"]: item for item in coverage}
+    rows = []
+    for item in instruments:
+        received = returned.get(item.ts_code, {})
+        rows.append({"ts_code": item.ts_code,
+            "response_status": "validated" if received else "unavailable",
+            "response_received_through": received.get("received_through"),
+            "response_target_complete": received.get("complete") is True,
+            "stored_qualified_through": None, "stored_qualified_target_complete": None,
+            "stored_history_status": "unavailable"})
+    active = bool(rows) and db.is_active and db.in_transaction()
+    if active:
+        db.flush()  # Core writes must fail outside optional diagnostic recovery.
+        connection = db.connection()
+        if connection.dialect.name == "sqlite":
+            # A read-only SAVEPOINT must not become SQLite's outer transaction.
+            active = connection.connection.driver_connection.in_transaction
+    if active:
+        savepoint = db.begin_nested()
+        try:
+            with savepoint:
+                by_id = {item.id: [] for item in instruments}
+                for row in db.scalars(select(DailyBar).where(DailyBar.instrument_id.in_(by_id)).order_by(
+                        DailyBar.instrument_id, DailyBar.trade_date, DailyBar.adjust)):
+                    by_id[row.instrument_id].append(row)
+                stored = []
+                for item in instruments:
+                    through = None
+                    state = "missing" if not by_id[item.id] else "unqualified"
+                    selected, stale = qualified_research_history(by_id[item.id], item.ts_code)
+                    if selected and selected[-1].trade_date <= target:
+                        if not assess_history(selected):
+                            through, state = selected[-1].trade_date, "qualified"
+                        elif stale:
+                            through, state = stale["qualified_through"], "stale_qualified_prefix"
+                    stored.append({"stored_qualified_through": through.isoformat() if through is not None else None,
+                        "stored_qualified_target_complete": through == target, "stored_history_status": state})
+        except Exception:
+            if (not db.is_active or not db.in_transaction() or connection.invalidated
+                    or not connection.in_transaction()
+                    or (connection.dialect.name == "sqlite"
+                        and not connection.connection.driver_connection.in_transaction)):
+                raise
+        else:
+            for row, observation in zip(rows, stored):
+                row.update(observation)
+    return {"coverage_diagnostics": {"basis": "validated_response_vs_stored_shared_history_v1", "rows": rows},
+        "response_target_completed": sum(row["response_target_complete"] for row in rows),
+        "stored_qualified_target_completed": (None if any(row["stored_history_status"] == "unavailable" for row in rows)
+            else sum(row["stored_qualified_target_complete"] for row in rows))}
+
+
 class MarketService:
     def __init__(
         self,
@@ -290,7 +345,8 @@ class MarketService:
         outcome = coverage_outcome(len(instruments), sum(item["complete"] for item in coverage),
             target_trade_date=end_date.isoformat(), coverage=coverage, **totals)
         policy = "daily-batch-v1.0.5-audited-target-retry" if retry_history_once is True else "daily-batch-v1.0.3-audit"
-        return {"run_id": run_id, "ingestion_policy": policy, "data_contract": VERSION, **outcome}
+        return {"run_id": run_id, "ingestion_policy": policy, "data_contract": VERSION, **outcome,
+                **_daily_coverage_diagnostics(db, instruments, coverage, end_date)}
 
     @staticmethod
     def _validated_bar_batch(records, ts_code: str, start_date: date, end_date: date) -> dict:

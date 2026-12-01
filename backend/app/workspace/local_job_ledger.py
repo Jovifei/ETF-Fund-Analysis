@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, time, timezone
+from datetime import date, datetime, time, timezone
 from math import isfinite
 from pathlib import Path
 from uuid import uuid4
@@ -27,9 +27,16 @@ DETAIL_FIELDS = {"coverage_complete", "requested", "completed", "missing", "fail
                  "degraded_count", "accepted_closed_session", "accepted_settled_daily", "input_basis",
                  "settled_daily_input_hash", "settled_daily_quote_hash", "source_task_status", "execution_mode",
                  "duration_seconds", "latency_seconds", "reason", "error_type", "run_id",
-                 "target_trade_date", "scope_hash", "failure_stage"} | EXECUTION_HASH_FIELDS
+                 "target_trade_date", "scope_hash", "failure_stage",
+                 "response_target_completed", "stored_qualified_target_completed"} | EXECUTION_HASH_FIELDS
 DIAGNOSTIC_PHASES = {"base_validation", "projection_export", "bundle_write", "upload_auth",
                      "pre_upload_validation", "transport_receipt"}
+COMPUTE_FAILURE_STAGES = {"compute_base_validation", "compute_transaction_start", "compute_input_validation",
+    "compute_service_call", "compute_quote_validation", "compute_new_batch", "compute_revision_validation",
+    "compute_capture_validation", "compute_settled_quote_validation", "compute_closed_quote_validation", "compute_commit"}
+COMPUTE_TASKS = {"refresh_market_context", "refresh_bars", "refresh_quotes", "refresh_sector_snapshots",
+                 "refresh_indicators", "refresh_forecasts", "refresh_signals", "refresh_decision_board"}
+DAILY_COVERAGE_COUNTS = {"response_target_completed", "stored_qualified_target_completed"}
 PUBLIC_ERROR_TYPES = {"Exception", "RuntimeError", "ValueError", "TypeError", "KeyError", "OSError",
     "FileNotFoundError", "PermissionError", "TimeoutError", "ConnectionError", "JSONDecodeError",
     "HTTPError", "URLError", "RequestError", "HTTPStatusError", "TransportError", "NetworkError",
@@ -327,6 +334,24 @@ class LocalJobLedger:
         details = details or {}
         if not isinstance(details, dict) or not set(details) <= DETAIL_FIELDS:
             raise ValueError("non-public job detail field")
+        if job_name in COMPUTE_TASKS and "failure_stage" in details:
+            phase = details["failure_stage"]
+            if (not isinstance(phase, str) or phase not in COMPUTE_FAILURE_STAGES or status != "failed"
+                    or details.get("reason") != f"{phase}_failed"
+                    or not isinstance(details.get("error_type"), str)
+                    or details["error_type"] not in PUBLIC_ERROR_TYPES):
+                raise ValueError("fixed public compute failure required")
+        if DAILY_COVERAGE_COUNTS & set(details):
+            requested = details.get("requested")
+            target = details.get("target_trade_date")
+            if (job_name != "refresh_bars" or type(requested) is not int or requested < 0
+                    or not isinstance(target, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", target)
+                    or not DAILY_COVERAGE_COUNTS <= set(details)
+                    or any(not (key == "stored_qualified_target_completed" and details[key] is None)
+                           and (type(details[key]) is not int or not 0 <= details[key] <= requested)
+                           for key in DAILY_COVERAGE_COUNTS)):
+                raise ValueError("bounded daily coverage observations required")
+            date.fromisoformat(target)
         for key in EXECUTION_HASH_FIELDS & set(details):
             if details[key] is not None and (not isinstance(details[key], str) or not re.fullmatch(r"[0-9a-f]{64}", details[key])):
                 raise ValueError("execution detail requires a 64-char hash or null")
