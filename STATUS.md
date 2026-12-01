@@ -70,3 +70,7 @@ SMTP：已准备默认停用的本机加密配置、摘要与投递队列；Jovi
 仍待验：正常生产登录与本人手机、两个交易日自然运行、7–14 日观察、快槽源时间至接收 ≤4 分钟目标、真实 AI 解释及 SMTP 配置/投递。既有历史 RPS 前缀检查 2/3 失败，独立阻断研究资格晋升；发布准备期间一次 API 重启的完整原因未确认，保留收据，不记为无异常。
 
 资格持续UNKNOWN / actionable=false / not_calibrated；不连接券商、不自动交易，不把版本发布当策略封版。
+
+## 历史备注（2026-10-22 00:40 北京时间，仅存档）
+
+PR [#49](https://github.com/Jovifei/ETF-Fund-Analysis/pull/49) 已于 2026-10-16 22:53:53（北京时间）合并；当时读取的 main 与 codex/cadence-recovery-20261016 均为 `3d1ab1696653403cab2f6942495a1abc0e8c5dfb`，源码树为 `bd59fa1acc2ca50e9564e8f40e0109a77e0c86e2`。当时通过 GitHub API 核实该精确 SHA 的 push 工作流 [ci 38919500214](https://github.com/Jovifei/ETF-Fund-Analysis/actions/runs/38919500214)、[workspace-ci 38919500521](https://github.com/Jovifei/ETF-Fund-Analysis/actions/runs/38919500521)、[audit-platforms 38919500609](https://github.com/Jovifei/ETF-Fund-Analysis/actions/runs/38919500609) 均为 completed/success；PR 工作流 [postdeploy-ci 38913010857](https://github.com/Jovifei/ETF-Fund-Analysis/actions/runs/38913010857) 亦为 completed/success。其中 2460 PASS / 24 SKIP 为原执行者报告，不是独立测试结果。该核验不证明生产已切换、上传已恢复或真实页面已消费；原「独立分支验收」「最终全量/精确 CI 未结束」等描述为合并前历史。当前状态以本文最新记录为准。
