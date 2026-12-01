@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"backend"))
 from app.workspace.local_notifications import (NotificationQueue,SMTPConfig,SMTPTransport,
-    save_smtp_config,load_smtp_config,set_smtp_enabled,private_directory)
+    save_smtp_config,load_smtp_config,set_smtp_enabled,private_directory,intraday_deadline)
 from app.workspace.local_digest import build_digest,build_status_digest
 from app.workspace.local_schedule import LocalRunLock
 from app.workspace.local_atomic import write_json_atomic
@@ -89,7 +89,9 @@ def read_delivery(root,session,slot,code_sha,config_hash):
 
 
 def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slots=MAIL_SLOTS,
-             calendar_verified=None,analyzer=None,consumer=None):
+             calendar_verified=None,analyzer=None,consumer=None,clock=None):
+    if not slots or len(set(slots))!=len(slots) or any(slot not in MAIL_SLOTS for slot in slots):
+        raise ValueError("supported unique notification slots required")
     root=owned_root(root)
     if (now.tzinfo is None or not re.fullmatch(r"[a-f0-9]{40}",code_sha)
             or not re.fullmatch(r"[a-f0-9]{64}",config_hash)):
@@ -123,34 +125,44 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
             if local<planned:
                 continue
             base_binding={"session":session,"slot":slot,"kind":"eod" if slot=="18:00" else "normal","recipient_id":recipient_id}
-            if queue.event_id(base_binding):
+            if (queue.event_id(base_binding) or queue.event_id({**base_binding,"kind":"status"})
+                    or slot!="18:00" and queue.event_id({**base_binding,"kind":"late"})):
                 continue
             source_slot="17:40" if slot=="18:00" else slot
+            deadline=intraday_deadline(session,slot)
+            observed=now
             failure_reason="data_not_ready"
-            try:
-                material=read_delivery(root,session,source_slot,code_sha,config_hash)
-            except (ValueError,TypeError,KeyError,OSError,RecursionError,sqlite3.Error):
-                material=None
-                failure_reason="bundle_unqualified"
+            material=None
+            if deadline is None or local<deadline:
+                try:
+                    material=read_delivery(root,session,source_slot,code_sha,config_hash)
+                except (ValueError,TypeError,KeyError,OSError,RecursionError,sqlite3.Error):
+                    failure_reason="bundle_unqualified"
+            if deadline is not None and clock is not None:
+                observed=clock()
+                if observed.tzinfo is None or observed.utcoffset() is None:
+                    raise ValueError("timezone-aware notification time required")
             result=None
-            if material:
+            if material and (deadline is None or observed<deadline):
                 kind=base_binding["kind"]
-                if kind=="normal" and local>planned+timedelta(minutes=10):
-                    kind="late"
-                if queue.event_id({**base_binding,"kind":kind}):
-                    continue
                 try:
                     result=build_digest(bundle=material[0],receipt=material[1],session=session,slot=slot,kind=kind,
-                        recipient_id=recipient_id,now=now,expected_code_sha=code_sha,expected_config_hash=config_hash,
+                        recipient_id=recipient_id,now=observed,expected_code_sha=code_sha,expected_config_hash=config_hash,
                         analyzer=analyzer,consumer=consumer)
                 except (ValueError,TypeError,KeyError,RecursionError):
                     failure_reason="bundle_unqualified"
+                if deadline is not None and clock is not None:
+                    observed=clock()
+                    if observed.tzinfo is None or observed.utcoffset() is None:
+                        raise ValueError("timezone-aware notification time required")
+                    if observed>=deadline:
+                        result=None
             if result is None:
                 deadline=planned if slot=="18:00" else planned+timedelta(minutes=10)
-                if local<deadline or queue.event_id({**base_binding,"kind":"status"}):
+                if observed<deadline or queue.event_id({**base_binding,"kind":"status"}):
                     continue
-                result=build_status_digest(session=session,slot=slot,recipient_id=recipient_id,now=now,reason=failure_reason)
-            identifier=queue.enqueue(subject=result.subject,body=result.body,binding=result.binding,now=now)
+                result=build_status_digest(session=session,slot=slot,recipient_id=recipient_id,now=observed,reason=failure_reason)
+            identifier=queue.enqueue(subject=result.subject,body=result.body,binding=result.binding,now=observed)
             if dry_run:
                 folder=queue.directory/"previews"
                 private_directory(folder)
@@ -161,7 +173,7 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
         if not dry_run and config is not None:
             for _ in range(4):
                 item=queue.send_one(SMTPTransport(config),recipient_id=recipient_id,now=now,
-                                    enabled=policy["enabled"] and policy["owner_confirmed"])
+                                    enabled=policy["enabled"] and policy["owner_confirmed"],slots=slots,clock=clock)
                 deliveries.append(item)
                 if item["state"] in {"DISABLED","IDLE","BUSY"}:
                     break
@@ -181,6 +193,7 @@ def main(argv=None):
     parser.add_argument("--root",required=True)
     parser.add_argument("--code-sha")
     parser.add_argument("--config-hash")
+    parser.add_argument("--slots",nargs="+",choices=MAIL_SLOTS,default=MAIL_SLOTS)
     parser.add_argument("--enable",action="store_true")
     parser.add_argument("--overwrite",action="store_true")
     parser.add_argument("--confirm-owner-switchover",action="store_true")
@@ -221,7 +234,8 @@ def main(argv=None):
                     chash = "0" * 64
             with AnalysisService(settings) as service:
                 result=dispatch(args.root,now=datetime.now(timezone.utc),code_sha=sha,
-                    config_hash=chash,dry_run=args.command=="preview",analyzer=service.analyze)
+                    config_hash=chash,dry_run=args.command=="preview",analyzer=service.analyze,slots=args.slots,
+                    clock=lambda:datetime.now(timezone.utc))
         print(json.dumps(result,ensure_ascii=False))
         return 1 if result["state"] in {"CONFIG_REQUIRED","CALENDAR_UNKNOWN"} else 0
     except Exception as exc:

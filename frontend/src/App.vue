@@ -9,7 +9,7 @@ import { useSession } from './stores/session'
 import { api, errorText } from './lib/api'
 import type { Status } from './lib/types'
 import { olderThan } from './lib/format'
-import { drawerFocusTargets } from './lib/navigationFocus'
+import { moveDrawerFocus } from './lib/navigationFocus'
 const session = useSession(), route = useRoute(), router = useRouter(), sidebar = ref('expanded'), mobileOpen = ref(false), status = ref<Status | null>(null), notice = ref(''), reduced = ref(false)
 const groups = [
   { title: '日常研究', items: [{ path: '/', label: '市场总览', icon: LayoutDashboard }, { path: '/analysis', label: 'ETF 分析', icon: ChartCandlestick }, { path: '/watchlist', label: '我的自选', icon: Star }, { path: '/holdings', label: '我的持仓', icon: BriefcaseBusiness }] },
@@ -26,7 +26,7 @@ function breakpointChanged(event: MediaQueryListEvent | MediaQueryList) {
 }
 watch(mobileOpen, async value => {
   document.body.classList.toggle('mobile-navigation-open', value && narrow.value)
-  if (value) { restoreFocus = document.activeElement as HTMLElement; await nextTick(); document.querySelector<HTMLElement>('.sidebar a')?.focus() }
+  if (value) { restoreFocus = document.querySelector<HTMLElement>('.mobile-menu') ?? document.activeElement as HTMLElement; await nextTick(); document.querySelector<HTMLElement>('.sidebar a')?.focus() }
   else { await nextTick(); if (restoreFocus?.isConnected) restoreFocus.focus(); restoreFocus = null }
 })
 async function loadPreferences() {
@@ -47,11 +47,7 @@ function escape(event: KeyboardEvent) {
   if (event.key === 'Escape') mobileOpen.value = false
   if (event.key !== 'Tab' || !mobileOpen.value) return
   const aside = document.querySelector<HTMLElement>('.sidebar')
-  const focusable = aside ? drawerFocusTargets(aside) : []
-  const first = focusable[0], last = focusable.at(-1)
-  if (!first || !last) return
-  if (event.shiftKey && (document.activeElement === first || !focusable.includes(document.activeElement as HTMLElement))) { event.preventDefault(); last.focus() }
-  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus() }
+  if (aside && moveDrawerFocus(aside, event.shiftKey)) event.preventDefault()
 }
 watch(() => route.fullPath, () => { mobileOpen.value = false; notice.value = '' })
 watch(() => session.authenticated, value => { if (value) { void readStatus(); void loadPreferences() } }, { immediate: true })
@@ -78,10 +74,12 @@ onBeforeUnmount(() => { narrowQuery?.removeEventListener('change',breakpointChan
   <a class="skip-link" href="#main-content">跳到主要内容</a>
   <button v-if="mobileOpen" class="sidebar-backdrop" aria-label="关闭导航" @click="mobileOpen = false"/>
   <aside id="primary-navigation" class="sidebar" aria-label="主要导航" :inert="narrow ? !mobileOpen : sidebar==='hidden'" :role="narrow && mobileOpen ? 'dialog' : undefined" :aria-modal="narrow && mobileOpen ? true : undefined">
+    <template v-if="!narrow || mobileOpen">
     <RouterLink to="/" class="brand"><span class="brand-mark">E</span><span class="brand-name">ETF<span>Research</span><small>你的低频研究工作站</small></span></RouterLink>
     <button class="icon-button mobile-close" aria-label="关闭导航" @click="mobileOpen = false"><X :size="20"/></button>
     <nav class="nav-scroll"><div v-for="group in groups" :key="group.title" class="nav-group"><p class="nav-label">{{ group.title }}</p><RouterLink v-for="item in group.items" :key="item.path" :to="item.path" class="nav-item" :class="{ active: selected(item.path) }" :title="item.label" :aria-current="selected(item.path) ? 'page' : undefined"><component :is="item.icon" :size="19"/><span>{{ item.label }}</span><ChevronRight v-if="selected(item.path)" class="nav-chevron" :size="13"/></RouterLink></div><div class="sidebar-note"><span class="signal-dot"/>不连接券商 · 不自动下单</div></nav>
     <div class="sidebar-bottom"><RouterLink to="/settings" class="connection-mini"><span class="signal-dot" :class="{ warning: !status || olderThan(status.worker?.last_seen_at, 90) }"/><span>{{ status?.market_provider === 'mock' ? '演示数据模式' : '数据与 AI 连接' }}</span><ChevronRight :size="14"/></RouterLink><RouterLink to="/profile" class="account-card" title="个人中心"><div class="avatar">{{ (session.identifier ?? '本').slice(0, 1).toUpperCase() }}</div><div class="account-text"><strong>{{ session.identifier ?? '本地单用户' }}</strong><small>{{ session.role === 'admin' ? '管理员' : session.role ? '个人研究空间' : '无认证演示 / 请勿公网开放' }}</small></div></RouterLink><div class="account-actions"><RouterLink to="/settings" title="设置"><Settings :size="17"/><span>设置</span></RouterLink><button @click="logout" :disabled="!session.identifier" :title="session.identifier ? '退出登录' : '无认证演示模式：关闭页面退出'"><LogOut :size="16"/><span>{{session.identifier ? '退出' : '演示模式'}}</span></button></div></div>
+    </template>
   </aside>
   <div class="main-shell" :inert="narrow && mobileOpen"><header class="topbar"><button class="icon-button desktop-menu" aria-label="切换侧栏形态" @click="toggleSidebar"><PanelLeft :size="20"/></button><button class="icon-button mobile-menu" aria-label="打开导航" aria-controls="primary-navigation" :aria-expanded="mobileOpen" @click="mobileOpen = true"><Menu :size="22"/></button><GlobalSearch/><div class="topbar-status"><RouterLink to="/settings#data" class="status-capsule" :class="status?.market_provider === 'mock' ? 'warn' : 'ok'" title="数据源状态与任务"><span class="signal-dot"/>{{ status?.market_provider === 'mock' ? '演示数据' : '数据正常' }}</RouterLink><RouterLink to="/settings#ai" class="status-capsule" title="AI 模型配置"><Sparkles :size="12"/>AI 通道</RouterLink><span class="header-divider"/><RouterLink to="/profile" class="icon-button" aria-label="个人中心"><UserRound :size="18"/></RouterLink></div></header>
   <main id="main-content" class="main-content" tabindex="-1"><div class="research-context-bar"><span class="status-badge"><ShieldCheck :size="13"/>研究展示</span><span class="dot">·</span><span>not_calibrated</span><span class="dot">·</span><span>actionable=false</span><span class="dot">·</span><span>不连接券商 · 不自动下单</span><span class="dot">·</span><span class="numeric">{{ status?.workspace_version ?? 'v104' }}</span></div><div v-if="status?.market_provider === 'mock'" class="notice warning-notice"><CircleHelp :size="16"/><span>当前为演示数据，所有页面仅用于功能验收，不可作为真实市场判断。</span></div><div v-if="notice" class="notice" role="alert">{{ notice }}</div><RouterView v-slot="{ Component }"><KeepAlive include="MarketOverview" :max="1"><component :is="Component" :key="route.path"/></KeepAlive></RouterView></main>

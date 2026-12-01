@@ -38,7 +38,7 @@ async function openDetail(pageStateStub = true, path = '/etf/510300.SH') {
   const stubs = {
     PageState: pageStateStub ? { template: '<div><slot /></div>' } : false,
     Badge: true, FavoriteButton: true,
-    EtfChart: { props: ['data'], template: '<div data-testid="chart-as-of">{{data.as_of}}</div>' },
+    EtfChart: { props: ['data', 'tradeStructure', 'tradeScore'], template: '<div data-testid="chart-as-of" :data-structure="tradeStructure?.wyckoff_score ?? \'\'" :data-score="tradeScore?.score ?? \'\'">{{data.as_of}}</div>' },
     HistoryLoader: true, IndicatorReadings: true, OutlookPanel: true, ResearchPanel: true,
   }
   const wrapper = mount(Detail, {
@@ -71,6 +71,16 @@ afterEach(() => {
 })
 
 describe('detail data refresh lifecycle', () => {
+  it('passes structure rather than a raw-basis score to the chart', async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
+      ? { ...chart, raw_overlay_allowed: false, bars: [{ date: '2026-09-23', close: 4, indicators: {} }] }
+      : { ...detail, decision: { structure_v1: { wyckoff_score: 1, dow_score: 1 } } })
+    const wrapper = await openDetail()
+    const rendered = wrapper.get('[data-testid="chart-as-of"]')
+    expect(rendered.attributes('data-structure')).toBe('1')
+    expect(rendered.attributes('data-score')).toBe('')
+  })
+
   it('moves a retired pinned generation to latest only after an explicit click', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => {
       const url = new URL(path, 'http://localhost')

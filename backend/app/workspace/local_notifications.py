@@ -24,12 +24,34 @@ HASH = re.compile(r"[0-9a-f]{64}")
 KINDS = {"normal", "late", "status", "eod"}
 MAX_ATTEMPTS = 3
 MAX_ITEMS = 1024
+INTRADAY_SLOTS = frozenset({"11:40", "14:30", "14:45"})
 
 
 def _time(value):
     if not isinstance(value, datetime) or value.tzinfo is None or value.utcoffset() is None:
         raise ValueError("timezone-aware notification time required")
     return value.astimezone(timezone.utc)
+
+
+def intraday_deadline(session, slot):
+    if slot not in INTRADAY_SLOTS:
+        return None
+    return datetime.fromisoformat(f"{session}T{slot}").replace(tzinfo=ZoneInfo("Asia/Shanghai")) + timedelta(minutes=10)
+
+
+def _delivery_time_reason(binding, now):
+    if (binding["session"] < now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
+            or binding.get("expires_at") is not None and now >= _time(datetime.fromisoformat(binding["expires_at"]))):
+        return "notification_expired"
+    if binding["kind"] == "late":
+        return "notification_late_forbidden"
+    deadline = intraday_deadline(binding["session"], binding["slot"])
+    if binding["kind"] == "normal" and deadline is not None:
+        if now < deadline - timedelta(minutes=10):
+            return "notification_before_slot"
+        if now >= deadline:
+            return "notification_slot_expired"
+    return None
 
 
 def private_directory(path: Path):
@@ -233,7 +255,7 @@ class NotificationQueue:
             row=db.execute("SELECT id FROM messages WHERE event_key=?",(event_key,)).fetchone()
             return row["id"] if row else None
 
-    def send_one(self, transport, *, recipient_id, now, enabled=False):
+    def send_one(self, transport, *, recipient_id, now, enabled=False, slots=None, clock=None):
         now = _time(now)
         if enabled is not True:
             return {"state":"DISABLED"}
@@ -241,23 +263,40 @@ class NotificationQueue:
         if not lock.acquire():
             return {"state":"BUSY"}
         try:
+            if clock is not None:
+                now = _time(clock())
             with self._transaction() as db:
                 rows = db.execute("SELECT * FROM messages WHERE attempts<? AND (state='READY' OR (state='FAILED' AND retryable=1 AND retry_at<=?)) ORDER BY created_at,id", (MAX_ATTEMPTS,now.isoformat())).fetchall()
-                row = next((r for r in rows if json.loads(r["binding"])["recipient_id"] == recipient_id), None)
+                row,invalid_result=None,None
+                for candidate in rows:
+                    binding=json.loads(candidate["binding"])
+                    if binding["recipient_id"]!=recipient_id or slots is not None and binding["slot"] not in slots:
+                        continue
+                    actual=digest({"subject":candidate["subject"],"body":candidate["body"],"binding":binding})
+                    reason=_delivery_time_reason(binding,now)
+                    if reason != "notification_expired" and actual!=candidate["payload_hash"]:
+                        reason="payload_integrity_failed"
+                    if reason == "notification_before_slot":
+                        continue
+                    if reason:
+                        db.execute("UPDATE messages SET state='FAILED',retryable=0,reason=? WHERE id=?",(reason,candidate["id"]))
+                        invalid_result={"state":"FAILED","notification_id":candidate["id"],"reason":reason}
+                        continue
+                    row=candidate
+                    break
                 if row is None:
-                    return {"state":"IDLE"}
-                binding=json.loads(row["binding"])
-                expired=(binding["session"]<now.astimezone(ZoneInfo("Asia/Shanghai")).date().isoformat()
-                    or binding.get("expires_at") is not None and now>=_time(datetime.fromisoformat(binding["expires_at"])))
-                if expired:
-                    db.execute("UPDATE messages SET state='FAILED',retryable=0,reason='notification_expired' WHERE id=?",(row["id"],))
-                    return {"state":"FAILED","notification_id":row["id"],"reason":"notification_expired"}
-                actual=digest({"subject":row["subject"],"body":row["body"],"binding":binding})
-                if actual!=row["payload_hash"]:
-                    db.execute("UPDATE messages SET state='FAILED',retryable=0,reason='payload_integrity_failed' WHERE id=?",(row["id"],))
-                    return {"state":"FAILED","notification_id":row["id"],"reason":"payload_integrity_failed"}
+                    return invalid_result or {"state":"IDLE"}
                 db.execute("UPDATE messages SET state='SENDING',attempts=attempts+1,reason=NULL,last_attempt_at=? WHERE id=?", (now.isoformat(),row["id"]))
             message = Notification(row["id"],row["subject"],row["body"],json.loads(row["binding"]),now)
+            if clock is not None:
+                now = _time(clock())
+                reason = _delivery_time_reason(message.binding,now)
+                if reason:
+                    with self._transaction() as db:
+                        db.execute("UPDATE messages SET state='FAILED',retryable=0,reason=?,attempts=?,last_attempt_at=? WHERE id=?",
+                                   (reason,row["attempts"],row["last_attempt_at"],row["id"]))
+                    return {"state":"FAILED","notification_id":row["id"],"reason":reason}
+                message = Notification(row["id"],row["subject"],row["body"],message.binding,now)
             state, retryable, reason = "ACCEPTED", False, None
             try:
                 transport(message)
@@ -266,9 +305,9 @@ class NotificationQueue:
             except Exception:
                 state,reason = "AMBIGUOUS","smtp_outcome_unknown"
             with self._transaction() as db:
-                db.execute("UPDATE messages SET state=?,retryable=?,reason=?,retry_at=?,accepted_at=? WHERE id=?",
+                db.execute("UPDATE messages SET state=?,retryable=?,reason=?,retry_at=?,accepted_at=?,last_attempt_at=? WHERE id=?",
                     (state,int(retryable),reason,(now+timedelta(seconds=60*(row["attempts"]+1))).isoformat(),
-                     now.isoformat() if state=="ACCEPTED" else None,row["id"]))
+                     now.isoformat() if state=="ACCEPTED" else None,now.isoformat(),row["id"]))
             return {"state":state,"notification_id":row["id"],"reason":reason}
         finally:
             lock.release()

@@ -22,11 +22,12 @@ foreach ($path in @($scriptPath, (Join-Path $LocalRoot '.local-live'))) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required local file missing" }
 }
 
+if ($Slots.Count -eq 0 -or @($Slots | Select-Object -Unique).Count -ne $Slots.Count) { throw "Unique notification slots required" }
 foreach ($slot in $Slots) {
-    if ($slot -notmatch '^(?:[01][0-9]|2[0-3]):[0-5][0-9]$') { throw "Invalid slot format: $slot" }
+    if ($slot -notin @('11:40', '14:30', '14:45', '18:00')) { throw "Unsupported notification slot: $slot" }
 }
 
-$arguments = '"{0}" dispatch --root "{1}"' -f $scriptPath, $LocalRoot
+$arguments = '"{0}" dispatch --root "{1}" --slots {2}' -f $scriptPath, $LocalRoot, ($Slots -join ' ')
 $action = New-ScheduledTaskAction -Execute $resolvedPython -Argument $arguments -WorkingDirectory $resolvedTree
 $triggers = @($Slots | ForEach-Object { New-ScheduledTaskTrigger -Daily -At ([TimeSpan]::Parse($_).ToString()) })
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)

@@ -23,6 +23,25 @@ def packet():
     return {"manifest":m,"parts":parts},r
 
 
+@pytest.fixture
+def settled_packet(packet):
+    bundle,receipt=packet
+    at=AT.replace(hour=10,minute=0)
+    generated=at-timedelta(minutes=15)
+    bundle["manifest"].update(generated_at=generated.isoformat(),expires_at=(at+timedelta(hours=1)).isoformat(),
+        input_observation={"contract_version":"settled-daily-research-input-v1","type":"settled_daily_research",
+            "basis":"settled_daily_bars","source_session":"2026-10-26","scope_hash":digest(["510300.SH"]),
+            "is_realtime":False,"source_qualification":"UNKNOWN","actionable":False,
+            "calibration_status":"not_calibrated","daily_input_hash":"d"*64,
+            "quote_batch_hash":"e"*64,"quote_task_hash":"f"*64})
+    bundle["parts"]["overview"]["generated_at"]=generated.isoformat()
+    bundle["parts"]["details"]["510300.SH"]["daily_as_of"]="2026-10-26"
+    bundle["manifest"]["parts_hashes"]=compute_parts_hashes(bundle["parts"])
+    receipt.update(bundle_id=digest(bundle["manifest"]),manifest_hash=digest(bundle["manifest"]),
+                   received_at=(generated+timedelta(minutes=1)).isoformat())
+    return bundle,receipt
+
+
 def build(packet,**changes):
     from app.workspace.local_digest import build_digest
     b,r=packet

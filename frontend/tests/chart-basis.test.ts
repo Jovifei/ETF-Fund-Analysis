@@ -72,6 +72,105 @@ beforeEach(() => {
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.unstubAllGlobals() })
 
 describe('raw and research chart price bases', () => {
+  it('requires explicit raw permission during a price-basis transition', async () => {
+    const data = splitChart({ raw_overlay_allowed: undefined })
+    data.research_bars = data.research_bars!.map(item => ({ ...item, indicators: {
+      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01,
+    } }))
+    const wrapper = mount(EtfChart, { props: {
+      data,
+      tradeSignals: [{ date: '2026-09-02', kind: 'buy' as const, reason: 'foreign-signal' }],
+      tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
+    }, attrs: { tradeScore: { score: 99, tier: '可加', label: 'foreign-score' } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(overlays().filter(item => ['server_trade_anchor', 'server_trade_signals'].includes(item.groupId))).toEqual([])
+    expect(bars().map(item => item.close)).toEqual([10, 12])
+    await basis(wrapper, 'research')
+    expect(overlays().some(item => item.groupId === 'server_trade_anchor')).toBe(true)
+    expect(overlays().some(item => item.groupId === 'server_trade_signals')).toBe(true)
+    expect(JSON.stringify(overlays())).not.toContain('foreign-score')
+    expect(JSON.stringify(overlays())).not.toContain('foreign-signal')
+  })
+
+  it('keeps same-code same-day scoring when a transition explicitly permits raw overlays', async () => {
+    const data = splitChart({ raw_overlay_allowed: true })
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }))
+    const wrapper = mount(EtfChart, { props: {
+      data, tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
+    } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(overlays().some(item => item.groupId === 'server_trade_anchor' && item.extendData?.label === 'trade_score 54 · 观望 · 研究参考')).toBe(true)
+  })
+
+  it('does not accept an unbound external score without structure identity', async () => {
+    const data = splitChart({ raw_overlay_allowed: true, basis_transition: false })
+    const wrapper = mount(EtfChart, { props: { data }, attrs: { tradeScore: { score: 99, tier: '可加', label: 'unbound-score' } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(overlays().filter(item => item.groupId === 'server_trade_anchor')).toEqual([])
+    expect(bars()).toHaveLength(2)
+  })
+
+  it.each([
+    ['wrong code', '159999.SZ', '2026-09-02', '512480.SH', '1d', '2026-09-02'],
+    ['unknown code', '', '2026-09-02', '', '1d', '2026-09-02'],
+    ['unknown date', '512480.SH', '', '512480.SH', '1d', '2026-09-02'],
+    ['stale date', '512480.SH', '2026-09-01', '512480.SH', '1d', '2026-09-02'],
+    ['future structure', '512480.SH', '2026-09-03', '512480.SH', '1d', '2026-09-02'],
+    ['future candle', '512480.SH', '2999-01-01', '512480.SH', '1d', '2999-01-01'],
+    ['invalid date', '512480.SH', '2026-02-30', '512480.SH', '1d', '2026-02-30'],
+    ['minute candle', '512480.SH', '2026-09-02', '512480.SH', '30m', '2026-09-02T10:00:00+08:00'],
+    ['weekly candle', '512480.SH', '2026-09-02', '512480.SH', '1w', '2026-09-02'],
+  ])('does not score %s while keeping the candle', async (_case, structureCode, asOf, chartCode, interval, candleDate) => {
+    const candle = { ...bar(candleDate, 6, 100), indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }
+    const data = splitChart({ ts_code: chartCode, interval, bars: [candle], raw_overlay_allowed: true, basis_transition: false })
+    const wrapper = mount(EtfChart, { props: {
+      data,
+      tradeStructure: { schema_version: 'structure-v1', ts_code: structureCode, as_of: asOf, wyckoff_score: 1, dow_score: 1 },
+    }, attrs: { tradeScore: { score: 99, tier: '可加', label: 'unbound-score' } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(bars()).toHaveLength(1)
+    expect(overlays().filter(item => item.groupId === 'server_trade_anchor')).toEqual([])
+  })
+
+  it('rejects supplied score and signal on mismatched raw candles and recomputes only from research candles', async () => {
+    const data = splitChart()
+    data.research_bars = data.research_bars!.map(item => ({ ...item, indicators: {
+      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01,
+    } }))
+    const wrapper = mount(EtfChart, { props: {
+      data,
+      tradeSignals: [{ date: '2026-09-02', kind: 'buy' as const, reason: 'foreign-signal' }],
+      tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
+    }, attrs: { tradeScore: { score: 99, tier: '可加', label: 'foreign-score' } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(overlays().filter(item => ['server_trade_anchor', 'server_trade_signals'].includes(item.groupId))).toEqual([])
+    await basis(wrapper, 'research')
+    expect(overlays().some(item => item.groupId === 'server_trade_anchor' && item.name === 'tradeAnchorText')).toBe(true)
+    expect(overlays().some(item => item.groupId === 'server_trade_signals' && item.extendData?.kind === 'buy')).toBe(true)
+    expect(JSON.stringify(overlays())).not.toContain('foreign-score')
+    expect(JSON.stringify(overlays())).not.toContain('foreign-signal')
+    await basis(wrapper, 'raw')
+    expect(overlays().filter(item => ['server_trade_anchor', 'server_trade_signals'].includes(item.groupId))).toEqual([])
+  })
+
+  it('keeps matching score and supplied signal on aligned raw candles', async () => {
+    const data = splitChart({ raw_overlay_allowed: true, basis_transition: false })
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }))
+    const wrapper = mount(EtfChart, { props: {
+      data, tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
+      tradeSignals: [{ date: '2026-09-02', kind: 'buy' as const, reason: 'aligned-signal' }],
+    } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(JSON.stringify(overlays())).toContain('trade_score 54 · 观望 · 研究参考')
+    expect(JSON.stringify(overlays())).toContain('aligned-signal')
+  })
+
   it('starts on raw candles and switches to the matching research-price series', async () => {
     const wrapper = await chart(splitChart({
       research_sr_overlay_allowed: true, research_support_resistance: { levels: [{ price: 5 }] },

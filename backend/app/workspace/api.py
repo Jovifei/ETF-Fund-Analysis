@@ -47,8 +47,8 @@ def _local_missing_reason(reader, generation: str | None) -> str:
     return "local_display_instrument_not_published"
 
 
-@private_router.get("/workspace/overview")
-def overview(db: DB, settings: Config, user: User, horizon: int = Query(default=1), offset: int = Query(default=0, ge=0, le=10000), limit: int = Query(default=100, ge=1, le=500), theme: str | None = Query(default=None, max_length=128), generation: str | None = Query(default=None)) -> dict:
+@private_router.get("/workspace/overview", response_model=None)
+def overview(db: DB, settings: Config, user: User, horizon: int = Query(default=1), offset: int = Query(default=0, ge=0, le=10000), limit: int = Query(default=100, ge=1, le=500), theme: str | None = Query(default=None, max_length=128), generation: str | None = Query(default=None)) -> dict | Response:
     if horizon not in DEFAULT_RESEARCH_HORIZONS:
         raise HTTPException(422, "horizon must be one of 1, 3, 7, 20, 60")
     if settings.workspace_research_source == "local_bundle":
@@ -56,7 +56,7 @@ def overview(db: DB, settings: Config, user: User, horizon: int = Query(default=
         if generation is not None and result.get("generation") is None:
             raise HTTPException(404, "local_display_generation_unavailable")
         return result
-    return read_model.overview(db, settings, horizon, offset, limit, theme)
+    return read_model.overview_response(db, settings, horizon, offset, limit, theme)
 
 
 @private_router.get("/workspace/instruments/{code}")

@@ -5,10 +5,10 @@ import { acquireDialogScrollLock, releaseDialogScrollLock } from '../lib/dialogS
 import { serverStudies, studyAvailable, volumeAvailable } from '../lib/chartStudies'
 import { ChartAdapter, chanOverlay, groupsForLevel } from '../lib/chartAdapter'
 import { num, levelDirection, levelDirectionLabel, levelPrice } from '../lib/format'
-import { signalSeries, type TradeSignal } from '../lib/tradeSignal'
-import type { ChartBar, ChartData } from '../lib/types'
+import { signalSeries, tradeScore, type TradeSignal } from '../lib/tradeSignal'
+import type { ChartBar, ChartData, StructureV1 } from '../lib/types'
 import ChanEvidenceCard from './ChanEvidenceCard.vue'
-const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeScore?:{score:number;tier:string;components?:Record<string,number>;label?:string}|null}>()
+const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null}>()
 const emit=defineEmits<{period:[value:string]}>()
 const root=ref<HTMLElement|null>(null),host=ref<HTMLElement|null>(null),cursor=ref<ChartBar>(),failed=ref(''),range=ref(100),expanded=ref(false),expandButton=ref<HTMLButtonElement|null>(null)
 const priceBasis=ref<'raw'|'research'>('raw')
@@ -16,7 +16,7 @@ const basisTransition=computed(()=>props.data.basis_transition===true&&!!props.d
 const displayData=computed<ChartData>(()=>{
  if(priceBasis.value==='research'&&props.data.research_bars)return {...props.data,bars:props.data.research_bars,support_resistance:props.data.research_support_resistance??null,price_structures:props.data.research_price_structures,sr_overlay_allowed:props.data.research_sr_overlay_allowed??false,cost_overlay_allowed:props.data.research_cost_overlay_allowed??false}
  // Studies use research prices; remove their geometry only from a mismatched raw projection.
- if(props.data.raw_overlay_allowed===false)return {...props.data,bars:props.data.bars.map(bar=>({...bar,indicators:{}})),studies:props.data.studies?{...props.data.studies,trend_lines:undefined,chan_structure:undefined}:undefined,chan_observation:props.data.chan_observation?{...props.data.chan_observation,drawable:false,fallback_allowed:false,disclaimer:'原始行情与研究价格口径不同，缠论结构已隐藏。'}:undefined,support_resistance:null,price_structures:{qualified:false,reason:'price_basis_mismatch',interval:props.data.interval,actionable:false,boxes:[]},sr_overlay_allowed:false}
+ if(props.data.raw_overlay_allowed===false||(props.data.basis_transition===true&&props.data.raw_overlay_allowed!==true))return {...props.data,bars:props.data.bars.map(bar=>({...bar,indicators:{}})),studies:props.data.studies?{...props.data.studies,trend_lines:undefined,chan_structure:undefined}:undefined,chan_observation:props.data.chan_observation?{...props.data.chan_observation,drawable:false,fallback_allowed:false,disclaimer:'原始行情与研究价格口径不同，缠论结构已隐藏。'}:undefined,support_resistance:null,price_structures:{qualified:false,reason:'price_basis_mismatch',interval:props.data.interval,actionable:false,boxes:[]},sr_overlay_allowed:false}
  return props.data
 })
 const data=displayData
@@ -97,7 +97,22 @@ const boxState:Record<string,string>={candidate:'候选',confirmed:'已确认',b
 const intradaySide:Record<string,string>={upper:'上沿',lower:'下沿',both:'上下沿'}
 let adapter:ChartAdapter|null=null,mountRevision=0,returnFocus:HTMLElement|null=null,scrollLockToken:symbol|null=null
 let compactPointerOrigin:{x:number;y:number}|null=null,compactPointerDragged=false
-async function mount(){const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return;adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1);if(!host.value||!displayData.value.available)return;try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value, props.tradeSignals ?? signalSeries(displayData.value.bars));adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value);if(props.tradeScore)adapter.tradeAnchor(props.tradeScore)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}}
+async function mount(){
+ const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return
+ adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1)
+ if(!host.value||!displayData.value.available)return
+ const research=priceBasis.value==='research'&&basisTransition.value
+ const allowed=research||(props.data.raw_overlay_allowed!==false&&(props.data.basis_transition!==true||props.data.raw_overlay_allowed===true))
+ const signals=allowed?(research?signalSeries(displayData.value.bars):props.tradeSignals??signalSeries(displayData.value.bars)):[]
+ const last=displayData.value.bars.at(-1)
+ const day=last?.date??''
+ const dayUtc=/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(`${day}T00:00:00Z`):NaN
+ const matched=Number.isFinite(dayUtc)&&new Date(dayUtc).toISOString().slice(0,10)===day&&dayUtc-8*60*60*1000<=Date.now()
+  &&displayData.value.interval==='1d'&&/^\d{6}\.(SH|SZ|BJ)$/.test(displayData.value.ts_code)
+  &&props.tradeStructure?.ts_code===displayData.value.ts_code&&props.tradeStructure.as_of===day
+ const score=allowed&&last&&matched?tradeScore(last,props.tradeStructure):null
+ try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value,signals);adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value);if(score)adapter.tradeAnchor(score)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}
+}
 function reset(){range.value=100;adapter?.reset()}
 function dialogFocusable(){
  if(!root.value)return [] as HTMLElement[]
@@ -144,7 +159,7 @@ function key(event:KeyboardEvent){
  else if(!event.shiftKey&&active===last){event.preventDefault();first.focus()}
 }
 onMounted(()=>{void mount();document.addEventListener('keydown',key);document.addEventListener('pointerdown',outside);window.addEventListener('resize',positionIndicators);window.addEventListener('scroll',positionIndicators,true);window.visualViewport?.addEventListener('resize',positionIndicators);window.visualViewport?.addEventListener('scroll',positionIndicators)})
-watch(()=>[props.data,props.cost,priceBasis.value,props.tradeScore?.score],mount)
+watch(()=>[props.data,props.cost,priceBasis.value,props.tradeSignals,props.tradeStructure],mount)
 watch(()=>selected.value.join(','),()=>adapter?.setStudySelection(selected.value))
 watch(()=>[activeIndicators.value.join(','),showVolume.value],()=>adapter?.setIndicatorSelection(activeIndicators.value,showVolume.value))
 onBeforeUnmount(()=>{++mountRevision;adapter?.destroy();adapter=null;releaseDialogScrollLock(scrollLockToken);scrollLockToken=null;document.removeEventListener('keydown',key);document.removeEventListener('pointerdown',outside);window.removeEventListener('resize',positionIndicators);window.removeEventListener('scroll',positionIndicators,true);window.visualViewport?.removeEventListener('resize',positionIndicators);window.visualViewport?.removeEventListener('scroll',positionIndicators)})
