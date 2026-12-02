@@ -186,6 +186,21 @@ describe('raw and research chart price bases', () => {
     expect(wrapper.text()).toContain('拆分调整研究价格')
   })
 
+
+  it('returns to the available raw candles and label when a refresh loses research bars', async () => {
+    const initial = splitChart()
+    const wrapper = await chart(initial)
+    await basis(wrapper, 'research')
+    expect(bars().map(item => item.close)).toEqual([5, 6])
+
+    await wrapper.setProps({ data: splitChart({ research_bars: [] }) })
+    await flushPromises()
+    expect(bars().map(item => item.close)).toEqual([10, 12])
+    expect(wrapper.emitted('basis')?.at(-1)).toEqual(['raw'])
+    expect(wrapper.text()).not.toContain('当前显示拆分调整研究价格')
+    expect(wrapper.find('[data-testid="chart-cost-label"]').exists()).toBe(true)
+  })
+
   it.each(['DERIVED', 'all'])('does not draw research-price trends on mismatched raw candles via %s', async selection => {
     const data = splitChart(), original = JSON.stringify(data)
     const wrapper = await chart(data)
