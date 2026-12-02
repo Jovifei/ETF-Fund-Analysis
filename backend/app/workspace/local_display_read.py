@@ -394,10 +394,24 @@ class LocalDisplayStore:
         finally:
             lock.release()
 
+    def load_previous_bundle(self) -> dict[str, Any] | None:
+        if self.latest_link.is_symlink():
+            return None
+        pointer = self._load_pointer(self.previous_link)
+        if pointer:
+            bundle = self._load_file(self.store_dir / pointer["bundle_file"], expected_id=pointer["bundle_id"])
+            if bundle:
+                return {**bundle, "historical_identity": True}
+        return None
+
     def load_bundle(self, generation: str | int | None = None) -> dict[str, Any] | None:
         if generation is None:
             pointer = self._load_pointer(self.latest_link)
-            return self._load_file(self.store_dir / pointer["bundle_file"], expected_id=pointer["bundle_id"]) if pointer else None
+            if pointer:
+                bundle = self._load_file(self.store_dir / pointer["bundle_file"], expected_id=pointer["bundle_id"])
+                if bundle:
+                    return bundle
+            return None
         text = str(generation).strip()
         sequence_alias = bool(GEN_SEQ_RE.fullmatch(text))
         hash_alias = type(generation) is not int and bool(GEN_HASH_RE.fullmatch(text))
@@ -436,8 +450,15 @@ class LocalDisplayReader:
         self.store = store
         self.code_sha, self.config_hash = code_sha, config_hash
 
-    def load_bundle(self, generation):
+    def load_bundle(self, generation, *, recover: bool = True):
         bundle = self.store.load_bundle(generation)
+        if bundle is None and generation is None and recover:
+            bundle = self.store.load_previous_bundle()
+        if bundle is not None and generation is not None:
+            current = self.store.load_bundle(None)
+            if (current is None or current.get("historical_identity")
+                    or digest(current["manifest"]) != digest(bundle["manifest"])):
+                bundle = {**bundle, "historical_identity": True}
         if bundle is not None and self.code_sha is not None:
             manifest = bundle.get("manifest", {})
             matched = (manifest.get("code_sha") == self.code_sha and manifest.get("config_hash") == self.config_hash
@@ -706,7 +727,7 @@ class LocalDisplayReader:
         return result
 
     def read_market_context(self, generation: str | int | None = None) -> list[dict[str, Any]] | None:
-        bundle = self.load_bundle(generation)
+        bundle = self.load_bundle(generation, recover=False)
         if not bundle:
             return None
         part = bundle.get("parts", {}).get("market_context")

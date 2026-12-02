@@ -803,6 +803,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
         raise ValueError("provider acquisition/storage admission UNKNOWN")
     from app.services.task_service import TaskService
     from app.services.execution_policy import TaskExecutionPolicy
+    from app.workspace.local_job_ledger import public_error_type
 
     if private_research:
         settings = settings.model_copy(update={"tushare_token": "", "ftshare_enabled": False})
@@ -828,10 +829,12 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
             run_id = uuid4().hex
             if on_task is not None:
                 on_task(task, None, run_id)
+            phase = "compute_transaction_start"
             try:
                 with Session(engine) as db, db.begin():
                     if engine.dialect.name == 'sqlite':
                         db.connection().exec_driver_sql('BEGIN')
+                    phase = "compute_input_validation"
                     kwargs: dict[str, Any] = {}
                     if task == "refresh_bars":
                         kwargs["lookback_days"] = 420
@@ -845,27 +848,33 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                     started = datetime.now(settings.timezone)
                     if research_input is not None and task in {"refresh_signals", "refresh_decision_board"}:
                         kwargs["research_input"] = research_input
+                    phase = "compute_service_call"
                     result = dict(service.run(db, task, run_id=run_id, **kwargs))
                     if task == "refresh_quotes":
                         raw_result = result
+                        phase = "compute_settled_quote_validation"
                         result = _settled_daily_quote_result(db, settings, universe=universe, result=result,
                             after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
                             private_research=private_research, enabled=closed_session_research)
                         if not settled_daily_result_accepted(result):
+                            phase = "compute_closed_quote_validation"
                             result = _closed_session_quote_result(db, settings, universe=universe, result=result,
                                 after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
                                 private_research=private_research, enabled=closed_session_research)
                         if settled_daily_result_accepted(result):
                             research_input = result.context
+                        phase = "compute_capture_validation"
                         result = _captured_quote_result(db, settings, universe=universe, result=result,
                             raw_result=raw_result, run_id=run_id, after_id=before_quote_id, started_at=started,
                             finished_at=datetime.now(settings.timezone))
+                    phase = "compute_commit"
             except Exception as exc:
                 if on_task is not None:
-                    on_task(task, {"status": "failed", "error_type": type(exc).__name__}, run_id)
+                    on_task(task, {"status": "failed", "error_type": public_error_type(exc),
+                                  "failure_stage": phase, "reason": f"{phase}_failed"}, run_id)
                 if required:
                     raise
-                result = {"status": "unavailable", "error_type": type(exc).__name__}
+                result = {"status": "unavailable", "error_type": public_error_type(exc)}
             else:
                 if on_task is not None:
                     on_task(task, result, run_id)
@@ -1108,6 +1117,7 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
     from app.models import DecisionBoardProvisionalInput
     from app.services.execution_policy import TaskExecutionPolicy
     from app.services.task_service import TaskService
+    from app.workspace.local_job_ledger import public_error_type
     initial = now or datetime.now(settings.timezone)
     validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=initial, execution_hash=execution_hash)
     if not validate_provider_admission(settings.market_provider, evidence=admission, purpose="compute",
@@ -1129,21 +1139,28 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
             run_id = uuid4().hex
             if on_task is not None:
                 on_task(task, None, run_id)
+            phase = "compute_base_validation"
             try:
                 validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=reference(), execution_hash=execution_hash)
+                phase = "compute_transaction_start"
                 with Session(engine) as db, db.begin():
                     if engine.dialect.name == 'sqlite':
                         db.connection().exec_driver_sql('BEGIN')
+                    phase = "compute_input_validation"
                     before_quote_id = db.scalar(select(func.max(QuoteSnapshot.id))) or 0
                     if quote_ids is not None:
                         check_quotes(db, reference())
                     started = reference()
+                    phase = "compute_service_call"
                     result = dict(service.run(db, task, codes=universe, run_id=run_id))
                     if task == "refresh_quotes" and result.get("status") == "succeeded":
+                        phase = "compute_quote_validation"
                         quotes, quote_hash = check_quotes(db, reference())
+                        phase = "compute_new_batch"
                         if any(q.id <= before_quote_id for q in quotes.values()):
                             raise ValueError("fast requires newly captured quote batch")
                         quote_ids = {q.id for q in quotes.values()}
+                        phase = "compute_revision_validation"
                         for ident, quote in quotes.items():
                             existing = db.scalar(select(DecisionBoardProvisionalInput).where(
                                 DecisionBoardProvisionalInput.instrument_id == ident,
@@ -1160,14 +1177,18 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
                                 db.add(DecisionBoardProvisionalInput(instrument_id=ident,
                                     observed_at=quote.quote_time, source=quote.source, **values))
                         db.flush()
+                        phase = "compute_capture_validation"
                         result = _captured_quote_result(db, settings, universe=universe, result=result,
                             raw_result=result, run_id=run_id, after_id=before_quote_id, started_at=started,
                             finished_at=reference())
                     if quote_ids is not None:
+                        phase = "compute_quote_validation"
                         check_quotes(db, reference())
+                    phase = "compute_commit"
             except Exception as exc:
                 if on_task is not None:
-                    on_task(task, {"status": "failed", "error_type": type(exc).__name__}, run_id)
+                    on_task(task, {"status": "failed", "error_type": public_error_type(exc),
+                                  "failure_stage": phase, "reason": f"{phase}_failed"}, run_id)
                 raise
             result.update(task_name=task, required=True)
             results.append(result)

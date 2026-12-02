@@ -172,6 +172,40 @@ docker build -f backend/Dockerfile -t china-fund-decision:deploy-<sha> .
 - 新增必执行步骤时同步更新 AGENTS.md（如有冲突以 AGENTS.md 为准）。
 - 步骤全部通过才允许提交；跳过的步骤必须在提交说明里写明原因。
 
+## 2026-12-01 fast 自然槽失败诊断候选
+
+独立工作目录 `E:\AI_Tools\Codex\tmp\etf-pipeline-20261201-07`，基底 `a0c2fc2dffef6dd2ca10dd227fc34e7a8a3758e8`。仅修 fast 任务失败阶段诊断，复用同一 on_task/run_id 和独立 ledger 的开始、结束及耗时。阶段区分基底复验、事务启动、输入复验、服务调用、报价校验、新批次、同时间修订、捕获凭据校验及提交；原因码严格为对应固定阶段 `_failed`，异常仅采用已有公开类型白名单。成功回调仍位于外层事务成功退出之后。未新增或重复持久化 TaskRun。
+
+原实现新增红测 11 失败、退出 1，原因是 compute 缺阶段、dispatch 丢诊断及 ledger 未拒绝任意诊断码；最小实现后同 11 项全通过、退出 0。后续新增 UTC/+08:00 等价时刻、未知异常子类及字段类型反例，16 项通过、退出 0。9 个相关模块回归 201 项中 200 通过、1 跳过、0 失败/错误、退出 0，126.027 秒；跳过项为平台文件系统能力，具体原因保留于 JUnit。完整后端尚未执行，不据此提交或发布。Python 编译、旧静态 JS 语法及 diff 空白检查退出 0。全部日志与 JUnit 位于该目录 `.local/validation/`；TEMP/TMP、pytest basetemp、pycache 均在该独立目录。
+
+最终源代码另跑三模块整体：135 项中 134 通过、1 跳过、0 失败/错误、退出 0，52.928 秒，包含全部 17 项新增；跳过为 `symlink privilege unavailable`。编译、JS 语法和 diff 检查在最终源码重新执行，均退出 0，见 `final.xml`、`final.log`、`static.json`。
+
+此候选无法追回 12 月 1 日 15:00 已丢失的阶段或证明真实根因；未调用供应商、未操作正式数据库、生产者任务或账户。首切片交接时待补 full 及日线双口径；后续父任务已明确授权，实际续修记录见下节。缺原始样本仍标未知，保持重试、时窗及所有资格门不变。
+
+## 2026-12-01 自然槽诊断的 full/日线续修
+
+full 路径复用既有同 run_id 回调与事务后终态，另区分结算报价、闭市报价及捕获验证。TaskService 已有回滚后失败 TaskRun/ProviderAudit 持久化保持不变。阶段与原因继续为固定白名单，未新增审计表或迁移。
+
+日线原 `coverage[].received_through` / `completed` 是本次成功验证并写入尝试的返回批次覆盖，不是库内合格截至日；原字段、状态和准入含义不变。新增 `coverage_diagnostics`，固定 basis 为 `validated_response_vs_stored_shared_history_v1`。逐只记录返回状态（validated/unavailable）、返回截至日及目标日覆盖、库内共享历史合格截至日及目标日覆盖。未得到有效批次时返回日期为空，不推断供应商没有返回任何内容。
+
+库内口径复用 `qualified_research_history`、`assess_history` 及已有可用旧前缀规则，拒绝混合复权、缺量额、未知来源及未来数据被标为当前合格。其资格仅指既有共享历史合同，不代表独立单位认证、指标/预测就绪或信号验收。独立计数 `response_target_completed`、`stored_qualified_target_completed` 及目标日写入 ledger；不会据库内计数补成 succeeded、完成 base 或放行信号。逐只记录随同 TaskRun 原结果事务持久化；ledger 仅在外层提交成功后记录正常结果。新增一次按所选标的读取历史的查询，不增加 provider 调用、重试或配额，未做大库性能基准。
+
+首轮 full 测试夹具遗漏既有非空 `quality_hash`，5 项在预定阶段前触发 IntegrityError，未记转绿。补齐夹具后，用 Git 精确读取 a0c2fc2 的原 `compute_local` 函数，仅在离线测试进程内替换该函数重跑：5 项均因缺失阶段/原因断言失败、退出 1，证明反例有效；正式候选文件未回退。相应脚本 `full_baseline_red.py`、JUnit `full-base-red.xml` 留在 `.local/validation/`。候选后续 37 项定向断言通过、0 失败/错误、退出 0，含 full 五种失败、返回/库内错位、无效返回、未来日期、任意阶段/异常码及有界计数拒绝。
+
+2026-12-02 续验：资格选择异常时，逐只 `stored_qualified_target_complete` 和聚合 `stored_qualified_target_completed` 保留 null，不把未知写成零；ledger 仅为该库内观察计数允许 null。相应反例先得到 2 失败/1 通过、退出 1，记录于 `unknown-red.xml`，最终复验另记。返回批次计数仍是已验证返回覆盖，不能反推原始供应商发布状态。
+
+19 模块组合回归 `daily-regression.xml` 为 371 项中 369 通过、1 跳过、1 失败、退出 1，未记全面通过。失败为未改动的 `test_detail_compares_only_persisted_previous_decision_snapshots`：使用墙钟 now-2/-1 分钟造快照，组合运行的共享库内较新快照可抢占当前代。该用例单独运行 1 通过；整个 v103 模块独立运行 33 通过、退出 0，8.964 秒。另在测试进程使用 a0c2fc2 原行情刷新函数及未修改读模型，预置一个较新合成快照即可复现相同 unavailable 失败（`comparison_baseline_repro.py`、`comparison-base.xml`，退出 1），表明其存在共享状态/时间次序假设。未改变该测试、快照选择规则或断言来隐藏失败；整仓组合顺序风险仍须在最终门中单列。
+
+最终代码固定后的 12 个受影响模块（含 unknown=null）为 262 项中 261 通过、1 跳过、0 失败/错误、退出 0，232.760 秒，见 `daily-final.xml` / `daily-final.log`；平台跳过仍为 Windows symlink 权限。实际 TaskService 用例确认两个计数和逐只观察随原失败 TaskRun 持久化，并且不会把失败日线刷新提升成功。最终编译、旧静态 JS 语法和 diff 检查均退出 0（`daily-final-static.json`），解释器为指定项目 venv 的 Python 3.13.13。完整后端、CI、组合顺序风险、大库性能、生产采用及真实自然槽仍未验；没有提交、访问正式数据/账户或调用真实 provider。
+
+## 2026-12-02 独立审阅：可选日线诊断不能破坏核心事务
+
+修正仅在第二目录 `E:\AI_Tools\Codex\tmp\etf-pipeline-final-20261201-07`，未改原候选及其正在运行的整仓验证。原诊断查询未隔离，查询异常或 RuntimeError 资格异常会把已成功入库的任务变成失败；新增反例先得到 2 失败/1 通过，核心 flush 原有错误正确失败。返回覆盖现先由既有 coverage 算出；仅在活动 Session 事务中、且 SQLite 原生事务确实存在时，执行一次 SAVEPOINT 内的查询和资格观察。诊断异常仅回滚保存点并保留 null/unavailable，不重试、不增加 provider 调用。核心 flush、保存点建立和核心事务丢失均不吞掉。
+
+额外反例证实 SQLite 驱动已回滚核心事务后，Session 的逻辑事务标记仍可能活动；初版隔离会误吞该错误。先保留 1 失败红测，再检查异常后的连接、SQLAlchemy 事务及 SQLite 原生事务仍活动，否则继续抛出。另验证诊断不能为只读 Session 启动 SQLite 外层事务、不能提交调用者尚未提交的写入。红测与定向验证收据在第二目录 `.local/review-validation/`；没有原始异常正文进入任务结果。
+
+最终第二候选定向 6 模块 69 通过、0 跳过/失败/错误、退出 0，43.855 秒（`final.xml`、`final.log`）；编译、旧静态 JS 语法和 diff 检查均退出 0（`static.json`）。完整门由父任务在固定第二候选上另跑，不能继承原候选正在进行的测试结果；没有验证真实 PostgreSQL 查询错误或生产采用。
+
 ## 2026-11-27 自然档预检
 
 - 正式策略邮件从 Grok Bot 的 ETF Bot 例程运行，Box 为 Bot 云电脑。11:40 正式例程因 G7 桌面连接失败，只发送了未就绪通知。午后打开现有 Grok Bot 客户端，读回本机在线，等待下一自然档核实恢复。脚本发布前须在同一云电脑确认当前文件校验值、备份与例程引用。
@@ -205,3 +239,7 @@ SSH普通账号无免密sudo；Nginx实际由既有host-nginx-runner以chroot运
 回归先证两项最近线漏画。全量首跑时，指标弹层测试夹具完全替换图表模块，缺少新增价位选择导出，并在首次修夹具时遇到类替身类型不匹配。改为复用真实模块导出，仅替换隔离图表适配器。首次登录回放的合成 K 线缺少指标容器；补齐正式载荷形状后回放通过。最终 330 前端测试、类型、构建与 2 项桌面/手机视口回放退出 0。回放同时使用 12 月 1 日结算载荷，只核图表与同批绑定，未运行生产任务。
 
 邮件样稿的静态 HTML 与离线 EML 已核 34 行、同批链接和真实 PNG/CID。连通邮箱未检索到当天18:00正式结算；正式发送仍待账户采用、调度和真实原件。此次未运行完整后端／组合 CI，未提交或部署。项目 Hub 读取 revision 返回 WinError 10061，阶段事实写入本地回执，待连接恢复后报告。
+
+## 2026-12-02 展示包备用读取复核
+
+最新索引破损或读取不完整可回读上一份受理包。独立复核发现，候选的个人报价仍只按时限判定，可能把近期的上一批报价显示为实时。失败样本先记入本机 quote-red.log。个人报价使用统一的历史判定后受控专项 132 项通过。保留未经修改的原始接口语义。停止旧候选全量测试，按最终候选重新验证，旧部分输出不作为最终通过。

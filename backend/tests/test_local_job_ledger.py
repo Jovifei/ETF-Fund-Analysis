@@ -133,6 +133,40 @@ def test_private_details_are_rejected(tmp_path):
         ledger.record_job(aid, "upload", status="failed", now=now(), details={"token": "secret"})
 
 
+@pytest.mark.parametrize('change', [
+    {'failure_stage': 'private_supplier_body'}, {'failure_stage': []}, {'reason': 'private exception body'},
+    {'error_type': 'PrivateSupplierException'}, {'error_type': []}, {'status': 'succeeded'},
+])
+@pytest.mark.parametrize('job_name', ['refresh_quotes', 'refresh_bars', 'refresh_market_context'])
+def test_compute_failure_details_require_fixed_codes(tmp_path, change, job_name):
+    ledger = LocalJobLedger(tmp_path)
+    aid = claim(ledger)['attempt_id']
+    values = {'status': 'failed', 'details': {'failure_stage': 'compute_commit',
+              'reason': 'compute_commit_failed', 'error_type': 'ValueError'}}
+    if 'status' in change:
+        values['status'] = change['status']
+    else:
+        values['details'].update(change)
+    with pytest.raises(ValueError):
+        ledger.record_job(aid, job_name, now=now(), run_id='same-run', **values)
+    assert ledger.summary()['jobs'] == []
+
+
+@pytest.mark.parametrize('change', [
+    {'response_target_completed': True}, {'stored_qualified_target_completed': -1},
+    {'stored_qualified_target_completed': 35}, {'requested': None},
+    {'target_trade_date': 'private response body'}, {'target_trade_date': '2026-02-30'},
+])
+def test_daily_coverage_counters_are_bounded_observations(tmp_path, change):
+    ledger = LocalJobLedger(tmp_path)
+    aid = claim(ledger)['attempt_id']
+    details = {'requested': 34, 'response_target_completed': 2,
+               'stored_qualified_target_completed': 19, 'target_trade_date': '2026-10-16', **change}
+    with pytest.raises(ValueError):
+        ledger.record_job(aid, 'refresh_bars', status='failed', now=now(), details=details)
+    assert ledger.summary()['jobs'] == []
+
+
 def test_superseded_export_never_replayed(tmp_path):
     ledger = LocalJobLedger(tmp_path)
     aid = claim(ledger)["attempt_id"]
