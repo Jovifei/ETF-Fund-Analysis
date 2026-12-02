@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -139,7 +139,8 @@ def compare_cloud_captures(before: dict, after: dict) -> dict:
             "after_at": after["captured_at"]}
 
 
-def _runtime(before: dict, after: dict, source_sha: str, image_id: str) -> dict:
+def _runtime(before: dict, after: dict, source_sha: str, image_id: str,
+             producer_source_sha: str | None = None, producer_config_hash: str | None = None) -> dict:
     try:
         if _time(after["captured_at"]) <= _time(before["captured_at"]):
             raise ValueError("non_monotonic_runtime_capture")
@@ -153,6 +154,9 @@ def _runtime(before: dict, after: dict, source_sha: str, image_id: str) -> dict:
                 raise ValueError("missing_runtime_role")
             if capture.get("source_sha") != source_sha:
                 return {"state": "FAIL", "reason": "runtime_source_mismatch"}
+            if producer_source_sha is not None and (capture.get("producer_source_sha") != producer_source_sha
+                    or capture.get("producer_config_hash") != producer_config_hash):
+                return {"state": "FAIL", "reason": "runtime_producer_identity_mismatch"}
             for role, service in by_role.items():
                 expected_health = "disabled" if role == "scheduler" else "healthy"
                 required = ("image_id", "state", "health", "restart_count", "oom_killed",
@@ -171,7 +175,8 @@ def _runtime(before: dict, after: dict, source_sha: str, image_id: str) -> dict:
             raise ValueError("runtime_restart_boundary")
     except (ValueError, TypeError, KeyError, AttributeError) as error:
         return {"state": "UNKNOWN", "reason": str(error)}
-    return {"state": "PASS", "scope": "two_endpoint_runtime_observations_not_continuous_uptime"}
+    return {"state": "PASS", "scope": "two_endpoint_runtime_observations_not_continuous_uptime",
+            "before_at": before["captured_at"], "after_at": after["captured_at"]}
 
 
 def _execution_contract(slot: str, attempt: dict, jobs: list[dict]) -> dict:
@@ -359,12 +364,19 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
                    runtime_before: dict, runtime_after: dict, expected_source_sha: str,
                    expected_config_hash: str, expected_image_id: str, expected_scope_hash: str | None = None,
                    calendar=None, deadlines: dict[str, int] | None = None,
-                   as_of: datetime | None = None) -> dict:
+                   as_of: datetime | None = None, expected_runtime_source_sha: str | None = None,
+                   expected_runtime_project: str | None = None,
+                   expected_observation_end: datetime | None = None) -> dict:
     if (re.fullmatch(r"[0-9a-f]{40}", expected_source_sha) is None
             or re.fullmatch(r"[0-9a-f]{64}", expected_config_hash) is None
             or re.fullmatch(r"sha256:[0-9a-f]{64}", expected_image_id) is None
-            or (expected_scope_hash is not None and re.fullmatch(r"[0-9a-f]{64}", expected_scope_hash) is None)):
+            or (expected_scope_hash is not None and re.fullmatch(r"[0-9a-f]{64}", expected_scope_hash) is None)
+            or (expected_runtime_source_sha is not None and re.fullmatch(r"[0-9a-f]{40}", expected_runtime_source_sha) is None)):
         raise ValueError("exact source/config/image/scope identities required")
+    runtime_source = expected_runtime_source_sha or expected_source_sha
+    if expected_runtime_project is not None and (re.fullmatch(r"etf-v1-0-[0-9]+-[0-9a-f]{8}", expected_runtime_project) is None
+            or not expected_runtime_project.endswith("-" + runtime_source[:8])):
+        raise ValueError("invalid runtime project identity")
     if deadlines is not None and (set(deadlines) != set(SLOTS)
             or any(type(value) is not int or value <= 0 for value in deadlines.values())):
         raise ValueError("positive deadline for every slot required")
@@ -382,15 +394,26 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
                            "image_id": expected_image_id, "scope_hash": expected_scope_hash},
               "consumer_identity": {"state": "NOT_RUN", "reason": "accepted receipt is not authenticated page consumption"},
               "actionable": False, "calibration_status": "not_calibrated"}
+    if runtime_source != expected_source_sha:
+        report["identity"]["runtime_source_sha"] = runtime_source
+    if expected_runtime_project is not None:
+        report["identity"]["runtime_project"] = expected_runtime_project
     if not decision.verified or not decision.is_trade_day:
         report["reason"] = "verified_trading_day_required"
         return report
     checks = {"cloud_zero_growth": compare_cloud_captures(cloud_before, cloud_after),
-              "runtime": _runtime(runtime_before, runtime_after, expected_source_sha, expected_image_id),
+              "runtime": _runtime(runtime_before, runtime_after, runtime_source, expected_image_id,
+                                  expected_source_sha if expected_runtime_project is not None else None,
+                                  expected_config_hash if expected_runtime_project is not None else None),
               "delivery": _delivery(session, ledger_summary, expected_source_sha, expected_config_hash,
                                     expected_scope_hash, deadlines or DEFAULT_DEADLINES)}
     start = datetime.combine(session, time(13, 55), SHANGHAI)
-    end = datetime.combine(session, time(16, 30), SHANGHAI)
+    end = expected_observation_end or datetime.combine(session, time(16, 30), SHANGHAI)
+    if end.tzinfo is None or end.astimezone(SHANGHAI).date() != session:
+        raise ValueError("observation end requires session timezone")
+    settlement_deadline = datetime.combine(session, time(17, 40), SHANGHAI) + timedelta(seconds=DEFAULT_DEADLINES["17:40"])
+    if expected_observation_end is not None and end < settlement_deadline:
+        raise ValueError("observation end precedes settlement deadline")
     try:
         window_ok = all(_time(value["captured_at"]).astimezone(SHANGHAI).date() == session
                         for value in (cloud_before, cloud_after, runtime_before, runtime_after))

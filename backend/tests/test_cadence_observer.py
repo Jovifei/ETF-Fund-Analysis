@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 from app.workspace.local_stability import RESEARCH_TABLES, REPORT_VERSION
-from test_local_stability import jobs as complete_ledger, SCOPE
+from test_local_stability import jobs as complete_ledger, session as assessed_session, cloud as assessed_cloud, runtime as assessed_runtime, SCOPE
 
 
 SCRIPT = Path(__file__).parents[2] / "scripts" / "observe_local_cadence.py"
@@ -115,8 +115,21 @@ def test_before_missing_window_or_wrong_day_does_not_call_network(owned, when):
     assert runner.calls == []
 
 
+@pytest.mark.parametrize("when", [
+    datetime(2026, 10, 16, 16, 35, tzinfo=ZONE),
+    datetime(2026, 10, 16, 17, 49, 59, tzinfo=ZONE),
+    datetime(2026, 10, 16, 18, 30, tzinfo=ZONE),
+])
+def test_after_rejects_times_outside_settlement_observation_window(owned, when):
+    runner = Runner(when)
+    result = invoke(owned, "after", when, runner)
+    assert result["state"] == "PARTIAL"
+    assert result["reason"] == "observation_window_missed"
+    assert runner.calls == []
+
+
 def test_after_missing_baseline_cannot_be_invented(owned):
-    when = datetime(2026, 10, 16, 16, 35, tzinfo=ZONE)
+    when = datetime(2026, 10, 16, 17, 50, tzinfo=ZONE)
     runner = Runner(when)
     assert invoke(owned, "after", when, runner)["state"] == "PARTIAL"
     assert runner.calls == []
@@ -141,17 +154,18 @@ def test_runtime_program_outputs_only_selected_metadata():
     assert "GIT_COMMIT_SHA" in program
     assert "SCHEDULER_ENABLED" in program
     assert "WORKSPACE_RESEARCH_SOURCE" in program
-    assert all(name in program for name in ("etf-workspace-v108-production-api",
-                                           "etf-workspace-v108-production-worker",
-                                           "etf-workspace-v108-production-scheduler"))
+    assert "etf-workspace-v108-production-" in program
+    assert "org.opencontainers.image.revision" in program
 
 
 def test_remote_program_parses_selected_fields_and_scheduler_none(monkeypatch, capsys):
     import subprocess
     templates = []
+    names = []
     def inspect(command, **kwargs):
         assert command[:3] == ["docker", "inspect", "--format"]
         templates.append(command[3])
+        names.append(command[-1])
         role = command[-1].split("-")[-1]
         state = {"state": "running", "started_at": "2026-10-16T00:00:00Z",
                  "restart_count": 0, "oom_killed": False, "image_id": IMAGE,
@@ -161,9 +175,12 @@ def test_remote_program_parses_selected_fields_and_scheduler_none(monkeypatch, c
                  json.dumps("SCHEDULER_ENABLED=false"), json.dumps("WORKSPACE_RESEARCH_SOURCE=local_bundle")]
         return SimpleNamespace(returncode=0, stdout="\n".join(lines).encode(), stderr=b"")
     monkeypatch.setattr(subprocess, "run", inspect)
+    import sys
+    monkeypatch.setattr(sys, "argv", ["runtime-observer"])
     exec(compile(observer.RUNTIME_PROGRAM, "runtime-observer", "exec"), {})
     value = json.loads(capsys.readouterr().out)
     assert value["source_sha"] == SHA
+    assert names == ["etf-workspace-v108-production-" + role for role in ("api", "worker", "scheduler")]
     assert value["services"][-1]["health"] == "disabled"
     assert value["services"][-1]["scheduler_enabled"] is False
     assert all('{{printf "\\n"}}' in template for template in templates)
@@ -173,7 +190,7 @@ def test_remote_program_parses_selected_fields_and_scheduler_none(monkeypatch, c
 def test_after_assesses_real_paths_without_claiming_two_days(owned, monkeypatch):
     invoke(owned)
     monkeypatch.setattr(observer, "load_ledger", lambda root, session: ledger())
-    result = invoke(owned, "after", datetime(2026, 10, 16, 16, 35, tzinfo=ZONE))
+    result = invoke(owned, "after", datetime(2026, 10, 16, 17, 50, tzinfo=ZONE))
     assert result["state"] == "PASS"
     assert result["two_day_state"] == "PARTIAL"
     assert result["natural_trigger"]["state"] == "NOT_RUN"
@@ -209,3 +226,166 @@ def test_summary_cannot_reuse_an_old_release_acceptance(owned):
     result = invoke(owned, "summary")
     assert result["state"] == "PARTIAL"
     assert result["verified_trade_days"] == []
+
+
+def test_summary_requires_after_deadline_and_all_twelve_delivery_receipts(owned):
+    folder = owned / "receipts" / "stability"
+    folder.mkdir(parents=True)
+    reports = [assessed_session(day, cloud_after=assessed_cloud(day, "17:50"),
+                               runtime_after=assessed_runtime(day, "17:50"))
+               for day in ("2026-10-16", "2026-10-19")]
+    for report in reports:
+        (folder / (report["session"] + ".json")).write_text(json.dumps(report), encoding="utf-8")
+    after_both = datetime(2026, 10, 20, 18, 0, tzinfo=ZONE)
+    assert invoke(owned, "summary", when=after_both)["state"] == "PASS"
+    assert invoke(owned, "summary", when=after_both)["consumer_identity"]["state"] == "NOT_RUN"
+    assert invoke(owned, "summary", when=datetime(2026, 10, 19, 17, 30, tzinfo=ZONE))["state"] != "PASS"
+
+    second = reports[1]
+    second["checks"]["delivery"]["slots"][-1]["receipt_matched"] = False
+    (folder / (second["session"] + ".json")).write_text(json.dumps(second), encoding="utf-8")
+    assert invoke(owned, "summary", when=after_both)["state"] != "PASS"
+
+    second["checks"]["delivery"]["slots"][-1]["receipt_matched"] = True
+    second["checks"]["cloud_zero_growth"]["after_at"] = "2026-10-19T16:35:00+08:00"
+    (folder / (second["session"] + ".json")).write_text(json.dumps(second), encoding="utf-8")
+    assert invoke(owned, "summary", when=after_both)["state"] != "PASS"
+    second["checks"]["cloud_zero_growth"]["after_at"] = "2026-10-19T17:50:00+08:00"
+    second["generated_at"] = "2026-10-19T17:49:59+08:00"
+    (folder / (second["session"] + ".json")).write_text(json.dumps(second), encoding="utf-8")
+    assert invoke(owned, "summary", when=after_both)["state"] != "PASS"
+
+
+def test_summary_rejects_pass_label_without_slot_evidence(owned):
+    folder = owned / "receipts" / "stability"
+    folder.mkdir(parents=True)
+    for day in ("2026-10-16", "2026-10-19"):
+        (folder / f"{day}.json").write_text(json.dumps({
+            "report_version": REPORT_VERSION, "session": day, "state": "PASS",
+            "generated_at": day + "T18:00:00+08:00",
+            "calendar": {"verified": True, "is_trade_day": True},
+            "identity": {"source_sha": SHA, "config_hash": CONFIG,
+                         "image_id": IMAGE, "scope_hash": SCOPE}}), encoding="utf-8")
+    assert invoke(owned, "summary")["state"] != "PASS"
+
+
+RUNTIME_SHA = "d" * 40
+RUNTIME_PROJECT = "etf-v1-0-16-dddddddd"
+
+
+def test_runtime_source_and_producer_are_separately_bound(owned, monkeypatch):
+    when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    class ModernRunner(Runner):
+        def __call__(self, command, **kwargs):
+            if command[0] == "ssh" and "-" in command:
+                assert command[-2:] == ["-", RUNTIME_PROJECT]
+                assert "org.opencontainers.image.revision" in kwargs["input"]
+                return SimpleNamespace(returncode=0, stdout=json.dumps({**runtime(when), "source_sha": RUNTIME_SHA, "producer_source_sha": SHA, "producer_config_hash": CONFIG}), stderr="")
+            return super().__call__(command, **kwargs)
+    result = invoke(owned, when=when, runner=ModernRunner(when),
+                    expected_runtime_source_sha=RUNTIME_SHA, runtime_project=RUNTIME_PROJECT)
+    assert result["state"] == "CAPTURED"
+    assert result["identity"]["source_sha"] == SHA
+    assert result["identity"]["runtime_source_sha"] == RUNTIME_SHA
+    assert result["identity"]["runtime_project"] == RUNTIME_PROJECT
+
+
+@pytest.mark.parametrize("project", ["prod; id", "etf-v1-0-16-aaaaaaaa", "anything", "etf-v1-0-16-dddddddd/"])
+def test_runtime_project_rejects_unapproved_names_before_capture(owned, project):
+    runner = Runner(datetime(2026, 10, 16, 13, 50, tzinfo=ZONE))
+    with pytest.raises(ValueError):
+        invoke(owned, runner=runner, expected_runtime_source_sha=RUNTIME_SHA, runtime_project=project)
+    assert runner.calls == []
+
+
+def test_runtime_identity_is_bound_to_two_day_reports(owned):
+    folder = owned / "receipts" / "stability"
+    folder.mkdir(parents=True)
+    for day in ("2026-10-16", "2026-10-19"):
+        report = assessed_session(day)
+        report["identity"]["runtime_source_sha"] = RUNTIME_SHA
+        report["identity"]["runtime_project"] = RUNTIME_PROJECT
+        (folder / f"{day}.json").write_text(json.dumps(report), encoding="utf-8")
+    result = invoke(owned, "summary")
+    assert result["state"] == "PARTIAL"
+    assert result["verified_trade_days"] == []
+
+
+def test_runtime_capture_must_be_after_settlement_deadline(owned, monkeypatch):
+    when = datetime(2026, 10, 16, 17, 50, tzinfo=ZONE)
+    invoke(owned)
+    folder = owned / "receipts" / "stability-observations" / "2026-10-16"
+    before = json.loads((folder / "before.json").read_text(encoding="utf-8"))
+    before.update(mode="after")
+    before["cloud"]["captured_at"] = "2026-10-16T16:35:00+08:00"
+    before["runtime"]["captured_at"] = "2026-10-16T16:35:00+08:00"
+    (folder / "after.json").write_text(json.dumps(before), encoding="utf-8")
+    monkeypatch.setattr(observer, "load_ledger", lambda root, session: ledger())
+    assert invoke(owned, "after", when)["state"] != "PASS"
+
+
+def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monkeypatch, capsys):
+    import subprocess
+    calls = []
+    def inspect(command, **kwargs):
+        calls.append(command)
+        if command[1:3] == ["image", "inspect"]:
+            assert command[-1] == IMAGE
+            return SimpleNamespace(returncode=0, stdout=(RUNTIME_SHA + "\n").encode(), stderr=b"")
+        name = command[-1]
+        role = next(role for role in ("api", "worker", "scheduler") if name.endswith("-" + role + "-1"))
+        state = {"state": "running", "started_at": "2026-10-16T00:00:00Z",
+                 "restart_count": 0, "oom_killed": False, "image_id": IMAGE,
+                 "health": None if role == "scheduler" else "healthy",
+                 "healthcheck_test": None if role == "scheduler" else ["CMD", "probe"]}
+        lines = [json.dumps(state), json.dumps("GIT_COMMIT_SHA=" + SHA),
+                 json.dumps("SCHEDULER_ENABLED=false"), json.dumps("WORKSPACE_RESEARCH_SOURCE=local_bundle"),
+                 json.dumps("SHADOW_SYNC_CODE_SHA=" + SHA), json.dumps("SHADOW_SYNC_CONFIG_HASH=" + CONFIG)]
+        return SimpleNamespace(returncode=0, stdout="\n".join(lines).encode(), stderr=b"")
+    monkeypatch.setattr(subprocess, "run", inspect)
+    import sys
+    monkeypatch.setattr(sys, "argv", ["runtime-modern", RUNTIME_PROJECT])
+    exec(compile(observer.RUNTIME_PROGRAM, "runtime-modern", "exec"), {})
+    value = json.loads(capsys.readouterr().out)
+    assert value["source_sha"] == RUNTIME_SHA and value["producer_source_sha"] == SHA
+    assert value["producer_config_hash"] == CONFIG
+    assert value["services"][-1]["health"] == "disabled"
+    assert [call[-1] for call in calls if call[1] == "inspect"] == [
+        RUNTIME_PROJECT + "-" + role + "-1" for role in ("api", "worker", "scheduler")]
+    assert len(calls) == 6
+
+
+def test_modern_two_phase_observer_retains_separate_pins_and_reports_no_web_acceptance(owned, monkeypatch):
+    class ModernRunner(Runner):
+        def __call__(self, command, **kwargs):
+            if command[0] == "ssh" and "-" in command:
+                assert command[-2:] == ["-", RUNTIME_PROJECT]
+                captured = {**runtime(self.when), "source_sha": RUNTIME_SHA,
+                            "producer_source_sha": SHA, "producer_config_hash": CONFIG}
+                return SimpleNamespace(returncode=0, stdout=json.dumps(captured), stderr="")
+            return super().__call__(command, **kwargs)
+    before = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    after = datetime(2026, 10, 16, 17, 50, tzinfo=ZONE)
+    pins = {"expected_runtime_source_sha": RUNTIME_SHA, "runtime_project": RUNTIME_PROJECT}
+    assert invoke(owned, when=before, runner=ModernRunner(before), **pins)["state"] == "CAPTURED"
+    monkeypatch.setattr(observer, "load_ledger", lambda root, session: ledger())
+    result = invoke(owned, "after", after, ModernRunner(after), **pins)
+    assert result["state"] == "PASS" and result["two_day_state"] == "PARTIAL"
+    report = json.loads((owned / result["report_file"]).read_text(encoding="utf8"))
+    assert report["identity"]["runtime_source_sha"] == RUNTIME_SHA
+    assert report["identity"]["source_sha"] == SHA
+    assert report["consumer_identity"]["state"] == "NOT_RUN"
+
+
+def test_runtime_config_mismatch_blocks_capture_before_network_result_is_accepted(owned):
+    class BadConfig(Runner):
+        def __call__(self, command, **kwargs):
+            if command[0] == "ssh" and "-" in command:
+                payload = {**runtime(self.when), "source_sha": RUNTIME_SHA,
+                           "producer_source_sha": SHA, "producer_config_hash": "f" * 64}
+                return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
+            return super().__call__(command, **kwargs)
+    when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    result = invoke(owned, when=when, runner=BadConfig(when),
+                    expected_runtime_source_sha=RUNTIME_SHA, runtime_project=RUNTIME_PROJECT)
+    assert result["state"] == "UNKNOWN"
