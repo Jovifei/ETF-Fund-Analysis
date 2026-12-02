@@ -4,7 +4,8 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, time as day_time
+from zoneinfo import ZoneInfo
 from typing import Any, TypeVar
 
 from app.market_context.contracts import MarketContextItem, MarketContextObservation
@@ -295,6 +296,7 @@ class CompositeProvider(MarketProvider):
                     raise QuoteCapabilityContractError("quote capability contract violated")
                 successful_calls += 1
                 accepted = 0
+                degraded_observed: set[str] = set()
                 for row in rows:
                     row_aliases = {
                         str(value or "").strip().upper()
@@ -307,16 +309,39 @@ class CompositeProvider(MarketProvider):
                         # caller's requested universe and never overwrite an
                         # earlier provider's record.
                         continue
+                    session = getattr(self, "_settlement_quote_session", None)
+                    if operation == "fetch_spot_quotes" and session is not None:
+                        stamp = getattr(row, "quote_time", None)
+                        reason = str(getattr(row, 'degraded_reason', '')).lower().replace('_', ' ')
+                        if (stamp is None or getattr(stamp, "tzinfo", None) is None
+                                or 'timestamp missing' in reason
+                                or stamp.astimezone(ZoneInfo("Asia/Shanghai")).date() != session
+                                or stamp.astimezone(ZoneInfo("Asia/Shanghai")).time() < day_time(15)):
+                            continue
                     if operation == "fetch_spot_quotes" and str(getattr(row, "source", "")).startswith("tushare:fund_daily"):
                         if key not in daily_fallbacks or index < daily_fallbacks[key][0]:
                             daily_fallbacks[key] = (index, row)
                         continue
-                    if operation == "fetch_spot_quotes" and not self._quote_is_qualified(row):
+                    qualified = self._quote_is_qualified(row) if operation == "fetch_spot_quotes" else True
+                    if qualified and session is not None and operation == "fetch_spot_quotes":
+                        # Use the existing downstream qualification, so an old
+                        # provider timestamp cannot masquerade as live here.
+                        from app.services.market_service import MarketService
+                        qualified = MarketService._qualify_quote_timestamp(row, self._settlement_quote_at)[0]
+                    if operation == "fetch_spot_quotes" and not qualified:
                         # A public snapshot can be useful as a degraded display
                         # value, but it must not prevent a later provider from
                         # supplying a timestamped realtime quote.
-                        if key not in degraded_quotes or index < degraded_quotes[key][0]:
+                        existing = degraded_quotes.get(key)
+                        prefer_settlement = (session is not None and provider.name == "tencent"
+                            and getattr(row, "source", None) == "tencent:qt:v1" and existing is not None
+                            and ("stale" in str(getattr(existing[1], "degraded_reason", "")).lower()
+                                 or row.quote_time > existing[1].quote_time))
+                        if existing is None or index < existing[0] or prefer_settlement:
                             degraded_quotes[key] = (index, row)
+                        if key not in degraded_observed:
+                            degraded_observed.add(key)
+                            accepted += 1
                         continue
                     selected[key] = row
                     accepted += 1
@@ -327,7 +352,7 @@ class CompositeProvider(MarketProvider):
                     reason = f"missing={remaining}"
                 elif remaining:
                     status = "partial" if index == 0 else "fallback_partial"
-                    reason = f"missing={remaining}"
+                    reason = f"{'qualified_missing' if degraded_observed else 'missing'}={remaining}"
                 else:
                     status = "ok" if index == 0 else "fallback_used"
                     reason = None

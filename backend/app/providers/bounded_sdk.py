@@ -109,6 +109,42 @@ class ProviderTimeout(ProviderError):
     pass
 
 
+def _tencent_quote_http(symbols, *, client=None):
+    import httpx
+    if (not isinstance(symbols, list) or not 0 < len(symbols) <= 500
+            or any(not isinstance(s, str) or not re.fullmatch(r'(?:sh|sz)[0-9]{6}', s) for s in symbols)):
+        raise ProviderError('invalid_quote_scope')
+    deadline = monotonic() + 6.0
+    owned = client is None
+    client = client or httpx.Client(timeout=1.0, follow_redirects=False)
+    try:
+        with client.stream('GET', 'https://qt.gtimg.cn/q=' + ','.join(symbols),
+                           headers={'Referer': 'https://gu.qq.com/', 'User-Agent': 'ETF-Research/1.0'},
+                           timeout=1.0, follow_redirects=False) as response:
+            if response.status_code == 429:
+                raise ProviderError('rate_limited')
+            if response.status_code != 200:
+                raise ProviderError('upstream_http_rejected')
+            data = bytearray()
+            for chunk in response.iter_bytes(chunk_size=65536):
+                if monotonic() >= deadline:
+                    raise ProviderTimeout('provider_deadline_exceeded')
+                data.extend(chunk)
+                if len(data) > 1_000_000:
+                    raise ProviderError('response_too_large')
+            if monotonic() >= deadline:
+                raise ProviderTimeout('provider_deadline_exceeded')
+            try:
+                return bytes(data).decode('gb18030', errors='strict')
+            except UnicodeDecodeError:
+                raise ProviderError('invalid_response_schema') from None
+    except httpx.RequestError:
+        raise ProviderError('provider_failed') from None
+    finally:
+        if owned:
+            client.close()
+
+
 def first(row, *keys):
     """None/empty are missing; zero is a real observation."""
     for key in keys:
@@ -157,7 +193,9 @@ def _child(conn, module, name, params, token, timeout):
         # output through the private pipe is used; stderr is not a log channel.
         import contextlib
         with open(os.devnull,'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
-            if module=='tushare':
+            if module=='tencent_quote':
+                result=_tencent_quote_http(params.get('symbols'))
+            elif module=='tushare':
                 result=_https_query(name,dict(params),token,timeout)
             else:
                 function=getattr(importlib.import_module('akshare'),name,None)
@@ -176,7 +214,7 @@ def _child(conn, module, name, params, token, timeout):
             payload=json.dumps({'ok':True,'records':result,'frame':frame},ensure_ascii=False,allow_nan=False,default=str).encode()
             if len(payload)>MAX_BYTES: raise ProviderError('response_too_large')
     except BaseException as exc:
-        allowed={'credentials_missing','permission_or_credentials_denied','rate_limited','upstream_rejected','response_too_large','invalid_response_schema','endpoint_unavailable','upstream_http_rejected'}
+        allowed={'credentials_missing','permission_or_credentials_denied','rate_limited','upstream_rejected','response_too_large','invalid_response_schema','endpoint_unavailable','upstream_http_rejected','provider_deadline_exceeded','invalid_quote_scope'}
         code=str(exc) if str(exc) in allowed else 'provider_failed'
         payload=json.dumps({'ok':False,'code':code,'unsupported':isinstance(exc,CapabilityUnavailable)}).encode()
     try:
@@ -186,7 +224,7 @@ def _child(conn, module, name, params, token, timeout):
 
 
 def bounded_call(module, name, params, *, timeout=20.0, token=None):
-    allowed=TUSHARE_APIS if module=='tushare' else AKSHARE_APIS if module=='akshare' else ()
+    allowed=TUSHARE_APIS if module=='tushare' else AKSHARE_APIS if module=='akshare' else {'spot'} if module=='tencent_quote' else ()
     if name not in allowed: raise CapabilityUnavailable('endpoint_not_allowlisted')
     deadline = monotonic() + timeout
     ctx=mp.get_context('spawn')
