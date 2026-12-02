@@ -71,6 +71,17 @@ afterEach(() => {
 })
 
 describe('detail data refresh lifecycle', () => {
+  it('presents price and key levels before detailed research explanations', async () => {
+    const wrapper = await openDetail()
+    const values = wrapper.get('[data-testid="detail-result-cards"]')
+    const explanation = wrapper.get('[data-testid="decision-explanation"]')
+    expect(values.element.compareDocumentPosition(explanation.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(values.text()).toContain('最后观测价格')
+    expect(values.text()).toContain('支撑带')
+    expect(values.text()).toContain('压力带')
+    expect(values.text()).toContain('我的每份成本')
+  })
+
   it('passes structure rather than a raw-basis score to the chart', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
       ? { ...chart, raw_overlay_allowed: false, bars: [{ date: '2026-09-23', close: 4, indicators: {} }] }
