@@ -791,9 +791,19 @@ def doctor_check(root: Path | str, database: Path | str, profile: str = "live") 
     }
 
 
+def _settlement_slot_eligible(slot_id: str | None, now: datetime, settings: Settings) -> bool:
+    if settings.timezone_name != "Asia/Shanghai" or not isinstance(slot_id, str) or now.tzinfo is None:
+        return False
+    local_now = now.astimezone(settings.timezone)
+    if slot_id != f"{local_now.date().isoformat()} 17:40":
+        return False
+    start = local_now.replace(hour=17, minute=40, second=0, microsecond=0)
+    return start <= local_now < start + timedelta(minutes=10)
+
+
 def compute_local(settings: Settings, universe: list[str] | None = None, *, admission: dict | None = None,
                   private_research: bool = False, closed_session_research: bool = False,
-                  on_task=None) -> list[dict[str, Any]]:
+                  on_task=None, settlement_slot_id: str | None = None) -> list[dict[str, Any]]:
     if settings.market_provider == "mock" and settings.app_env == "local_research":
         raise ValueError("live profile rejects mock provider")
 
@@ -846,6 +856,15 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                     before_quote_id = ((db.scalar(select(func.max(QuoteSnapshot.id))) or 0)
                                        if task == "refresh_quotes" else 0)
                     started = datetime.now(settings.timezone)
+                    if (task == "refresh_quotes" and private_research and closed_session_research
+                            and _settlement_slot_eligible(settlement_slot_id, started, settings)
+                            and _closed_research_session(started, settings) is not None):
+                        from app.providers.tencent import TencentProvider
+                        service.provider._settlement_quote_session = started.date()
+                        service.provider._settlement_quote_at = started
+                        for provider in getattr(service.provider, "providers", ()):
+                            if type(provider) is TencentProvider:
+                                provider._enable_settlement_quote_fallback(settlement_slot_id)
                     if research_input is not None and task in {"refresh_signals", "refresh_decision_board"}:
                         kwargs["research_input"] = research_input
                     phase = "compute_service_call"

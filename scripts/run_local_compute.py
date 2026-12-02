@@ -206,7 +206,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 execution_hash=execution['execution_hash'])
         else:
             results = compute_local(settings, universe=universe, admission=admission, private_research=private_research,
-                                    closed_session_research=closed_session_research, on_task=observer)
+                                    closed_session_research=closed_session_research, on_task=observer,
+                                    settlement_slot_id=getattr(args, '_settlement_slot_id', None))
 
         # Check if any required task failed
         if not results:
@@ -367,8 +368,9 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     identity = {'code_sha': sha, 'config_hash': stable_hash(settings.load_strategy()),
                 'scope_hash': digest(sorted(cfg['universe']))}
 
-    def run_job(mode, *, on_task, on_export_intent, on_export, on_receipt, lock, on_diagnostic=None):
+    def run_job(mode, *, on_task, on_export_intent, on_export, on_receipt, lock, on_diagnostic=None, slot_id=None):
         child = copy(args)
+        child._settlement_slot_id = slot_id
         child.cadence_mode = 'auto' if mode == 'fast' else 'full'
         child.prepare_base = True
         def observe(name, result, run_id):

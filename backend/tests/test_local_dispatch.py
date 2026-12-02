@@ -75,6 +75,19 @@ def test_evening_settlement_retry_slots_are_full():
     assert {'16:40', '17:40'} <= FULL_SLOTS
 
 
+@pytest.mark.parametrize('hour,minute', [(16, 10), (16, 40), (17, 40), (17, 45)])
+def test_dispatch_passes_claimed_slot_identity(tmp_path, hour, minute):
+    now = datetime(2026, 10, 16, hour, minute, tzinfo=TZ)
+    seen = []
+    def run(mode, **hooks):
+        seen.append((mode, hooks['slot_id']))
+        return 1
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=lambda **kw: None, now=lambda: now) == 1
+    expected = '17:40' if hour == 17 else f'{hour:02d}:{minute:02d}'
+    assert seen == [('full', '2026-10-16 ' + expected)]
+
+
 def test_execution_failure_is_sanitized_and_retained(tmp_path):
     def broken(*a, **k):
         raise RuntimeError('private URL must not enter ledger')
