@@ -33,13 +33,13 @@ def test_configuration_uses_hidden_secret_prompt_and_no_network(cli,tmp_path):
     assert "synthetic-code" not in str(result) and "fixture@" not in str(result)
 
 
-def seed(root,bundle,receipt):
+def seed(root,bundle,receipt,*,slot_id="2026-10-26 14:30",sequence=7):
     (root/".local-live").touch();(root/"state").mkdir(exist_ok=True);(root/"outbox").mkdir()
-    path=root/"outbox"/"bundle_7.json";path.write_text(json.dumps(bundle))
+    path=root/"outbox"/f"bundle_{sequence}.json";path.write_text(json.dumps(bundle))
     path.with_suffix(".receipt.json").write_text(json.dumps(receipt))
     with sqlite3.connect(root/"state"/"schedule.sqlite3") as db:
         db.execute("CREATE TABLE attempts (slot_id TEXT,status TEXT,code_sha TEXT,config_hash TEXT,bundle_file TEXT,receipt TEXT,sequence INTEGER,finished_at TEXT)")
-        db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",("2026-10-26 14:30","DELIVERED","a"*40,"b"*64,path.name,json.dumps(receipt),7,AT.isoformat()))
+        db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?,?,?)",(slot_id,"DELIVERED","a"*40,"b"*64,path.name,json.dumps(receipt),sequence,AT.isoformat()))
 
 
 def test_dispatch_builds_once_and_never_sends_when_preview(cli,tmp_path,packet):
@@ -196,6 +196,34 @@ def test_main_preview_only_selected_eod_slot_reads_settlement(cli,tmp_path,monke
     assert result["deliveries"]==[]
 
 
+@pytest.mark.parametrize("ready", [True,False])
+@pytest.mark.parametrize("seconds", [-1,0,599,600,601])
+def test_eod_dispatch_only_queues_inside_its_slot(cli,tmp_path,settled_packet,monkeypatch,ready,seconds):
+    cli=cli();at=AT.replace(hour=10,minute=0)
+    bundle,receipt=settled_packet
+    seed(tmp_path,bundle,receipt)
+    with sqlite3.connect(tmp_path/"state"/"schedule.sqlite3") as db:
+        db.execute("UPDATE attempts SET slot_id='2026-10-26 17:40'")
+    if not ready:monkeypatch.setattr(cli,"read_delivery",lambda *args:None)
+    result=cli.dispatch(tmp_path,now=at+timedelta(seconds=seconds),code_sha="a"*40,config_hash="b"*64,
+        dry_run=True,recipient_id="c"*64,slots=("18:00",),calendar_verified=True)
+    assert result["queued"]==(1 if 0<=seconds<600 else 0)
+    assert [n["kind"] for n in result["notices"]]==(["eod" if ready else "status"] if 0<=seconds<600 else [])
+
+
+@pytest.mark.parametrize("ready", [True,False])
+def test_eod_dispatch_clock_crossing_while_building_never_queues(cli,tmp_path,settled_packet,monkeypatch,ready):
+    cli=cli();at=AT.replace(hour=10,minute=0)
+    bundle,receipt=settled_packet;seed(tmp_path,bundle,receipt)
+    with sqlite3.connect(tmp_path/"state"/"schedule.sqlite3") as db:
+        db.execute("UPDATE attempts SET slot_id='2026-10-26 17:40'")
+    if not ready:monkeypatch.setattr(cli,"read_delivery",lambda *args:None)
+    times=iter([at+timedelta(seconds=599),at+timedelta(seconds=600)])
+    result=cli.dispatch(tmp_path,now=at+timedelta(seconds=599),code_sha="a"*40,config_hash="b"*64,
+        dry_run=True,recipient_id="c"*64,slots=("18:00",),calendar_verified=True,clock=lambda:next(times))
+    assert result["queued"]==0 and result["notices"]==[]
+
+
 def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(cli,tmp_path,settled_packet,monkeypatch):
     from app.workspace.local_notifications import NotificationQueue,SMTPConfig
     cli=cli()
@@ -209,7 +237,7 @@ def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(
                       password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
     recipient=config.recipient_id
     for days in range(1,5):
-        queue.enqueue(subject="ETF研究状态",body="合成过期状态",now=at-timedelta(days=1),
+        queue.enqueue(subject="ETF研究状态",body="合成过期状态",now=at-timedelta(days=days),
             binding={"session":(at-timedelta(days=days)).date().isoformat(),"slot":"18:00","kind":"status","generation":None,
                      "bundle_id":None,"recipient_id":recipient})
     other=queue.enqueue(subject="ETF研究状态",body="另一个档位",now=at-timedelta(minutes=1),
@@ -222,7 +250,7 @@ def test_expired_backlog_does_not_block_current_eod_and_restart_does_not_resend(
         db.execute("UPDATE messages SET body='tampered' WHERE id=?",(corrupt,))
     sent=[]
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:lambda message:sent.append(message))
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:lambda message:sent.append(message))
     args=dict(now=at,code_sha="a"*40,config_hash="b"*64,slots=("18:00",),calendar_verified=True)
     result=cli.dispatch(tmp_path,**args)
     assert len(sent)==1 and sent[0].binding["session"]=="2026-10-26"
@@ -253,7 +281,7 @@ def test_eod_status_blocks_late_package_new_batch_and_restart(cli,tmp_path,settl
         if len(sent)==1 and outcome=="interrupted":raise KeyboardInterrupt()
         if len(sent)==1 and outcome=="rejected":raise DeliveryRejected(retryable=True)
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:transport)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:transport)
     args=dict(code_sha="a"*40,config_hash="b"*64,slots=("18:00",),calendar_verified=True)
     if outcome=="interrupted":
         with pytest.raises(KeyboardInterrupt):cli.dispatch(tmp_path,now=at,**args)
@@ -303,7 +331,7 @@ def test_intraday_first_send_before_deadline_or_status_without_late_resend(cli,t
                       password="synthetic-only",sender="owner@example.invalid",recipient="owner@example.invalid")
     sent=[]
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:sent.append)
     args=dict(code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
     assert cli.dispatch(tmp_path,now=AT.replace(minute=31),**args)["queued"]==0 and sent==[]
     if not ready_before_deadline:
@@ -343,7 +371,7 @@ def test_existing_legacy_late_blocks_new_slot_event_and_cannot_send(cli,tmp_path
                  "bundle_id":receipt["bundle_id"],"recipient_id":config.recipient_id})
     sent=[]
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:sent.append)
     args=dict(now=AT.replace(minute=41),code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
     assert cli.dispatch(tmp_path,**args)["queued"]==0
     assert cli.dispatch(tmp_path,**args)["queued"]==0 and sent==[]
@@ -360,7 +388,7 @@ def test_intraday_ambiguous_restart_and_cutoff_never_create_second_notice(cli,tm
         sent.append(message.notification_id)
         raise TimeoutError("synthetic unknown outcome")
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:uncertain)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:uncertain)
     args=dict(code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
     assert cli.dispatch(tmp_path,now=AT.replace(minute=35),**args)["queued"]==1
     before=NotificationQueue(tmp_path).summary()
@@ -382,7 +410,7 @@ def test_dispatch_rechecks_clock_after_build_before_first_intraday_send(cli,tmp_
         return result
     monkeypatch.setattr(cli,"build_digest",build_then_cross)
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:sent.append)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:sent.append)
     result=cli.dispatch(tmp_path,now=AT.replace(minute=39),clock=lambda:clock_value[0],
         code_sha="a"*40,config_hash="b"*64,slots=("14:30",),calendar_verified=True)
     assert [item["kind"] for item in result["notices"]]==["status"]
@@ -409,7 +437,7 @@ def test_dispatch_limits_actual_transport_attempts_even_when_unsuccessful(cli,tm
     queue=NotificationQueue(tmp_path)
     identifiers=[]
     for index,(slot,kind) in enumerate([*( (slot,"status") for slot in cli.MAIL_SLOTS ),("18:00","late")]):
-        identifiers.append(queue.enqueue(subject="ETF研究状态",body="合成发送额度",now=at-timedelta(seconds=10-index),
+        identifiers.append(queue.enqueue(subject="ETF研究状态",body="合成发送额度",now=at+timedelta(seconds=index),
             binding={"session":"2026-10-26","slot":slot,"kind":kind,
                      "generation":None if kind=="status" else 7,"bundle_id":None if kind=="status" else "d"*64,
                      "recipient_id":config.recipient_id}))
@@ -419,8 +447,8 @@ def test_dispatch_limits_actual_transport_attempts_even_when_unsuccessful(cli,tm
         if outcome=="rejected":raise DeliveryRejected(retryable=True)
         if outcome=="ambiguous":raise TimeoutError("synthetic unknown result")
     monkeypatch.setattr(cli,"load_smtp_config",lambda root:(config,{"enabled":True,"owner_confirmed":True}))
-    monkeypatch.setattr(cli,"SMTPTransport",lambda config:transport)
-    result=cli.dispatch(tmp_path,now=at,code_sha="a"*40,config_hash="b"*64,calendar_verified=True)
+    monkeypatch.setattr(cli,"SMTPTransport",lambda config, **_kwargs:transport)
+    result=cli.dispatch(tmp_path,now=at+timedelta(seconds=5),code_sha="a"*40,config_hash="b"*64,calendar_verified=True)
     assert sent==identifiers[:4] and len(result["deliveries"])==4
     rows={row["notification_id"]:row for row in NotificationQueue(tmp_path).summary()}
     assert rows[identifiers[4]]["state"]=="READY" and rows[identifiers[4]]["attempts"]==0
