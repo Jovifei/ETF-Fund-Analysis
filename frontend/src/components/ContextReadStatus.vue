@@ -24,7 +24,7 @@ const reason = computed(() => {
 </script>
 <template>
   <div class="context-read-status small-note">
-    <p role="status">{{ summary }}</p>
+    <p role="status">{{ summary }}<template v-if="view.historical_identity"> · 仅供回看</template></p>
     <details>
       <summary>查看市场数据详情</summary>
       <small v-if="label">{{ label }}</small>

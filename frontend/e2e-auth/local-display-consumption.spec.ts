@@ -41,7 +41,7 @@ test('authenticated controlled replay pins one generation and hides cloud collec
   await page.locator('#market-pulse').focus()
   expect((await page.request.get('/api/auth/me')).ok()).toBeTruthy()
   const contextStatus = page.getByTestId('market-context-status')
-  await expect(contextStatus.getByRole('status')).toHaveText('最近可用观察 · 1/2 项可用')
+  await expect(contextStatus.getByRole('status')).toHaveText('最近可用观察 · 1/2 项可用 · 仅供回看')
   await expect(contextStatus.getByText('缺失指数 · 数据源本次无记录')).toBeHidden()
   await contextStatus.locator('summary').click()
   await expect(contextStatus.getByText('缺失指数 · 数据源本次无记录')).toBeVisible()

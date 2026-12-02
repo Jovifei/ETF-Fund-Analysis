@@ -111,7 +111,7 @@ describe('detail data refresh lifecycle', () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
       ? chart : { ...detail, generation: 7, is_stale: true })
     const wrapper = await openDetail()
-    expect(wrapper.get('[data-testid="local-bundle-status"]').text()).toContain('过期')
+    expect(wrapper.get('[data-testid="local-bundle-status"]').text()).toContain('当前为历史数据，仅供回看')
   })
   it('pins local chart requests to the returned generation', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
