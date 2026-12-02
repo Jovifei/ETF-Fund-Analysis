@@ -16,13 +16,13 @@ const local = { read_contract: 'local-display-context-read-v1', research_source:
   read_at: '2026-10-12T09:00:00Z', source_as_of: '2026-10-09', is_stale: true, is_expired: true,
   index_history_available: false, provider_called: false, actionable: false }
 
-async function openOverview(context: Record<string, unknown>, options: { local?: boolean; missingGeneration?: boolean; ratio?: Record<string, unknown>; keepAlive?: boolean } = { local: true }) {
+async function openOverview(context: Record<string, unknown>, options: { local?: boolean; missingGeneration?: boolean; ratio?: Record<string, unknown>; keepAlive?: boolean; overview?: Record<string, unknown> } = { local: true }) {
   const router = createRouter({ history: createMemoryHistory(), routes: [
     { path: '/', component: Overview }, { path: '/etf/:code', component: { template: '<div />' } },
     { path: '/analysis', component: { template: '<div />' } }, { path: '/settings', component: { template: '<div />' } },
   ] })
   vi.mocked(api).mockImplementation(async (path: string, init?: unknown) => {
-    if (path.includes('/overview?')) return options.local ? { generation: options.missingGeneration ? undefined : 7, research_source: 'local_bundle' } : {}
+    if (path.includes('/overview?')) return options.local ? { generation: options.missingGeneration ? undefined : 7, research_source: 'local_bundle', ...options.overview } : {}
     if (path.includes('/market-context')) return context
     if (path.includes('/hs300-ratio')) return options.ratio ?? (options.local ? { status: 'unavailable', reason: 'research_ratio_not_published', items: [] } : { status: 'available', items: [{ numerator_basis: 'market_value_at_close', ratio: 0.005, trade_date: '2026-10-29', lag_days: 0 }] })
     if (path.includes('/indexes/') && path.includes('/chart?')) return { available: true, bars: [], summary: { price: 4000 } }
@@ -51,6 +51,54 @@ beforeEach(() => {
 afterEach(() => { cleanup.splice(0).forEach(unmount => unmount()); vi.unstubAllGlobals() })
 
 describe('published market context on the overview', () => {
+  it('shows settled results up front and keeps stale market observations and batch diagnostics in their own section', async () => {
+    const { wrapper } = await openOverview({ ...local, availability: 'available', source_as_of: null, refreshed_at: null,
+      latest_view: [{ ...item, freshness: 'stale' }, { ...item, context_id: 'missing', label: '上证指数',
+        observed_value: null, freshness: 'unavailable', display_time: { status: 'unavailable', note: '供应商暂无收盘数据' } }] }, {
+      local: true, overview: { total: 34, is_stale: true,
+        input_observation: { type: 'settled_daily_research', source_session: '2026-10-12', is_realtime: false } },
+    })
+    const summary = wrapper.get('[data-testid="local-bundle-generation"]')
+    expect(summary.text()).toBe('2026-10-12 收盘结果 · 34 只标的 · 非实时 · 仅供回看')
+    expect(summary.text()).not.toContain('批次 7')
+    expect(wrapper.text()).not.toContain('网站只读展示')
+    expect(wrapper.text()).not.toContain('采集和计算在本机完成')
+    const context = wrapper.get('#market-pulse [data-testid="market-context-status"]')
+    expect(context.text()).toContain('最近可用观察')
+    expect(context.text()).not.toContain('已有观察')
+    expect(context.get('details').attributes('open')).toBeUndefined()
+    expect(context.text()).toContain('来源日期 未知')
+    expect(context.text()).toContain('展示包已过期')
+    expect(wrapper.get('[data-testid="local-bundle-diagnostics"]').text()).toContain('批次 7')
+  })
+
+  it('shows latest usable values and missing coverage together when only historical observations remain', async () => {
+    const { wrapper } = await openOverview({ ...local, availability: 'available', latest_view: [
+      item, { context_id: 'missing', context_kind: 'index', label: '上证指数', observed_value: null,
+        freshness: 'unavailable', display_time: { status: 'unavailable', note: '供应商暂无收盘数据' } },
+      { context_id: 'unknown', context_kind: 'index', label: '深证成指', observed_value: null, freshness: 'unavailable' },
+    ] })
+    const panel = wrapper.get('#market-pulse [data-testid="market-context-status"]')
+    expect(panel.get('[role="status"]').text()).toBe('最近可用观察 · 1/3 项可用')
+    expect(panel.get('details').attributes('open')).toBeUndefined()
+    expect(panel.get('details').text()).toContain('上证指数 · 供应商暂无收盘数据')
+    expect(panel.get('details').text()).toContain('深证成指 · 原因未提供')
+    expect(wrapper.findAll('.market-context-card')).toHaveLength(1)
+  })
+
+  it('shows a settled result inside its display window without the readback label', async () => {
+    const { wrapper } = await openOverview({}, { local: true, overview: { total: 34, is_stale: false,
+      input_observation: { type: 'settled_daily_research', source_session: '2026-10-12', is_realtime: false } } })
+    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toBe('2026-10-12 收盘结果 · 34 只标的 · 非实时')
+  })
+
+  it('shows no usable context when the bundle only has missing observations', async () => {
+    const { wrapper } = await openOverview({ ...local, availability: 'available',
+      latest_view: [{ ...item, observed_value: null, freshness: 'unavailable' }] })
+    expect(wrapper.get('#market-pulse [data-testid="market-context-status"] [role="status"]').text()).toBe('暂无可用市场数据 · 0/1 项可用')
+    expect(wrapper.find('.market-context-card').exists()).toBe(false)
+  })
+
   it('eagerly prepares only content preceding a deep anchor', async () => {
     const { wrapper, router } = await openOverview({ latest_view: [] }, { local: false })
     const board = wrapper.get('[data-testid="decision-board-stub"]')
@@ -90,7 +138,7 @@ describe('published market context on the overview', () => {
 
   it('does not issue unpinned context reads when a local overview has no generation', async () => {
     const { wrapper } = await openOverview({ ...local, latest_view: [item] }, { local: true, missingGeneration: true })
-    expect(wrapper.text()).toContain('尚无可消费批次')
+    expect(wrapper.text()).toContain('暂无 ETF 结果')
     expect(wrapper.get('[data-testid="decision-board-stub"]').attributes('data-ready')).toBe('false')
     expect(vi.mocked(api).mock.calls.some(([path]) => /\/workspace\/(market-context|indexes|sectors)/.test(path))).toBe(false)
   })

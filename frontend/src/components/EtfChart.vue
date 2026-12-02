@@ -3,16 +3,29 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { popupLayout } from '../lib/popupLayout'
 import { acquireDialogScrollLock, releaseDialogScrollLock } from '../lib/dialogScrollLock'
 import { serverStudies, studyAvailable, volumeAvailable } from '../lib/chartStudies'
-import { ChartAdapter, chanOverlay, groupsForLevel } from '../lib/chartAdapter'
+import { ChartAdapter, chanOverlay, chartPriceLevels, nearestLevelGroup, supportResistanceGroups } from '../lib/chartAdapter'
 import { num, levelDirection, levelDirectionLabel, levelPrice } from '../lib/format'
 import { signalSeries, tradeScore, type TradeSignal } from '../lib/tradeSignal'
 import type { ChartBar, ChartData, StructureV1 } from '../lib/types'
 import ChanEvidenceCard from './ChanEvidenceCard.vue'
-const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null}>()
-const emit=defineEmits<{period:[value:string]}>()
+const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null;focusNearestLevels?:boolean}>()
+const emit=defineEmits<{period:[value:string];basis:[value:'raw'|'research']}>()
 const root=ref<HTMLElement|null>(null),host=ref<HTMLElement|null>(null),cursor=ref<ChartBar>(),failed=ref(''),range=ref(100),expanded=ref(false),expandButton=ref<HTMLButtonElement|null>(null)
-const priceBasis=ref<'raw'|'research'>('raw')
 const basisTransition=computed(()=>props.data.basis_transition===true&&!!props.data.research_bars?.length)
+const chosenBasis = ref<'raw' | 'research' | null>(null)
+const priceBasis = computed<'raw' | 'research'>({
+ get() {
+   if (chosenBasis.value) return chosenBasis.value
+   const data = props.data
+   if (!props.focusNearestLevels || !basisTransition.value || data.raw_overlay_allowed === true ||
+       !data.research_sr_overlay_allowed || !data.research_bars?.length) return 'raw'
+   const research = { ...data, bars: data.research_bars, sr_overlay_allowed: true,
+     support_resistance: data.research_support_resistance }
+   return chartPriceLevels(research, [nearestLevelGroup]).length ? 'research' : 'raw'
+ },
+ set(basis) { chosenBasis.value = basis },
+})
+watch(priceBasis, basis => emit('basis', basis), { immediate: true })
 const displayData=computed<ChartData>(()=>{
  if(priceBasis.value==='research'&&props.data.research_bars)return {...props.data,bars:props.data.research_bars,support_resistance:props.data.research_support_resistance??null,price_structures:props.data.research_price_structures,sr_overlay_allowed:props.data.research_sr_overlay_allowed??false,cost_overlay_allowed:props.data.research_cost_overlay_allowed??false}
  // Studies use research prices; remove their geometry only from a mismatched raw projection.
@@ -23,8 +36,7 @@ const data=displayData
 const periods=computed(()=>[...['1d','1w','1mo'],...(props.allowMinutes?['30m','60m']:[])])
 const periodNames:Record<string,string>={'1d':'日 K','1w':'周 K','1mo':'月 K','30m':'30 分钟','60m':'小时 K'}
 const groups=['BOX','PIVOT','MA','BOLL','ATR','FIB','DERIVED','MACD','KDJ','RSI','CHAN']
-const supportResistanceGroups=new Set(['BOX','PIVOT','MA','BOLL','ATR','FIB','DERIVED','MACD','KDJ','RSI'])
-const defaultSupportResistanceGroups=['BOX','PIVOT']
+const defaultSupportResistanceGroups=props.focusNearestLevels ? [nearestLevelGroup] : ['BOX','PIVOT']
 const names:Record<string,string>={BOX:'日线箱体',PIVOT:'结构支撑压力',MA:'均线参考',BOLL:'布林带参考',ATR:'波幅参考',FIB:'斐波那契',DERIVED:'其他派生价位',MACD:'MACD',KDJ:'KDJ',RSI:'RSI',CHAN:'缠论笔段中枢'}
 const selected=ref([...defaultSupportResistanceGroups])
 const supportResistanceVisible=computed(()=>selected.value.some(item=>supportResistanceGroups.has(item)))
@@ -65,11 +77,7 @@ function openCompactChart(){
  if(compactPointerDragged){resetCompactPointer();return}
  resetCompactPointer();void toggleExpanded()
 }
-const levels=computed(()=>{
- if(!displayData.value.sr_overlay_allowed)return []
- const current=displayData.value.bars.at(-1)?.close??0
- return [...(displayData.value.support_resistance?.levels??[])].filter(x=>levelPrice(x)!=null&&groupsForLevel(x).some(g=>selected.value.includes(g))).sort((a,b)=>Math.abs(levelPrice(a)!-current)-Math.abs(levelPrice(b)!-current)).slice(0,12)
-})
+const levels = computed(() => chartPriceLevels(displayData.value, selected.value))
 const structureReason:Record<string,string>={snapshot_missing_requires_task:'尚无结构快照，需由受审计刷新任务生成。',history_qualification_blocked:'历史价格口径或连续性未通过检查。',snapshot_after_as_of:'快照晚于当前图表读取时点，已隐藏。',price_basis_mismatch:'价格口径不匹配，结构线已隐藏。',trading_day_gap:'存在未解释的交易日缺口。',calendar_unavailable:'交易日历不可用。',atr_unavailable:'有效历史不足以计算 ATR。',history_too_short:'已结算日线不足。',no_confirmed_pivots:'没有已确认的价格拐点。',insufficient_independent_touches:'独立触碰不足，未形成箱体。',box_width_out_of_range:'区间宽度不符合当前研究条件。',box_duration_too_short:'持续时间不足。',box_inside_ratio_too_low:'区间内收盘比例不足。',box_trend_drift_too_high:'区间趋势位移过大。',interval_unsupported:'本批仅支持日线结构。'}
 const structureText=computed(()=>{
  const value=displayData.value.price_structures

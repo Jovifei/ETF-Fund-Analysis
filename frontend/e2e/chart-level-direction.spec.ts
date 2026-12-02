@@ -14,7 +14,7 @@ for (const viewport of [{ width: 1440, height: 1050 }, { width: 390, height: 844
         bars: payload.bars.map((bar: Record<string, unknown>) => ({ ...bar, open: 2.5, high: 3, low: 2, close: 2.5, indicators: {} })),
         research_bars: undefined, basis_transition: false, raw_overlay_allowed: true,
         sr_overlay_allowed: true, cost_overlay_allowed: false, qualification: 'UNKNOWN',
-        support_resistance: { qualified: false, levels }, studies: {},
+        support_resistance: { qualified: false, nearest_support: levels[0], nearest_resistance: levels[1], levels }, studies: {},
         chan_observation: null, price_structures: { boxes: [], qualified: false, actionable: false },
       } })
     })
@@ -28,6 +28,8 @@ for (const viewport of [{ width: 1440, height: 1050 }, { width: 390, height: 844
     await expect(legend).toContainText('支撑 2.200')
     await expect(legend).toContainText('压力 2.800')
     const unknown = legend.locator('span').filter({ hasText: '方向未知 2.500' })
+    await expect(unknown).toHaveCount(0)
+    await dialog.getByRole('checkbox', { name: '结构支撑压力', exact: true }).check()
     await expect(unknown).toBeVisible()
     await expect(unknown).not.toHaveClass(/bull|bear/)
     const evidence = dialog.getByTestId('chart-level-evidence')
@@ -40,7 +42,8 @@ for (const viewport of [{ width: 1440, height: 1050 }, { width: 390, height: 844
     await expect(legend).toHaveCount(0)
     await dialog.getByTestId('chart-sr-toggle').click()
     await expect(legend).toContainText('支撑 2.200')
-    await expect(legend).toContainText('方向未知 2.500')
+    await expect(legend).toContainText('压力 2.800')
+    await expect(unknown).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(dialog).toHaveCount(0)
     await expect(page.locator('body')).not.toHaveClass(/modal-scroll-lock/)
