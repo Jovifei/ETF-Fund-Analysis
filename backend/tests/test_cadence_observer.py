@@ -277,7 +277,9 @@ def test_runtime_source_and_producer_are_separately_bound(owned, monkeypatch):
     when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
     class ModernRunner(Runner):
         def __call__(self, command, **kwargs):
-            if command[0] == "ssh" and "-" in command:
+            if command[0] == observer.GIT_SSH and "docker" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(cloud(self.when)), stderr="")
+            if command[0] == observer.GIT_SSH:
                 assert command[-2:] == ["-", RUNTIME_PROJECT]
                 assert "org.opencontainers.image.revision" in kwargs["input"]
                 return SimpleNamespace(returncode=0, stdout=json.dumps({**runtime(when), "source_sha": RUNTIME_SHA, "producer_source_sha": SHA, "producer_config_hash": CONFIG}), stderr="")
@@ -358,7 +360,9 @@ def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monke
 def test_modern_two_phase_observer_retains_separate_pins_and_reports_no_web_acceptance(owned, monkeypatch):
     class ModernRunner(Runner):
         def __call__(self, command, **kwargs):
-            if command[0] == "ssh" and "-" in command:
+            if command[0] == observer.GIT_SSH and "docker" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(cloud(self.when)), stderr="")
+            if command[0] == observer.GIT_SSH:
                 assert command[-2:] == ["-", RUNTIME_PROJECT]
                 captured = {**runtime(self.when), "source_sha": RUNTIME_SHA,
                             "producer_source_sha": SHA, "producer_config_hash": CONFIG}
@@ -380,7 +384,9 @@ def test_modern_two_phase_observer_retains_separate_pins_and_reports_no_web_acce
 def test_runtime_config_mismatch_blocks_capture_before_network_result_is_accepted(owned):
     class BadConfig(Runner):
         def __call__(self, command, **kwargs):
-            if command[0] == "ssh" and "-" in command:
+            if command[0] == observer.GIT_SSH and "docker" in command:
+                return SimpleNamespace(returncode=0, stdout=json.dumps(cloud(self.when)), stderr="")
+            if command[0] == observer.GIT_SSH:
                 payload = {**runtime(self.when), "source_sha": RUNTIME_SHA,
                            "producer_source_sha": SHA, "producer_config_hash": "f" * 64}
                 return SimpleNamespace(returncode=0, stdout=json.dumps(payload), stderr="")
@@ -389,3 +395,28 @@ def test_runtime_config_mismatch_blocks_capture_before_network_result_is_accepte
     result = invoke(owned, when=when, runner=BadConfig(when),
                     expected_runtime_source_sha=RUNTIME_SHA, runtime_project=RUNTIME_PROJECT)
     assert result["state"] == "UNKNOWN"
+
+
+def test_modern_cloud_capture_uses_exact_api_container_not_retired_helper(owned):
+    when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    calls = []
+    def run(command, **kwargs):
+        calls.append(command)
+        if "docker" in command:
+            assert command[-7:] == ["docker", "exec", "-i", RUNTIME_PROJECT + "-api-1", "python3", "-B", "-"]
+            assert command[0] == observer.GIT_SSH
+            assert "SET TRANSACTION" in kwargs["input"]
+            value = cloud(when)
+        elif command[0] == "powershell.exe":
+            value = {"task_name": "ETF-Local-Live-Compute", "state": "Ready", "last_result": 0,
+                     "last_run_at": when.isoformat(), "next_run_at": when.isoformat(), "action_sha": SHA}
+        else:
+            assert command[-2:] == ["-", RUNTIME_PROJECT]
+            value = {**runtime(when), "source_sha": RUNTIME_SHA,
+                     "producer_source_sha": SHA, "producer_config_hash": CONFIG}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(value), stderr="")
+    result = invoke(owned, when=when, runner=run, expected_runtime_source_sha=RUNTIME_SHA,
+                    runtime_project=RUNTIME_PROJECT)
+    assert result["state"] == "CAPTURED"
+    assert len(calls) == 3
+    assert all(observer.REMOTE_HELPER not in c for c in calls)

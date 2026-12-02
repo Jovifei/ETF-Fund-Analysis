@@ -33,6 +33,7 @@ DOWNLOAD_ROOT = Path(r"E:\Claude_allow\Download\Codex")
 REMOTE_DIRECTORY = PurePosixPath("/opt/china-fund-decision/release-phase1-final-9fe9fe8-20261015")
 REMOTE_HELPER = str(REMOTE_DIRECTORY / "capture_research_counts_host36_v3.py")
 SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"]
+GIT_SSH = r"D:\Program Files\Git\usr\bin\ssh.exe"
 NATURAL_TRIGGER = {"state": "NOT_RUN", "reason": "task operational metadata is not Windows task-history proof"}
 
 # Docker emits only the required fields and allowlisted environment keys.
@@ -167,24 +168,34 @@ def _run(command: list[str], *, runner, deadline: float, input: str | None = Non
 
 
 def _capture(mode, session, *, runner, deadline, runtime_project=None):
-    response = _json(_run(["ssh", *SSH_OPTIONS, "aliyun-etf", "python3", REMOTE_HELPER, mode],
+    if runtime_project is not None:
+        if re.fullmatch(r"etf-v1-0-[0-9]+-[0-9a-f]{8}", runtime_project) is None:
+            raise ObservationError("invalid_runtime_project")
+        program = (PROJECT_ROOT / "scripts" / "capture_research_counts_readonly.py").read_text(encoding="utf-8")
+        raw = _run([GIT_SSH, *SSH_OPTIONS, "aliyun-etf", "docker", "exec", "-i",
+                    runtime_project + "-api-1", "python3", "-B", "-"], runner=runner, deadline=deadline, input=program)
+        cloud = _json(raw)
+        cloud_sha256 = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+    else:
+        response = _json(_run(["ssh", *SSH_OPTIONS, "aliyun-etf", "python3", REMOTE_HELPER, mode],
                           runner=runner, deadline=deadline))
-    receipt = response.get("receipt")
-    pattern = re.escape(str(REMOTE_DIRECTORY)) + rf"/research-counts-{mode}-[0-9]+\.json"
-    if (response.get("readonly") is not True or response.get("tables") != 14
-            or not isinstance(receipt, str) or re.fullmatch(pattern, receipt) is None):
-        raise ObservationError("unapproved_cloud_receipt")
-    download = _safe_path(DOWNLOAD_ROOT / f"ETF-cadence-observation-{session.isoformat()}")
-    download.mkdir(parents=True, exist_ok=True)
-    target = download / f"{mode}-{uuid4().hex}.json"
-    _run(["scp", *SSH_OPTIONS, f"aliyun-etf:{receipt}", str(target)], runner=runner, deadline=deadline)
-    cloud = _read(target)
+        receipt = response.get("receipt")
+        pattern = re.escape(str(REMOTE_DIRECTORY)) + rf"/research-counts-{mode}-[0-9]+\.json"
+        if (response.get("readonly") is not True or response.get("tables") != 14
+                or not isinstance(receipt, str) or re.fullmatch(pattern, receipt) is None):
+            raise ObservationError("unapproved_cloud_receipt")
+        download = _safe_path(DOWNLOAD_ROOT / f"ETF-cadence-observation-{session.isoformat()}")
+        download.mkdir(parents=True, exist_ok=True)
+        target = download / f"{mode}-{uuid4().hex}.json"
+        _run(["scp", *SSH_OPTIONS, f"aliyun-etf:{receipt}", str(target)], runner=runner, deadline=deadline)
+        cloud = _read(target)
+        cloud_sha256 = hashlib.sha256(target.read_bytes()).hexdigest()
     _cloud(cloud)
     # Strip unknown fields rather than copying an arbitrary input into F: receipts.
     cloud = {key: cloud[key] for key in ("captured_at", "transaction_read_only", "transaction_isolation",
                                         "database_oid", "server_start", "stats_reset", "schema_heads", "tables")}
     cloud["tables"] = [{key: row[key] for key in ("table_name", *METRICS)} for row in cloud["tables"]]
-    runtime_command = ["ssh", *SSH_OPTIONS, "aliyun-etf", "python3", "-"]
+    runtime_command = [GIT_SSH if runtime_project is not None else "ssh", *SSH_OPTIONS, "aliyun-etf", "python3", "-"]
     if runtime_project is not None:
         runtime_command.append(runtime_project)
     runtime = _json(_run(runtime_command, runner=runner, deadline=deadline, input=RUNTIME_PROGRAM))
@@ -199,7 +210,7 @@ def _capture(mode, session, *, runner, deadline, runtime_project=None):
     runtime["services"] = [{key: row[key] for key in service_keys} for row in runtime["services"]]
     task = {key: task[key] for key in ("task_name", "state", "last_result", "last_run_at", "next_run_at", "action_sha")}
     return {"cloud": cloud, "runtime": runtime, "windows_task": task,
-            "cloud_capture_sha256": hashlib.sha256(target.read_bytes()).hexdigest()}
+            "cloud_capture_sha256": cloud_sha256}
 
 
 def load_ledger(root: Path, session: date) -> dict:
