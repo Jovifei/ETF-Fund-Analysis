@@ -1,6 +1,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timezone, timedelta
 from types import SimpleNamespace
+from zoneinfo import ZoneInfo
 from tempfile import TemporaryDirectory
 from pathlib import Path
 from functools import lru_cache
@@ -535,3 +536,20 @@ def test_foreign_or_malformed_diagnostic_rows_are_ignored():
     assert "transport_receipt" not in phases
     assert phases["projection_export"]["duration_seconds"] == 2.5  # valid fixture row retained
     assert report["state"] == "PASS"
+
+
+def test_runtime_source_can_differ_from_producer_while_each_remains_checked():
+    site = "d" * 40
+    before, after = runtime(), runtime(when="17:50")
+    before["source_sha"] = after["source_sha"] = site
+    result = session(runtime_before=before, runtime_after=after, expected_runtime_source_sha=site)
+    assert result["state"] == "PASS"
+    assert result["identity"]["source_sha"] == SHA
+    assert result["identity"]["runtime_source_sha"] == site
+    assert session(runtime_before=before, runtime_after=after, expected_runtime_source_sha="e" * 40)["state"] != "PASS"
+
+
+def test_explicit_daily_observation_end_cannot_precede_settlement_deadline():
+    early = datetime(2026, 10, 16, 16, 35, tzinfo=ZoneInfo("Asia/Shanghai"))
+    with pytest.raises(ValueError, match="settlement deadline"):
+        session(expected_observation_end=early)

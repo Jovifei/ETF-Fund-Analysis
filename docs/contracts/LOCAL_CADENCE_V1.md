@@ -72,19 +72,48 @@ triggers, preserves its principal and unrelated settings, and restores its
 definition if validation fails. Do not run the legacy and minute controllers
 in parallel. Do not restart/log out the computer or change credentials.
 
-`observe_local_cadence.py before` at 13:50 captures a read-only baseline;
-`after` at 16:35 compares all 14 research tables' exact counts, INSERT, UPDATE,
-DELETE and bytes, database/statistics identity and runtime roles. Missing
+`observe_local_cadence.py before` from 13:50 to 13:55 captures a read-only
+baseline. `after` from 17:50 to 18:30 compares all 14 research tables' exact
+counts, INSERT, UPDATE, DELETE and bytes, database/statistics identity and
+runtime roles. The 17:50 opening follows the 17:40 slot's 600-second deadline.
+The earlier 16:35 after-capture remains historical evidence for its original
+short-window scope and cannot pass the revised full-day observer. Missing
 metrics, a reset/restart or an incomplete window is not zero-growth PASS.
 PostgreSQL's explicit null stats_reset is retained as an identity value, while
 a missing field or changed reset identity is UNKNOWN.
 
 Two distinct verified trading days with the same release identities are needed.
+The summary validates each daily report's capture and generation times and all
+12 receipt-backed slots. Its operational PASS leaves `consumer_identity` as
+`NOT_RUN`; authenticated website same-generation consumption needs its own
+actual per-day evidence. A process exit code alone is not slot acceptance.
+
+For a versioned website Compose deployment, pass the producer commit as
+`--expected-source-sha`, the website image OCI revision as
+`--expected-runtime-source-sha`, and the exact Compose project as
+`--runtime-project etf-v1-0-N-XXXXXXXX`, where the suffix is the first eight
+characters of the website revision. The observer uses only the corresponding
+api/worker/scheduler names and validates their immutable image ID, OCI source
+label, producer SHA, config hash and local-bundle read-only settings. Omitting
+the new options preserves legacy single-identity observation semantics. Do not
+mix daily reports with different producer, runtime or project identities.
+
+This code does not register or rebind Windows tasks. Previously recorded
+before/after observer tasks were disabled; current registration and exact action
+must be checked independently before a natural run. The old remote 14-table SQL
+helper and both `ssh` and `scp` executables must be available and independently
+verified for the target host. Earlier local OpenSSH rejected its config ACL,
+while a separately pinned Git for Windows SSH command connected. This source
+still calls `ssh` and `scp` from PATH and does not change machine ACLs or claim
+that the old helper is available. Local stored-report summary remains usable
+without accessing that helper; website, natural triggers and two real sessions
+remain separate acceptance items.
+
 Fast delivery target is 120 seconds, full preparation/settlement 600 seconds.
 Provider failure or an unmet target is recorded; no market gate is relaxed.
 Stability verifier v2 checks the entire required stage set, unique TaskRun IDs,
 actual mode (including full fallback), successful upload and exact manifest /
-receipt / execution lineage. Nine distinct, increasing generations are needed;
+receipt / execution lineage. Twelve distinct, increasing generations are needed;
 one quote-only job or one receipt copied across slots cannot pass. Older weak
 v1 reports cannot qualify the new release.
 Natural Windows event-history evidence, authenticated browser consumption,
