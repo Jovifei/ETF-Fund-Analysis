@@ -7,6 +7,8 @@ test('overview → search four actions → chart; navigation alone does not call
   page.on('request', r => { if (r.method() === 'POST' && r.url().includes('/research-jobs')) writes.push(r.url()) })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: '市场总览', exact: true })).toBeVisible()
+  // The result summary can put the lazily rendered table below the viewport.
+  await page.getByRole('region', { name: '完整指标表格' }).scrollIntoViewIfNeeded()
   await expect(page.locator('#etf-decisions .decision-row').first()).toBeVisible()
   await page.screenshot({ path: info.outputPath('overview.png'), fullPage: true })
   const search = page.getByRole('combobox', { name: '搜索 ETF 或 LOF' })

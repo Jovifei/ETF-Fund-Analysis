@@ -19,7 +19,7 @@ test('authenticated controlled replay pins one generation and hides cloud collec
     if (request.method() === 'GET' && /\/api\/workspace\/instruments\/510300\.SH\/chart\?/.test(request.url()) &&
       ['30m', '60m'].includes(new URL(request.url()).searchParams.get('interval') ?? '')) minuteHistory.push(request.url())
   })
-  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, rows: [], total: 34,
+  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, rows: [], total: 1,
     input_observation: { type: 'settled_daily_research', source_session: '2026-10-23', is_realtime: false } } }))
   await page.route('**/api/workspace/market-context?*', route => route.fulfill({ json: {
     ...context, latest_view: [...observations, { context_id: 'missing-index', context_kind: 'index',
@@ -28,12 +28,24 @@ test('authenticated controlled replay pins one generation and hides cloud collec
     ...meta, boards: [], availability: 'unavailable', reason: 'optional_refresh_failed' } }))
   await page.route('**/api/workspace/indexes?*', route => route.fulfill({ json: { ...context, items: observations } }))
   await page.route('**/api/decision-board?*', route => route.fulfill({ json: {
-    ...meta, rows: [], snapshot_id: 'controlled-101', generated_at: asOf, counts: {}, horizons: [1,3,7,20,60] } }))
+    ...meta, rows: [{ ts_code: '510300.SH', name: '受控标的', grade: '可加仓',
+      history: [{ date: '2026-10-22', close: 5 }],
+      entry_exit_ref: { support_zone: { low: 4.7, high: 4.8 }, resistance_zone: { low: 5.2, high: 5.3 } } }],
+    snapshot_id: 'controlled-101', generated_at: asOf, counts: {}, horizons: [1,3,7,20,60] } }))
   await page.goto('/')
   await page.getByLabel('账户', { exact: true }).fill('browser-admin')
   await page.getByLabel('密码', { exact: true }).fill('test-only-browser-pass')
   await page.getByRole('button', { name: '登录并进入总览' }).click()
-  await expect(page.getByTestId('local-bundle-generation')).toHaveText('2026-10-23 收盘结果 · 34 只标的 · 非实时 · 仅供回看')
+  await expect(page.getByTestId('local-bundle-generation')).toHaveText('2026-10-23 收盘结果 · 1 只标的 · 非实时 · 仅供回看')
+  await expect(page.getByTestId('result-counts')).toContainText('可加仓 1')
+  await expect(page.getByTestId('result-counts')).toContainText('仅供回看')
+  await expect(page.getByTestId('result-focus-card')).toContainText('4.700–4.800')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByTestId('result-focus-card')).toBeVisible()
+  // The shell animates its desktop-to-mobile width after a viewport change.
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth), { timeout: 5000 }).toBeLessThanOrEqual(390)
+  await page.screenshot({ path: info.outputPath('controlled-results-mobile.png') })
+  await page.setViewportSize({ width: 1440, height: 1050 })
   const batchDetails = page.getByTestId('local-bundle-diagnostics')
   await batchDetails.locator('summary').click()
   await expect(batchDetails).toContainText('批次 101')
@@ -83,7 +95,8 @@ test('authenticated controlled replay pins one generation and hides cloud collec
     research_support_resistance: { nearest_support: { price: 4.8, kind: 'support' },
       nearest_resistance: { price: 5.2, kind: 'resistance' }, levels: [] },
   } }))
-  await page.goto('/etf/510300.SH?generation=101')
+  await page.getByTestId('result-focus-link').click()
+  await expect(page).toHaveURL(/\/etf\/510300\.SH\?generation=101$/)
   await expect(page.getByTestId('local-history-read-only')).toBeVisible()
   await expect(page.getByRole('button', { name: '补齐历史并加入研究池' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '30 分钟', exact: true })).toHaveCount(0)

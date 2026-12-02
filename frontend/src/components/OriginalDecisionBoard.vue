@@ -5,7 +5,7 @@ import { Star, Search } from 'lucide-vue-next'
 import { useQuery } from '../lib/query'
 import { useFavorites } from '../stores/favorites'
 import { errorText } from '../lib/api'
-import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record } from '../lib/format'
+import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, stamp } from '../lib/format'
 import { decisionRows, historicalClose, explainStatus, shortStatus } from '../lib/decisionSummary'
 import DecisionSummary from './DecisionSummary.vue'
 import { withGeneration } from '../lib/generation'
@@ -30,6 +30,21 @@ const horizonMismatch = computed(() => {
 // forecasts stay missing; a different latest outlook cannot fill this batch.
 const displayed = computed(() => q.data.value)
 
+// Keep the result cards bound to the board generation chosen by the overview.
+const matchingBoard = computed(() => props.generation == null ||
+  String(displayed.value?.generation) === String(props.generation))
+const resultRows = computed(() => matchingBoard.value && !horizonMismatch.value ? decisionRows(displayed.value, '') : [])
+const focusRows = computed(() => resultRows.value.filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
+const resultCounts = computed(() => {
+  const add = resultRows.value.filter(row => row.grade === '可加仓').length
+  const reduce = resultRows.value.filter(row => row.grade === '减仓').length
+  return { add, reduce, other: resultRows.value.length - add - reduce }
+})
+function zoneText(value: unknown) {
+  const zone = record(value), low = numeric(zone.low), high = numeric(zone.high)
+  return low == null || high == null ? '—' : `${num(low, 3)}–${num(high, 3)}`
+}
+
 const rows = computed(() => decisionRows(displayed.value, filter.value))
 
 const gradeCounts = computed(() => {
@@ -38,7 +53,7 @@ const gradeCounts = computed(() => {
   for (const r of all) {
     const g = String(r.grade ?? '')
     if (['可加仓', '可入场'].includes(g)) counts.bull++
-    else if (g === '中性观察') counts.neutral++
+    else if (['中性观察', '可试探', '观望'].includes(g)) counts.neutral++
     else if (g === '减仓') counts.bear++
     else if (g === '数据异常') counts.invalid++
   }
@@ -53,7 +68,7 @@ const filteredRows = computed(() => {
   if (selectedGrade.value === 'bull') {
     list = list.filter(r => ['可加仓', '可入场'].includes(String(r.grade ?? '')))
   } else if (selectedGrade.value === 'neutral') {
-    list = list.filter(r => String(r.grade ?? '') === '中性观察')
+    list = list.filter(r => ['中性观察', '可试探', '观望'].includes(String(r.grade ?? '')))
   } else if (selectedGrade.value === 'bear') {
     list = list.filter(r => String(r.grade ?? '') === '减仓')
   } else if (selectedGrade.value === 'invalid') {
@@ -124,6 +139,23 @@ defineExpose({
 })
 </script>
 <template><section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
+  <div v-if="displayed && matchingBoard && resultRows.length" class="result-intro" data-testid="result-counts">
+    <div><p class="result-kicker">研究结果</p><h2>本批基金概览</h2><p>生成 {{ stamp(displayed.generated_at) }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p></div>
+    <div class="result-totals"><span>可加仓 <strong>{{ resultCounts.add }}</strong></span><span>减仓 <strong>{{ resultCounts.reduce }}</strong></span><span>其余 <strong>{{ resultCounts.other }}</strong></span></div>
+  </div>
+  <section v-if="focusRows.length" class="result-focus" aria-labelledby="focus-heading">
+    <div class="result-focus-heading"><h2 id="focus-heading">优先关注</h2><p>显示本批次的可加仓与减仓研究结论</p></div>
+    <div class="result-focus-grid">
+      <article v-for="row in focusRows.slice(0, 4)" :key="String(row.ts_code)" class="result-focus-card" data-testid="result-focus-card">
+        <div class="result-focus-top"><div><span class="result-code">{{ row.ts_code }}</span><h3>{{ row.name }}</h3></div><span class="result-grade">{{ row.grade }}</span></div>
+        <p class="result-price"><strong>{{ num(historicalClose(row).price, 3) }}</strong><span>历史收盘 · {{ historicalClose(row).date ?? '日期未知' }}</span></p>
+        <div class="result-levels"><span>研究支撑带 <strong>{{ zoneText(record(row.entry_exit_ref).support_zone) }}</strong></span><span>研究压力带 <strong>{{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</strong></span></div>
+        <p v-if="typeof row.grade_reason === 'string' && row.grade_reason" class="result-reason">{{ row.grade_reason }}</p>
+        <button type="button" class="result-focus-link" data-testid="result-focus-link" @click="navigateTo(String(row.ts_code))">查看详情 →</button>
+      </article>
+    </div>
+    <p v-if="focusRows.length > 4" class="small-note">其余 {{ focusRows.length - 4 }} 只请在基金列表中查看。</p>
+  </section>
   <div class="card-header"><div><h2 id="decision-heading">ETF 决策研判矩阵</h2><p>查看研究分级、收盘行情和关键价位。点击标的查看详情。</p></div>
     <div class="actions">
       <button type="button" class="text-button" @click="showIframe = !showIframe">
@@ -146,7 +178,7 @@ defineExpose({
           全部 <span class="count">{{ gradeCounts.all }}</span>
         </button>
         <button type="button" class="grade-pill bull" :class="{ active: selectedGrade === 'bull' }" :aria-pressed="selectedGrade === 'bull'" @click="selectedGrade = 'bull'">
-          关注加仓 <span class="count">{{ gradeCounts.bull }}</span>
+          可加仓 / 可入场 <span class="count">{{ gradeCounts.bull }}</span>
         </button>
         <button type="button" class="grade-pill neutral" :class="{ active: selectedGrade === 'neutral' }" :aria-pressed="selectedGrade === 'neutral'" @click="selectedGrade = 'neutral'">
           中性观察 <span class="count">{{ gradeCounts.neutral }}</span>
@@ -276,6 +308,13 @@ defineExpose({
     style="width:100%;border:0;display:block" @load="ready=true;deliver()"/>
 </section></template>
 <style scoped>
+.result-intro{display:flex;align-items:center;justify-content:space-between;gap:24px;margin:0 0 24px;padding:24px 28px;background:#193c40;color:#f3f8f4;border-radius:14px}
+.result-kicker{color:#a9d5c4;font-size:12px;margin:0 0 5px}.result-intro h2{font-size:23px;margin:0}.result-intro p:last-child{color:#c5d9d0;font-size:12px;margin:7px 0 0}
+.result-totals{display:flex;gap:25px}.result-totals span{display:flex;flex-direction:column-reverse;gap:4px;min-width:65px;color:#c5d9d0;font-size:12px}.result-totals strong{font-size:26px;line-height:1;color:white;font-variant-numeric:tabular-nums}
+.result-focus{padding:0 20px 24px}.result-focus-heading h2{font-size:18px;margin:0}.result-focus-heading p{color:var(--muted);font-size:12px;margin:4px 0 14px}.result-focus-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.result-focus-card{min-width:0;background:#f5f9f5;color:#19342e;border:1px solid #d8e7dc;border-radius:12px;padding:18px}.result-focus-top{display:flex;justify-content:space-between;gap:8px}.result-focus-card h3{margin:3px 0;font-size:16px}.result-code{color:#5c7870;font-size:12px}.result-grade{align-self:flex-start;color:#175e4b;background:#dcefe5;padding:3px 7px;border-radius:6px;font-size:12px;font-weight:700}.result-price{display:flex;align-items:baseline;gap:8px;margin:17px 0 12px}.result-price strong{font-size:24px;font-variant-numeric:tabular-nums}.result-price span{font-size:12px;color:#5a756d}.result-levels{display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid #dbe8df;padding-top:12px}.result-levels span{font-size:12px;color:#5a756d}.result-levels strong{display:block;color:#19342e;font-size:14px;font-variant-numeric:tabular-nums}.result-focus-link{padding:0;margin-top:16px;border:0;background:none;color:#126c58;font-weight:700;cursor:pointer}.result-focus-link:focus-visible{outline:2px solid #b8713e;outline-offset:3px}
+.result-reason{margin:12px 0 0;color:#45675d;font-size:12px;overflow-wrap:anywhere}
+@media(max-width:600px){.result-intro{padding:20px;align-items:stretch;flex-direction:column;gap:16px}.result-totals{justify-content:space-between}.result-focus{padding:0 14px 20px}.result-focus-grid{grid-template-columns:1fr}}
 .decision-table { table-layout:fixed; min-width:1500px; }
 .decision-table th,.decision-table .name-cell { white-space:normal; overflow-wrap:anywhere; }
 .decision-table td { position: relative; }
