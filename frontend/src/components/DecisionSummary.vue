@@ -68,8 +68,8 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
     </nav>
   </section>
   <details class="decision-reason-list">
-    <summary>查看各标的数据状态与受阻原因（{{rows.length}}）</summary>
-    <p class="small-note">保留服务端状态与原因；“数据异常”不是可以忽略的警告。</p>
+    <summary>查看数据详情</summary>
+    <p class="small-note">当前筛选下 {{ rows.length }} 只标的数据状态及原因。</p>
     <p v-for="row in rows" :key="String(row.ts_code)"><RouterLink :to="withGeneration(`/etf/${row.ts_code}`,board?.generation as string|number|undefined)">{{row.name}} · {{row.ts_code}}</RouterLink><span>{{explainStatus(row)}}</span></p>
   </details>
 </template>

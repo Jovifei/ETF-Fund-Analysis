@@ -20,11 +20,30 @@ const route=useRoute(),code=computed(()=>String(route.params.code??'').toUpperCa
 const latestLocation=computed(()=>{const query={...route.query};delete query.generation;return{path:route.path,query,hash:route.hash}})
 const q=useQuery<Detail & {research_source?:'database'|'local_bundle'}>(()=>withGeneration('/api/workspace/instruments/'+encodeURIComponent(code.value),typeof route.query.generation==='string'?route.query.generation:undefined))
 const chartUrl=computed(()=>q.data.value?.read_as_of?withGeneration('/api/workspace/instruments/'+encodeURIComponent(code.value)+'/chart?interval='+interval.value+'&limit=500&as_of='+encodeURIComponent(q.data.value.read_as_of),q.data.value.generation):null)
-const chartQuery=useQuery<ChartData>(chartUrl),chartView=computed(()=>chartQuery.data.value?.as_of===q.data.value?.read_as_of&&(q.data.value?.generation==null||chartQuery.data.value?.generation===q.data.value.generation)?chartQuery.data.value:null)
+const chartQuery=useQuery<ChartData>(chartUrl)
+const chartView=computed(()=>{
+  const chart=chartQuery.data.value,detail=q.data.value
+  if (!chart || !detail || chart.ts_code !== code.value || chart.interval !== interval.value || chart.as_of !== detail.read_as_of) return null
+  return detail.generation == null || chart.generation === detail.generation ? chart : null
+})
 const chart={...chartQuery,data:chartView}
 useVisibleRefresh(()=>q.refresh())
 const chartPeriods=computed(()=>[{id:'1d',name:'日 K'},{id:'1w',name:'周 K'},{id:'1mo',name:'月 K'},{id:'30m',name:'30 分钟'},{id:'60m',name:'小时 K'}].filter(p=>q.data.value?.research_source!=='local_bundle'||['1d','1w','1mo'].includes(p.id)))
-const sr=computed(()=>chart.data.value?.support_resistance??q.data.value?.support_resistance)
+const chartBasis = ref<'raw' | 'research'>('raw')
+const researchBars = computed(() => {
+  const current = chart.data.value
+  return chartBasis.value === 'research' && current?.basis_transition && current.research_bars?.length ? current.research_bars : null
+})
+const sr = computed(() => {
+  const current = chart.data.value
+  if (!current) return interval.value === '1d' ? q.data.value?.support_resistance : null
+  if (researchBars.value) {
+    return current.research_sr_overlay_allowed ? current.research_support_resistance : null
+  }
+  if (!current.sr_overlay_allowed || current.raw_overlay_allowed === false ||
+      (current.basis_transition === true && current.raw_overlay_allowed !== true)) return null
+  return current.support_resistance
+})
 const entry=computed(()=>record(q.data.value?.decision?.entry_exit_ref))
 const themeRank=computed(()=>record(q.data.value?.decision?.theme_relative_strength))
 const decisionExplanation=computed(()=>q.data.value?.decision_explanation)
@@ -38,7 +57,14 @@ function zoneText(level:SupportLevel|number|null|undefined){
   if(low!=null&&high!=null&&low!==high) return `${num(low,3)}–${num(high,3)}`
   return num(levelPrice(level as SupportLevel),3)
 }
-function distance(value:unknown){const p=typeof value==='number'?value:null;return p!=null&&q.data.value?.quote.price? p/q.data.value.quote.price-1:null}
+function distance(level: SupportLevel | number | null | undefined) {
+  if (!chart.data.value?.available) return null
+  const price = levelPrice(level)
+  const reference = researchBars.value ? researchBars.value.at(-1)?.close : q.data.value?.quote.price
+  if (price == null || !reference || !Number.isFinite(reference) || reference <= 0) return null
+  return price / reference - 1
+}
+const distanceLabel = computed(() => researchBars.value ? '较研究收盘' : '较最后报价')
 </script>
 <template><div v-if="typeof route.query.generation==='string'" class="toolbar"><span class="small-note">当前查看固定批次；批次过期或已回收时可主动读取最新数据。</span><RouterLink class="button" data-testid="read-latest-generation" :to="latestLocation">读取最新批次</RouterLink></div><PageState :loading="q.loading.value&&!q.data.value" :error="q.data.value?'':q.error.value" :empty="!q.data.value" @retry="q.reload"><template v-if="q.data.value"><div v-if="q.error.value" class="notice warning-notice" role="status">详情刷新失败，下面保留上次成功读取的数据：{{q.error.value}}</div><div class="page-heading"><div><p class="eyebrow">{{q.data.value.instrument.kind}} / {{code}} / {{q.data.value.instrument.theme_l1}}</p><h1>{{q.data.value.instrument.name}} <span class="grade" :data-grade="q.data.value.decision?.grade">{{q.data.value.decision?.grade??'研究决策未生成'}}</span></h1><p>决策快照 {{stamp(q.data.value.decision_time)}} · 指标 {{q.data.value.indicator_as_of??'缺失'}}</p></div><div class="heading-actions"><FavoriteButton :code="code"/><RouterLink class="button" :to="{path:'/holdings',query:{code}}">录入持仓</RouterLink><button class="button primary" @click="tab='ai'">AI 研究</button></div></div><div v-if="q.data.value.instrument.enabled===false" class="notice" role="status">{{reasonLabel(q.data.value.availability?.instrument.reason_code)}}</div><div v-if="q.data.value.quote.is_mock||q.data.value.quote.status==='mock'" class="notice warning-notice" role="status">演示/Mock 报价，不可操作。</div>
  <p v-if="q.data.value.is_stale" class="notice warning-notice" data-testid="local-bundle-status" role="status">本地展示包已过期或属于历史版本；仅供历史查看，等待本机更新。</p>
@@ -55,14 +81,14 @@ function distance(value:unknown){const p=typeof value==='number'?value:null;retu
 <div v-if="['stale','degraded','unverified','historical_close'].includes(String(q.data.value.quote.status))" class="notice" role="status">报价状态 {{q.data.value.quote.status}}，不是实时可操作行情。</div>
 <div v-if="q.data.value.availability?.history.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.history.reason_code)}}</div>
 <div v-if="q.data.value.availability?.forecasts.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.forecasts.reason_code)}}</div>
-<div class="cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>{{stamp(q.data.value.quote.source_time)}} · {{q.data.value.quote.source??'无报价'}}</small></article><article class="stat-card"><div class="label">支撑带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>相对现价 {{pct(distance(levelPrice(sr?.nearest_support)))}} · {{String(entry.position??'unknown')}}</small></article><article class="stat-card"><div class="label">压力带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>相对现价 {{pct(distance(levelPrice(sr?.nearest_resistance)))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small>持仓盈亏 <span :class="direction(q.data.value.holding?.pnl_ratio)">{{pct(q.data.value.holding?.pnl_ratio)}}</span> · 未录入不估算</small></article></div>
+<div class="cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>{{stamp(q.data.value.quote.source_time)}} · {{q.data.value.quote.source??'无报价'}}</small></article><article class="stat-card"><div class="label">支撑带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{String(entry.position??'unknown')}}</small></article><article class="stat-card"><div class="label">压力带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small>持仓盈亏 <span :class="direction(q.data.value.holding?.pnl_ratio)">{{pct(q.data.value.holding?.pnl_ratio)}}</span> · 未录入不估算</small></article></div>
 <div class="section-tabs" aria-label="详情内容分栏">
   <button :class="{active:tab==='chart'}" @click="tab='chart'">📈 技术图表与指标</button>
   <button :class="{active:tab==='forecast'}" @click="tab='forecast'">🎯 未来情景预测</button>
   <button :class="{active:tab==='ai'}" @click="tab='ai'">🤖 AI 研究与证据</button>
 </div>
 <template v-if="tab==='chart'">
-  <div class="card"><div class="card-header"><div><h2>K 线与技术指标</h2><p>统一 Python 公式 · 已确认日 K 支撑压力快照，与最新报价可能不同步</p></div></div><HistoryLoader :code="code" :read-only="q.data.value.research_source==='local_bundle'" @updated="q.reload();chart.reload()"/><div v-if="!chart.data.value?.available" class="toolbar" aria-label="切换K线周期"><button class="button" v-for="p in chartPeriods" :key="p.id" @click="interval=p.id">{{p.name}}</button></div><PageState :loading="chart.loading.value" :error="chart.error.value" :empty="!chart.data.value?.available" title="该周期暂无合格数据" :description="chart.data.value?.reason??'日线不会冒充分钟线；请检查数据同步状态。'" @retry="chart.reload"><EtfChart v-if="chart.data.value?.available" :data="chart.data.value" :cost="q.data.value.holding?.cost_price" :trade-structure="q.data.value.decision?.structure_v1 ?? null" :allow-minutes="q.data.value.research_source!=='local_bundle'" @period="interval=$event"/></PageState></div>
+  <div class="card"><div class="card-header"><div><h2>K 线与技术指标</h2><p>默认显示当前图表口径的最近支撑线和压力线，价位可能早于最后报价。</p></div></div><HistoryLoader :code="code" :read-only="q.data.value.research_source==='local_bundle'" @updated="q.reload();chart.reload()"/><div v-if="!chart.data.value?.available" class="toolbar" aria-label="切换K线周期"><button class="button" v-for="p in chartPeriods" :key="p.id" @click="interval=p.id">{{p.name}}</button></div><PageState :loading="chart.loading.value" :error="chart.error.value" :empty="!chart.data.value?.available" title="该周期暂无合格数据" :description="chart.data.value?.reason??'日线不会冒充分钟线；请检查数据同步状态。'" @retry="chart.reload"><EtfChart v-if="chart.data.value?.available" :key="code + ':' + interval" :data="chart.data.value" focus-nearest-levels @basis="chartBasis=$event" :cost="q.data.value.holding?.cost_price" :trade-structure="q.data.value.decision?.structure_v1 ?? null" :allow-minutes="q.data.value.research_source!=='local_bundle'" @period="interval=$event"/></PageState></div>
   <div v-if="chart.data.value?.core_snapshot_match===false||chart.data.value?.history_truncated" class="notice warning-notice">图表历史与最新指标快照未完全对齐或历史已截断，请核对数据版本；不能把它当作决策快照的精确历史回放。</div>
   <div v-if="chart.data.value?.history_issue||chart.data.value?.qualification==='mock'" class="notice warning-notice">{{chart.data.value?.history_issue?`价格连续性/单位问题：${chart.data.value.history_issue}`:'图表来源为 Mock'}}。未用于操作级信号。</div><div v-if="chart.data.value?.indicator_note" class="notice" role="status">{{chart.data.value.indicator_note}}</div><div v-if="q.data.value.holding&&!chart.data.value?.cost_overlay_allowed" class="notice">当前价格基准不允许直接叠加持仓成本线，避免复权口径混淆。</div>
   <div class="card"><div class="card-header"><div><h2>指标快照数值</h2><p>{{q.data.value.indicator_version}} · {{q.data.value.indicator_as_of}} · 不由 AI 计算</p></div></div><div class="card-body"><IndicatorReadings :readings="chart.data.value?.studies?.readings??[]"/></div></div>

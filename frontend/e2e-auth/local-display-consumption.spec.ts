@@ -19,9 +19,11 @@ test('authenticated controlled replay pins one generation and hides cloud collec
     if (request.method() === 'GET' && /\/api\/workspace\/instruments\/510300\.SH\/chart\?/.test(request.url()) &&
       ['30m', '60m'].includes(new URL(request.url()).searchParams.get('interval') ?? '')) minuteHistory.push(request.url())
   })
-  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, rows: [], total: 0 } }))
+  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, rows: [], total: 34,
+    input_observation: { type: 'settled_daily_research', source_session: '2026-10-23', is_realtime: false } } }))
   await page.route('**/api/workspace/market-context?*', route => route.fulfill({ json: {
-    ...context, latest_view: observations } }))
+    ...context, latest_view: [...observations, { context_id: 'missing-index', context_kind: 'index',
+      label: '缺失指数', observed_value: null, freshness: 'unavailable', display_time: { status: 'unavailable', note: '数据源本次无记录' } }] } }))
   await page.route('**/api/workspace/sectors?*', route => route.fulfill({ json: {
     ...meta, boards: [], availability: 'unavailable', reason: 'optional_refresh_failed' } }))
   await page.route('**/api/workspace/indexes?*', route => route.fulfill({ json: { ...context, items: observations } }))
@@ -31,9 +33,18 @@ test('authenticated controlled replay pins one generation and hides cloud collec
   await page.getByLabel('账户', { exact: true }).fill('browser-admin')
   await page.getByLabel('密码', { exact: true }).fill('test-only-browser-pass')
   await page.getByRole('button', { name: '登录并进入总览' }).click()
-  await expect(page.getByTestId('local-bundle-generation')).toContainText('101')
+  await expect(page.getByTestId('local-bundle-generation')).toHaveText('2026-10-23 收盘结果 · 34 只标的 · 非实时 · 仅供回看')
+  const batchDetails = page.getByTestId('local-bundle-diagnostics')
+  await batchDetails.locator('summary').click()
+  await expect(batchDetails).toContainText('批次 101')
+  await batchDetails.locator('summary').click()
+  await page.locator('#market-pulse').focus()
   expect((await page.request.get('/api/auth/me')).ok()).toBeTruthy()
   const contextStatus = page.getByTestId('market-context-status')
+  await expect(contextStatus.getByRole('status')).toHaveText('最近可用观察 · 1/2 项可用')
+  await expect(contextStatus.getByText('缺失指数 · 数据源本次无记录')).toBeHidden()
+  await contextStatus.locator('summary').click()
+  await expect(contextStatus.getByText('缺失指数 · 数据源本次无记录')).toBeVisible()
   await expect(contextStatus).toContainText('沿用既有数据')
   await expect(contextStatus).toContainText('本时段沿用同日已存观察，未重新采集。')
   await expect(contextStatus).toContainText('展示包已过期')
@@ -60,17 +71,33 @@ test('authenticated controlled replay pins one generation and hides cloud collec
 
   await page.route(/\/api\/workspace\/instruments\/510300\.SH(?:\?.*)?$/, route => route.fulfill({ json: {
     ...meta, instrument: { ts_code: '510300.SH', name: '受控标的', kind: 'ETF', theme_l1: '测试', theme_l2: '' },
-    quote: { price: null, status: 'stale' }, decision: null, snapshot_id: 'controlled-101', decision_time: asOf,
+    quote: { price: 10, status: 'stale' }, decision: null, snapshot_id: 'controlled-101', decision_time: asOf,
     read_as_of: asOf, indicator_values: {}, indicator_version: null, indicator_as_of: null,
     forecasts: {}, support_resistance: null, holding: null, forecast_scenario: null } }))
   await page.route('**/api/workspace/instruments/510300.SH/chart?*', route => route.fulfill({ json: {
-    ...meta, ts_code: '510300.SH', interval: '1d', available: false, bars: [], as_of: asOf } }))
+    ...meta, ts_code: '510300.SH', interval: '1d', available: true, as_of: asOf,
+    bars: [{ date: '2026-10-22', open: 10, high: 10.4, low: 9.6, close: 10, volume: null, amount: null, indicators: {} }],
+    research_bars: [{ date: '2026-10-22', open: 5, high: 5.2, low: 4.8, close: 5, volume: null, amount: null, indicators: {} }],
+    basis_transition: true, raw_overlay_allowed: false, sr_overlay_allowed: false,
+    research_sr_overlay_allowed: true,
+    research_support_resistance: { nearest_support: { price: 4.8, kind: 'support' },
+      nearest_resistance: { price: 5.2, kind: 'resistance' }, levels: [] },
+  } }))
   await page.goto('/etf/510300.SH?generation=101')
   await expect(page.getByTestId('local-history-read-only')).toBeVisible()
   await expect(page.getByRole('button', { name: '补齐历史并加入研究池' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '30 分钟', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '小时 K', exact: true })).toHaveCount(0)
   await expect(page.getByRole('button', { name: '日 K', exact: true })).toBeVisible()
+  await expect(page.getByTestId('chart-basis-research')).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.getByText('较研究收盘 -4.00%', { exact: false })).toBeVisible()
+  await expect(page.getByText('较研究收盘 +4.00%', { exact: false })).toBeVisible()
+  const levels = page.getByLabel('当前支撑压力快照价位')
+  await expect(levels).toContainText('支撑 4.800')
+  await expect(levels).toContainText('压力 5.200')
+  await page.getByTestId('chart-basis-raw').click()
+  await expect(levels).toHaveCount(0)
+  await expect(page.getByText('较研究收盘', { exact: false })).toHaveCount(0)
   expect(requested.some(url => new URL(url).pathname === '/api/workspace/instruments/510300.SH')).toBe(true)
   expect(requested.some(url => new URL(url).pathname === '/api/workspace/instruments/510300.SH/chart')).toBe(true)
   expect(requested.every(url => new URL(url).searchParams.get('generation') === String(generation))).toBe(true)

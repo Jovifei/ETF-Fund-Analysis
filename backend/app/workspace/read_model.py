@@ -95,7 +95,7 @@ def local_bundle_pricing(settings: Settings, *, now: datetime | None = None) -> 
     from app.workspace.local_display_read import (
         LocalDisplayReader,
         LocalDisplayStore,
-        bundle_expired,
+        bundle_is_stale,
         quote_display_state,
     )
 
@@ -110,14 +110,14 @@ def local_bundle_pricing(settings: Settings, *, now: datetime | None = None) -> 
 
     manifest = bundle["manifest"]
     reference = now or datetime.now(UTC)
-    expired = bool(bundle_expired(bundle, now=reference))
+    stale = bundle_is_stale(bundle, now=reference)
     generation = manifest.get("sequence")
     quotes = {}
     for code, detail in bundle.get("parts", {}).get("details", {}).items():
         raw = detail.get("quote") if isinstance(detail, dict) else None
         if not isinstance(raw, dict):
             continue
-        quotes[code] = {**quote_display_state(raw, expired=expired, now=reference), "generation": generation}
+        quotes[code] = {**quote_display_state(raw, expired=stale, now=reference), "generation": generation}
     return bundle, quotes, generation
 
 
