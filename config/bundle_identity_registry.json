@@ -84,6 +84,15 @@
       "approved_at": "2026-12-03",
       "approved_scope": "Record the already active producer identity, not a new producer cutover. On 2026-12-03 the deployment operator observed accepted generation 1796291243660 in the existing 1.0.16 production container: 34 overview rows, 34 details and 102 same-generation chart requests. This record alone does not establish a fresh 34/34 provider compute, manual approval, 8caa eligibility, natural-slot completion, or email delivery.",
       "evidence_ref": "docs/变更记录/ETF-20261203-08.md"
+    },
+    {
+      "code_sha": "8caa13af530a1d9b5e58593b2710fef073d6cf8b",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-12-03",
+      "approved_scope": "Technical qualification candidate for a controlled producer cutover. Isolated real-adapter no-upload research on the 2026-12-03 session produced 34 same-day settled daily inputs, 34 overview and detail rows, 102 same-generation charts, and 170 forecasts. The source snapshot retained 33 pre-run daily rows and updated one during the run. The 34 Sina quotes remained partial, unverified and non-realtime. Cloud acceptance, a natural 17:40 fallback observation, and producer cutover remain pending. No human approval is implied.",
+      "evidence_ref": "docs/变更记录/ETF-20261203-09.md",
+      "evidence_generation": 1796308102041,
+      "evidence_sha256": "a3df3b2d2ac0c7955f4e6dcc92652c9d407a8f502eec750c7f228fae9fff40f3"
     }
   ]
 }
