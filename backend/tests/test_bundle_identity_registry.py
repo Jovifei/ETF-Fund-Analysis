@@ -8,7 +8,8 @@ import pytest
 from app.workspace import bundle_identity
 
 ROOT = Path(__file__).resolve().parents[2]
-CURRENT_CODE_SHA = "df340e3fbbc64dac7b5d9429dadeb1108ebf3604"
+CURRENT_CODE_SHA = "29fe6e3520d83cbd9a2b33e71cd86e21c16ef550"
+PREVIOUS_CODE_SHA = "df340e3fbbc64dac7b5d9429dadeb1108ebf3604"
 CURRENT_CONFIG_HASH = "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b"
 
 
@@ -55,5 +56,12 @@ def test_check_script_reports_unregistered_identity(tmp_path, capsys):
 
 
 def test_previous_producer_remains_approved_for_controlled_rollback():
+    assert bundle_identity.approved_identity(PREVIOUS_CODE_SHA, CURRENT_CONFIG_HASH) is not None
     assert bundle_identity.approved_identity("dcffa8ebac1027d174b213915ff78a7e51b99097",
         "041a12867ac3588be1c45588bfcff5de8b28d6667c3ab3a42b90d20f28deac61") is not None
+
+
+def test_new_producer_is_not_approved_without_separate_evidence():
+    assert bundle_identity.approved_identity(
+        "8caa13af530a1d9b5e58593b2710fef073d6cf8b", CURRENT_CONFIG_HASH
+    ) is None
