@@ -77,6 +77,13 @@
           "note": "Immediate predecessor; rollback target for the platform-independent frozen-formula change."
         }
       ]
+    },
+    {
+      "code_sha": "29fe6e3520d83cbd9a2b33e71cd86e21c16ef550",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-12-03",
+      "approved_scope": "Record the already active producer identity, not a new producer cutover. On 2026-12-03 the deployment operator observed accepted generation 1796291243660 in the existing 1.0.16 production container: 34 overview rows, 34 details and 102 same-generation chart requests. This record alone does not establish a fresh 34/34 provider compute, manual approval, 8caa eligibility, natural-slot completion, or email delivery.",
+      "evidence_ref": "docs/变更记录/ETF-20261203-08.md"
     }
   ]
 }
