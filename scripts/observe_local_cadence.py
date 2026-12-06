@@ -26,7 +26,8 @@ from app.core.config import Settings
 from app.workspace.local_job_ledger import LocalJobLedger
 from app.workspace.local_schedule import LocalRunLock, SHANGHAI
 from app.workspace.local_stability import (
-    DEFAULT_DEADLINES, METRICS, SLOTS, _cloud, assess_session, record_stability, summarize_stability,
+    DEFAULT_DEADLINES, METRICS, REPORT_VERSION, SLOTS, _cloud, assess_session,
+    receipt_is_on_time, record_stability, stability_report_path, summarize_stability,
 )
 
 DOWNLOAD_ROOT = Path(r"E:\Claude_allow\Download\Codex")
@@ -243,9 +244,18 @@ def _complete_delivery_report(report: dict, as_of: datetime) -> bool:
         if {slot["slot_id"] for slot in slots} != expected:
             return False
         required = ("receipt_matched", "identity_matched", "monotonic_delivery",
-                    "input_window_valid", "research_coverage_accepted")
-        return all(slot["state"] == "PASS" and slot["execution"]["state"] == "PASS"
-                   and all(slot.get(field) is True for field in required) for slot in slots)
+                    "input_window_valid", "research_coverage_accepted", "on_time")
+        for row in slots:
+            if (row["state"] != "PASS" or row["execution"]["state"] != "PASS"
+                    or any(row.get(field) is not True for field in required)):
+                return False
+            received = datetime.fromisoformat(row["first_qualified_received_at"])
+            slot = row["slot_id"].split()[1]
+            planned = datetime.combine(session, day_time.fromisoformat(slot), SHANGHAI)
+            if (received.tzinfo is None or received > generated
+                    or not receipt_is_on_time(slot, planned, received, DEFAULT_DEADLINES[slot])):
+                return False
+        return True
     except (KeyError, TypeError, ValueError, AttributeError):
         return False
 
@@ -256,7 +266,8 @@ def _summary(root: Path, identity: dict, *, as_of: datetime) -> dict:
     for path in sorted(folder.glob("*.json")):
         report = _read(path)
         if report.get("identity") == identity:
-            if report.get("state") == "PASS" and not _complete_delivery_report(report, as_of):
+            if (report.get("report_version") == REPORT_VERSION and report.get("state") == "PASS"
+                    and not _complete_delivery_report(report, as_of)):
                 report = {**report, "state": "PARTIAL", "reason": "incomplete_or_early_delivery_report"}
             reports.append(report)
     return {**summarize_stability(reports), "identity": identity, "natural_trigger": NATURAL_TRIGGER}
@@ -365,10 +376,10 @@ def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
                 expected_observation_end=datetime.combine(session, lower, SHANGHAI),
                 calendar=calendar, as_of=now())
             report["natural_trigger"] = NATURAL_TRIGGER
-            _safe_path(root / "receipts" / "stability" / f"{session.isoformat()}.json")
-            record_stability(root, report)
+            _safe_path(stability_report_path(root, session))
+            report_path = record_stability(root, report)
             attempt.update(state=report["state"], two_day_state=_summary(root, identity, as_of=now())["state"],
-                           report_file=f"receipts/stability/{session.isoformat()}.json")
+                           report_file=report_path.relative_to(root).as_posix())
     except ObservationError as exc:
         attempt.update(reason=str(exc), state="PARTIAL" if str(exc) in {
             "verified_current_trading_session_required", "observation_window_missed", "before_capture_missing", "ledger_missing"} else "UNKNOWN")

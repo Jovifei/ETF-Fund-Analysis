@@ -132,6 +132,164 @@ def session(day="2026-10-16", **overrides):
     return assess_session(**args)
 
 
+def _slot_attempt(ledger, slot):
+    return next(item for item in ledger["attempts"] if item["slot_id"].endswith(slot))
+
+
+def _receipt_at(attempt, received_at, finished_at=None):
+    attempt["receipt"]["received_at"] = received_at
+    attempt["finished_at"] = finished_at or received_at
+
+
+def _bind_attempt_manifest(attempt, sequence):
+    attempt["manifest"]["sequence"] = attempt["sequence"] = sequence
+    bundle_id = digest(attempt["manifest"])
+    attempt["bundle_id"] = bundle_id
+    attempt["receipt"].update(sequence=sequence, bundle_id=bundle_id, manifest_hash=bundle_id)
+
+
+def _copy_attempt(ledger, original, sequence=None):
+    retry = deepcopy(original)
+    retry["attempt_id"] = original["attempt_id"] + "_retry"
+    if sequence is not None:
+        _bind_attempt_manifest(retry, sequence)
+    ledger["attempts"].append(retry)
+    for job in [item for item in ledger["jobs"] if item["attempt_id"] == original["attempt_id"]]:
+        child = deepcopy(job)
+        child["attempt_id"] = retry["attempt_id"]
+        if child.get("run_id"):
+            child["run_id"] += "_retry"
+        ledger["jobs"].append(child)
+    return retry
+
+
+def _slot_result(ledger, slot, **overrides):
+    report = session(ledger_summary=ledger, **overrides)
+    return next(row for row in report["checks"]["delivery"]["slots"] if row["slot_id"].endswith(slot))
+
+
+def test_stage2_r01_qualifies_each_attempt_before_selection_and_cross_slot_order():
+    ledger = jobs()
+    original = _slot_attempt(ledger, "14:20")
+    retry = _copy_attempt(ledger, original)
+    original["code_sha"] = "d" * 40
+    _bind_attempt_manifest(original, 1000)
+    _receipt_at(retry, "2026-10-16T14:21:00+08:00")
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "PASS" and row["attempt_id"] == retry["attempt_id"]
+    assert row["rejected_attempts"][0]["attempt_id"] == original["attempt_id"]
+    assert _slot_result(ledger, "14:30")["state"] == "PASS"
+
+
+def test_stage2_r02_selects_earlier_accepted_despite_later_exit():
+    ledger = jobs()
+    original = _slot_attempt(ledger, "14:20")
+    retry = _copy_attempt(ledger, original, original["sequence"] + 1)
+    _receipt_at(original, "2026-10-16T14:21:00+08:00", "2026-10-16T14:22:10+08:00")
+    _receipt_at(retry, "2026-10-16T14:21:35+08:00", "2026-10-16T14:21:40+08:00")
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "PASS" and row["attempt_id"] == original["attempt_id"]
+    assert row["latency_seconds"] == 60 and row["selected_attempt_legacy_latency_seconds"] == 130
+    assert row["finished_at"] == original["finished_at"]
+
+
+def test_stage2_r03_finishing_before_receipt_cannot_make_late_acceptance_timely():
+    ledger = jobs()
+    attempt = _slot_attempt(ledger, "14:20")
+    _receipt_at(attempt, "2026-10-16T14:22:10+08:00", "2026-10-16T14:21:00+08:00")
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "FAIL" and row["latency_seconds"] == 130
+    assert row["first_qualified_received_at"] == attempt["receipt"]["received_at"]
+    assert row["finished_at"] == attempt["finished_at"]
+
+
+@pytest.mark.parametrize(("time", "state"), [
+    ("17:49:59.999999", "PASS"), ("17:50:00", "FAIL"), ("17:50:00.000001", "FAIL"),
+])
+def test_stage2_r04_settlement_excludes_the_cutoff(time, state):
+    ledger = jobs()
+    _receipt_at(_slot_attempt(ledger, "17:40"), f"2026-10-16T{time}+08:00")
+    row = _slot_result(ledger, "17:40")
+    assert row["state"] == state and row["deadline_exclusive"] is True
+
+
+@pytest.mark.parametrize(("slot", "received", "state"), [
+    ("14:20", "14:22:00", "PASS"), ("14:20", "14:22:00.000001", "FAIL"),
+    ("13:55", "14:05:00", "PASS"), ("13:55", "14:05:00.000001", "FAIL"),
+])
+def test_stage2_r05_inclusive_deadline_stays_for_other_slots(slot, received, state):
+    ledger = jobs()
+    _receipt_at(_slot_attempt(ledger, slot), f"2026-10-16T{received}+08:00")
+    row = _slot_result(ledger, slot)
+    assert row["state"] == state and row["deadline_exclusive"] is False
+
+
+@pytest.mark.parametrize(("received", "state"), [
+    ("2026-10-16T14:19:59+08:00", "FAIL"),
+    ("2026-10-16T14:20:20+08:00", "FAIL"),
+    ("2026-10-16T14:21:00", "UNKNOWN"),
+    ("2026-10-16T06:20:50+00:00", "PASS"),
+    ("2026-10-20T15:00:00+08:00", "FAIL"),
+])
+def test_stage2_r06_checks_clock_evidence(received, state):
+    ledger = jobs()
+    _receipt_at(_slot_attempt(ledger, "14:20"), received, "2026-10-16T14:21:30+08:00")
+    assert _slot_result(ledger, "14:20")["state"] == state
+
+
+def test_stage2_r07_replay_cannot_replace_or_supply_a_first_receipt():
+    ledger = jobs()
+    original = _slot_attempt(ledger, "14:20")
+    retry = _copy_attempt(ledger, original)
+    retry["receipt"]["status"] = "already_accepted"
+    _receipt_at(retry, "2026-10-16T14:23:14+08:00")
+    row = _slot_result(ledger, "14:20")
+    assert row["first_qualified_received_at"] == original["receipt"]["received_at"]
+    assert row["state"] == "PASS"
+    ledger["attempts"].remove(original)
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "UNKNOWN" and row["reason"] == "first_receipt_not_proven"
+
+
+def test_stage2_r08_competing_first_receipts_fail_closed_regardless_of_order():
+    ledger = jobs()
+    original = _slot_attempt(ledger, "14:20")
+    _copy_attempt(ledger, original, original["sequence"] + 1)
+    one = _slot_result(ledger, "14:20")
+    ledger["attempts"].reverse()
+    two = _slot_result(ledger, "14:20")
+    assert one == two
+    assert one["state"] == "UNKNOWN" and one["reason"] == "ambiguous_first_qualified_receipt"
+
+
+def test_stage2_r08_cross_slot_conflict_cannot_preempt_a_later_qualified_receipt():
+    ledger = jobs()
+    original = _slot_attempt(ledger, "14:20")
+    retry = _copy_attempt(ledger, original)
+    earlier_slot = _slot_attempt(ledger, "13:55")
+    _bind_attempt_manifest(original, earlier_slot["sequence"])
+    _receipt_at(original, "2026-10-16T14:20:40+08:00")
+    _receipt_at(retry, "2026-10-16T14:21:00+08:00")
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "PASS" and row["attempt_id"] == retry["attempt_id"]
+    assert row["rejected_attempts"][0]["reason"] == "cross_slot_delivery_conflict"
+
+
+def test_stage2_r09_terminal_label_without_original_receipt_is_unknown():
+    ledger = jobs()
+    _slot_attempt(ledger, "14:20")["receipt"] = None
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "UNKNOWN" and row["reason"] == "receipt_missing"
+
+
+def test_stage2_summary_retains_historical_result_without_counting_it():
+    historical = session("2026-10-19")
+    historical["report_version"] = "local-stability-v2"
+    report = summarize_stability([session(), historical])
+    assert report["state"] == "PARTIAL"
+    assert report["legacy_sessions"] == {"2026-10-19": "PASS"}
+
+
 def test_cloud_requires_every_metric_not_only_row_counts():
     before, after = cloud(), cloud(when="16:35")
     assert compare_cloud_captures(before, after)["state"] == "PASS"
@@ -194,12 +352,14 @@ def test_missing_missed_late_unproven_or_mixed_identity_delivery_blocks_pass():
     cases = []
     missing = jobs(); missing["slots"].pop(); cases.append(missing)
     for changes in ({"status": "SUPERSEDED"}, {"status": "MISSED"},
-                    {"finished_at": "2026-10-16T14:35:00+08:00"},
                     {"code_sha": "e" * 40}, {"config_hash": "f" * 64},
                     {"receipt": None}):
         candidate = jobs()
         candidate["attempts"][0].update(changes)
         cases.append(candidate)
+    late = jobs()
+    _receipt_at(_slot_attempt(late, "11:40"), "2026-10-16T11:50:00.000001+08:00")
+    cases.append(late)
     uncovered = jobs()
     next(job for job in uncovered["jobs"] if job["job_name"] in FULL_STAGES)["details"]["coverage_complete"] = False
     cases.append(uncovered)
@@ -249,7 +409,7 @@ def test_runtime_restart_boundary_is_unknown_and_non_auth_proof_stays_unrun():
 
 
 def test_future_captures_running_jobs_and_deletions_do_not_pass():
-    assert session(as_of=datetime(2026, 10, 16, 6, tzinfo=timezone.utc))["state"] == "PARTIAL"
+    assert session(as_of=datetime(2026, 10, 16, 6, tzinfo=timezone.utc))["state"] == "FAIL"
     running = jobs()
     next(job for job in running["jobs"] if job["job_name"] in FULL_STAGES)["status"] = "RUNNING"
     assert session(ledger_summary=running)["state"] == "FAIL"

@@ -30,7 +30,8 @@ DETAIL_FIELDS = {"coverage_complete", "requested", "completed", "missing", "fail
                  "target_trade_date", "scope_hash", "failure_stage",
                  "response_target_completed", "stored_qualified_target_completed"} | EXECUTION_HASH_FIELDS
 DIAGNOSTIC_PHASES = {"base_validation", "projection_export", "bundle_write", "upload_auth",
-                     "pre_upload_validation", "transport_receipt"}
+                     "pre_upload_validation", "transport_receipt", "projection_overview",
+                     "projection_details", "projection_charts", "projection_digest"}
 COMPUTE_FAILURE_STAGES = {"compute_base_validation", "compute_transaction_start", "compute_input_validation",
     "compute_service_call", "compute_quote_validation", "compute_new_batch", "compute_revision_validation",
     "compute_capture_validation", "compute_settled_quote_validation", "compute_closed_quote_validation", "compute_commit"}
