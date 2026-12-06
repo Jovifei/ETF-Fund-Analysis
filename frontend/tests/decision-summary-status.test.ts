@@ -15,8 +15,18 @@ const baseRow = {
 }
 
 describe('shortStatus (P5 inline machine-state label)', () => {
-  it('maps the after-close snapshot state to a short readable label', () => {
-    expect(shortStatus(baseRow)).toBe('收盘快照·非实时')
+  it('identifies a stale quote independently of the enclosing snapshot', () => {
+    expect(shortStatus(baseRow)).toBe('报价已过期')
+  })
+
+  it.each([
+    ['historical_price_only', '仅历史价格'],
+    ['historical_price_only_stale', '历史价格已过期'],
+    ['quote_missing_using_confirmed_history', '无报价·用历史'],
+    ['indicator_missing', '指标未形成'],
+    ['quote_unverified_or_degraded', '报价未核验'],
+  ])('keeps %s distinct from stale quotes and settled research', (data_status, label) => {
+    expect(shortStatus({ ...baseRow, data_status })).toBe(label)
   })
 
   it('labels provisional observations without pretending they are confirmed', () => {
@@ -29,6 +39,7 @@ describe('shortStatus (P5 inline machine-state label)', () => {
 
   it('marks mock data explicitly', () => {
     expect(shortStatus({ ...baseRow, data_status: 'mock', quote: { is_mock: true } })).toBe('演示数据')
+    expect(shortStatus({ ...baseRow, quote: { is_mock: true } })).toBe('演示数据')
   })
 
   it('labels verified healthy rows as 已核验 — not 待核验 (review finding)', () => {

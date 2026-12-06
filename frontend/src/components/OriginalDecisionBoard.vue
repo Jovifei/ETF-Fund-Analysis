@@ -6,7 +6,7 @@ import { useQuery } from '../lib/query'
 import { useFavorites } from '../stores/favorites'
 import { errorText } from '../lib/api'
 import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, stamp } from '../lib/format'
-import { decisionRows, historicalClose, explainStatus, shortStatus } from '../lib/decisionSummary'
+import { decisionRows, historicalClose, explainStatus, shortStatus, publishedResultGrades, resultGrade } from '../lib/decisionSummary'
 import DecisionSummary from './DecisionSummary.vue'
 import { withGeneration } from '../lib/generation'
 import DeferredContent from './DeferredContent.vue'
@@ -16,30 +16,49 @@ const favorites = useFavorites(), favoriteError = ref('')
 const router = useRouter(), frame = ref<HTMLIFrameElement | null>(null), height = ref(900)
 const horizon = ref(1), filter = ref(''), revision = ref(0), ready = ref(false)
 const showIframe = ref(false), selectedGrade = ref('all'), onlyFavorites = ref(false)
+const selectedOutcome = ref<string | null>(null)
 
 // Query the horizon the user actually selected. The response carries decision_horizon
 // (the batch's captured horizon) — when they differ, rows arrive with grade=数据异常
 // and grade_reason=selected_horizon_grade_not_published; the UI explains that openly
 // instead of silently substituting another horizon.
 const q = useQuery<Record<string, unknown>>(() => props.ready === false ? null : withGeneration(`/api/decision-board?horizon=${horizon.value}&view=matrix`, props.generation))
+// Every board view shares the overview's selected generation.
+const displayed = computed(() => {
+  const board = q.data.value
+  if (props.generation == null) return board
+  return board?.generation != null && String(board.generation) === String(props.generation) ? board : null
+})
 const horizonMismatch = computed(() => {
-  const captured = (q.data.value as Record<string, unknown> | null)?.decision_horizon
+  const captured = displayed.value?.decision_horizon
   return typeof captured === 'number' && captured !== horizon.value
 })
-// Matrix values are authoritative only within the captured board. Missing
-// forecasts stay missing; a different latest outlook cannot fill this batch.
-const displayed = computed(() => q.data.value)
-
-// Keep the result cards bound to the board generation chosen by the overview.
-const matchingBoard = computed(() => props.generation == null ||
-  String(displayed.value?.generation) === String(props.generation))
-const resultRows = computed(() => matchingBoard.value && !horizonMismatch.value ? decisionRows(displayed.value, '') : [])
+const resultRows = computed(() => !horizonMismatch.value ? decisionRows(displayed.value, '') : [])
 const focusRows = computed(() => resultRows.value.filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
 const resultCounts = computed(() => {
-  const add = resultRows.value.filter(row => row.grade === '可加仓').length
-  const reduce = resultRows.value.filter(row => row.grade === '减仓').length
-  return { add, reduce, other: resultRows.value.length - add - reduce }
+  const counts = new Map(publishedResultGrades.map(grade => [grade, 0]))
+  for (const row of resultRows.value) {
+    const grade = resultGrade(row)
+    counts.set(grade, (counts.get(grade) ?? 0) + 1)
+  }
+  return Array.from(counts, ([grade, count]) => ({ grade, count }))
 })
+const resultTradeDate = computed(() => {
+  const date = displayed.value?.target_trade_date
+  return typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : '未知'
+})
+function selectOutcome(grade: string) {
+  selectedOutcome.value = selectedOutcome.value === grade ? null : grade
+  selectedGrade.value = 'all'
+  onlyFavorites.value = false
+  showIframe.value = false
+  revision.value += 1
+  filter.value = ''
+}
+function selectAggregate(grade: string) {
+  selectedOutcome.value = null
+  selectedGrade.value = grade
+}
 function zoneText(value: unknown) {
   const zone = record(value), low = numeric(zone.low), high = numeric(zone.high)
   return low == null || high == null ? '—' : `${num(low, 3)}–${num(high, 3)}`
@@ -62,6 +81,7 @@ const gradeCounts = computed(() => {
 
 const filteredRows = computed(() => {
   let list = rows.value
+  if (selectedOutcome.value !== null) list = list.filter(row => resultGrade(row) === selectedOutcome.value)
   if (onlyFavorites.value) {
     list = list.filter(r => !!favorites.entries[String(r.ts_code)])
   }
@@ -92,7 +112,8 @@ function toggleFav(code: string) {
 }
 
 function navigateTo(code: string) {
-  void router.push(withGeneration(`/etf/${code}`, q.data.value?.generation as string|number|undefined))
+  const board = displayed.value
+  if (board) void router.push(withGeneration(`/etf/${code}`, board.generation as string|number|undefined))
 }
 
 function deliver() {
@@ -122,11 +143,12 @@ function receive(event: MessageEvent) {
     favoriteError.value = ''; favorites.toggle(value.code).catch(e => { favoriteError.value = errorText(e) })
   }
   if (value?.type === 'etf-board:navigate' && typeof value.code === 'string' && /^\d{6}\.(SH|SZ|BJ)$/.test(value.code)) {
-    void router.push(withGeneration(`/etf/${value.code}`, q.data.value?.generation as string|number|undefined))
+    navigateTo(value.code)
   }
 }
 
-watch([q.data, q.error, horizon, filter, revision, () => favorites.entries, () => favorites.busy], deliver)
+watch([horizon, () => displayed.value?.generation], () => { selectedOutcome.value = null })
+watch([displayed, q.error, horizon, filter, revision, () => favorites.entries, () => favorites.busy], deliver)
 onMounted(() => {
   window.addEventListener('message', receive)
   favorites.ensure().catch(e => { favoriteError.value = errorText(e) })
@@ -139,9 +161,13 @@ defineExpose({
 })
 </script>
 <template><section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
-  <div v-if="displayed && matchingBoard && resultRows.length" class="result-intro" data-testid="result-counts">
-    <div><p class="result-kicker">研究结果</p><h2>本批基金概览</h2><p>生成 {{ stamp(displayed.generated_at) }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p></div>
-    <div class="result-totals"><span>可加仓 <strong>{{ resultCounts.add }}</strong></span><span>减仓 <strong>{{ resultCounts.reduce }}</strong></span><span>其余 <strong>{{ resultCounts.other }}</strong></span></div>
+  <div v-if="displayed && resultRows.length" class="result-intro" data-testid="result-counts">
+    <div><h2>基金研究结果</h2><p>交易日 {{ resultTradeDate }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p></div>
+    <div class="result-totals" role="group" aria-label="按研究结论筛选">
+      <button v-for="{ grade, count } in resultCounts" :key="grade" type="button"
+        :aria-pressed="selectedOutcome === grade" :disabled="count === 0 && selectedOutcome !== grade"
+        @click="selectOutcome(grade)">{{ grade }} <strong>{{ count }}</strong></button>
+    </div>
   </div>
   <section v-if="focusRows.length" class="result-focus" aria-labelledby="focus-heading">
     <div class="result-focus-heading"><h2 id="focus-heading">优先关注</h2><p>显示本批次的可加仓与减仓研究结论</p></div>
@@ -154,7 +180,7 @@ defineExpose({
         <button type="button" class="result-focus-link" data-testid="result-focus-link" @click="navigateTo(String(row.ts_code))">查看详情 →</button>
       </article>
     </div>
-    <p v-if="focusRows.length > 4" class="small-note">其余 {{ focusRows.length - 4 }} 只请在基金列表中查看。</p>
+    <p v-if="focusRows.length > 4" class="small-note"><a href="#decision-heading">在基金列表中查看其余 {{ focusRows.length - 4 }} 只</a></p>
   </section>
   <div class="card-header"><div><h2 id="decision-heading">ETF 决策研判矩阵</h2><p>查看研究分级、收盘行情和关键价位。点击标的查看详情。</p></div>
     <div class="actions">
@@ -168,25 +194,26 @@ defineExpose({
   <p v-if="horizonMismatch" class="notice warning-notice" role="status" data-testid="horizon-mismatch-notice">
     所选期限（{{ horizon }} 日）的分级在本批次未发布：批次分级按 {{ (q.data.value as Record<string, unknown>)?.decision_horizon }} 日档采集，因此下表「决策分级」列显示为数据异常；「{{ horizon }} 日研究收益」列为该期限的真实预测值。不用其他期限顶替分级。
   </p>
-  <DecisionSummary :board="displayed" :filter="filter" :horizon="horizon" :eager="eager" @controls="mobileControls"/>
+  <DecisionSummary :board="displayed" :filter="filter" :outcome="selectedOutcome" :horizon="horizon" :eager="eager" @controls="mobileControls"/>
   <p v-if="favoriteError" class="notice" role="alert">{{favoriteError}}</p>
+  <p v-if="!displayed" role="status">{{ q.loading.value ? '正在读取决策快照。' : '暂无可用决策快照。' }}</p>
 
   <div v-if="!showIframe" class="native-decision-wrapper">
     <div class="board-toolbar">
       <div class="grade-filter-group" role="group" aria-label="分级筛选">
-        <button type="button" class="grade-pill" :class="{ active: selectedGrade === 'all' }" :aria-pressed="selectedGrade === 'all'" @click="selectedGrade = 'all'">
+        <button type="button" class="grade-pill" :class="{ active: selectedGrade === 'all' && selectedOutcome === null }" :aria-pressed="selectedGrade === 'all' && selectedOutcome === null" @click="selectAggregate('all')">
           全部 <span class="count">{{ gradeCounts.all }}</span>
         </button>
-        <button type="button" class="grade-pill bull" :class="{ active: selectedGrade === 'bull' }" :aria-pressed="selectedGrade === 'bull'" @click="selectedGrade = 'bull'">
+        <button type="button" class="grade-pill bull" :class="{ active: selectedGrade === 'bull' }" :aria-pressed="selectedGrade === 'bull'" @click="selectAggregate('bull')">
           可加仓 / 可入场 <span class="count">{{ gradeCounts.bull }}</span>
         </button>
-        <button type="button" class="grade-pill neutral" :class="{ active: selectedGrade === 'neutral' }" :aria-pressed="selectedGrade === 'neutral'" @click="selectedGrade = 'neutral'">
+        <button type="button" class="grade-pill neutral" :class="{ active: selectedGrade === 'neutral' }" :aria-pressed="selectedGrade === 'neutral'" @click="selectAggregate('neutral')">
           中性观察 <span class="count">{{ gradeCounts.neutral }}</span>
         </button>
-        <button type="button" class="grade-pill bear" :class="{ active: selectedGrade === 'bear' }" :aria-pressed="selectedGrade === 'bear'" @click="selectedGrade = 'bear'">
+        <button type="button" class="grade-pill bear" :class="{ active: selectedGrade === 'bear' }" :aria-pressed="selectedGrade === 'bear'" @click="selectAggregate('bear')">
           减仓回避 <span class="count">{{ gradeCounts.bear }}</span>
         </button>
-        <button v-if="gradeCounts.invalid > 0" type="button" class="grade-pill warn" :class="{ active: selectedGrade === 'invalid' }" :aria-pressed="selectedGrade === 'invalid'" @click="selectedGrade = 'invalid'">
+        <button v-if="gradeCounts.invalid > 0" type="button" class="grade-pill warn" :class="{ active: selectedGrade === 'invalid' }" :aria-pressed="selectedGrade === 'invalid'" @click="selectAggregate('invalid')">
           数据异常 <span class="count">{{ gradeCounts.invalid }}</span>
         </button>
       </div>
@@ -213,8 +240,7 @@ defineExpose({
       </div>
     </div>
 
-    <p v-if="!displayed" role="status">{{ q.loading.value ? '正在读取决策快照。' : '暂无可用决策快照。' }}</p>
-    <DeferredContent v-else class="table-scroll decision-table-wrap" :estimated-height="900" :eager="eager" tabindex="0" role="region" aria-label="完整指标表格">
+    <DeferredContent v-if="displayed" class="table-scroll decision-table-wrap" :estimated-height="900" :eager="eager" tabindex="0" role="region" aria-label="完整指标表格">
       <table class="decision-table">
         <thead>
           <tr>
@@ -304,17 +330,22 @@ defineExpose({
     </div>
   </div>
 
-  <iframe v-else ref="frame" title="原版 ETF 决策快照" src="/internal/decision-board-frame" :style="{ height: height + 'px' }"
+  <iframe v-else-if="displayed" ref="frame" title="原版 ETF 决策快照" src="/internal/decision-board-frame" :style="{ height: height + 'px' }"
     style="width:100%;border:0;display:block" @load="ready=true;deliver()"/>
 </section></template>
 <style scoped>
 .result-intro{display:flex;align-items:center;justify-content:space-between;gap:24px;margin:0 0 24px;padding:24px 28px;background:#193c40;color:#f3f8f4;border-radius:14px}
-.result-kicker{color:#a9d5c4;font-size:12px;margin:0 0 5px}.result-intro h2{font-size:23px;margin:0}.result-intro p:last-child{color:#c5d9d0;font-size:12px;margin:7px 0 0}
-.result-totals{display:flex;gap:25px}.result-totals span{display:flex;flex-direction:column-reverse;gap:4px;min-width:65px;color:#c5d9d0;font-size:12px}.result-totals strong{font-size:26px;line-height:1;color:white;font-variant-numeric:tabular-nums}
+.result-intro h2{font-size:23px;margin:0}.result-intro p:last-child{color:#c5d9d0;font-size:12px;margin:7px 0 0}
+.result-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.result-totals button{padding:8px 10px;border:1px solid #80a69e;border-radius:7px;background:transparent;color:#e2eee8;font-size:12px;text-align:left;white-space:nowrap}
+.result-totals button[aria-pressed="true"]{background:#e2eee8;color:#193c40}
+.result-totals button:focus-visible{outline:2px solid #f8d89e;outline-offset:2px}
+.result-totals button:disabled{opacity:.65}
+.result-totals strong{font-size:16px;font-variant-numeric:tabular-nums}
 .result-focus{padding:0 20px 24px}.result-focus-heading h2{font-size:18px;margin:0}.result-focus-heading p{color:var(--muted);font-size:12px;margin:4px 0 14px}.result-focus-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 .result-focus-card{min-width:0;background:#f5f9f5;color:#19342e;border:1px solid #d8e7dc;border-radius:12px;padding:18px}.result-focus-top{display:flex;justify-content:space-between;gap:8px}.result-focus-card h3{margin:3px 0;font-size:16px}.result-code{color:#5c7870;font-size:12px}.result-grade{align-self:flex-start;color:#175e4b;background:#dcefe5;padding:3px 7px;border-radius:6px;font-size:12px;font-weight:700}.result-price{display:flex;align-items:baseline;gap:8px;margin:17px 0 12px}.result-price strong{font-size:24px;font-variant-numeric:tabular-nums}.result-price span{font-size:12px;color:#5a756d}.result-levels{display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid #dbe8df;padding-top:12px}.result-levels span{font-size:12px;color:#5a756d}.result-levels strong{display:block;color:#19342e;font-size:14px;font-variant-numeric:tabular-nums}.result-focus-link{padding:0;margin-top:16px;border:0;background:none;color:#126c58;font-weight:700;cursor:pointer}.result-focus-link:focus-visible{outline:2px solid #b8713e;outline-offset:3px}
 .result-reason{margin:12px 0 0;color:#45675d;font-size:12px;overflow-wrap:anywhere}
-@media(max-width:600px){.result-intro{padding:20px;align-items:stretch;flex-direction:column;gap:16px}.result-totals{justify-content:space-between}.result-focus{padding:0 14px 20px}.result-focus-grid{grid-template-columns:1fr}}
+@media(max-width:600px){.result-intro{padding:20px;align-items:stretch;flex-direction:column;gap:16px}.result-focus{padding:0 14px 20px}.result-focus-grid{grid-template-columns:1fr}}
 .decision-table { table-layout:fixed; min-width:1500px; }
 .decision-table th,.decision-table .name-cell { white-space:normal; overflow-wrap:anywhere; }
 .decision-table td { position: relative; }

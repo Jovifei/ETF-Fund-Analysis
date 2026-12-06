@@ -9,7 +9,7 @@ import TaskProgress from '../components/TaskProgress.vue'
 import PageState from '../components/PageState.vue'
 import Badge from '../components/Badge.vue'
 const q = useQuery<{ registry: { name: string; status: string }[]; name_count: number; note: string; report: Record<string, unknown> | null }>('/api/workspace/factors')
-const diag = useQuery<{ report: Record<string, unknown> | null }>('/api/workspace/factor-diagnostics'), session = useSession(), horizon = ref(5), busy = ref(false), message = ref('')
+const diag = useQuery<{ report: Record<string, unknown> | null }>('/api/workspace/factor-diagnostics'), session = useSession(), horizon = ref(1), busy = ref(false), message = ref('')
 const selected=ref<string[]>([]),jobId=ref('')
 const styles=useQuery<{templates: {id:string;name:string;version:string;description:string;questions:string[];references:{title:string;url:string}[]}[]}>('/api/workspace/research-styles')
 const report = computed(() => diag.data.value?.report ?? q.data.value?.report)

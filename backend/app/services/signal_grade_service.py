@@ -28,6 +28,7 @@ from app.services.snapshot_contract import (
     snapshot_issues,
 )
 from app.utils.indicator_state import (
+    KDJ_CROSS_UNCONFIRMED_LABEL,
     classify_kdj,
     classify_ma,
     classify_macd,
@@ -55,10 +56,10 @@ __all__ = [
 GRADE_ORDER = ("可加仓", "可入场", "可试探", "观望", "减仓")
 GRADE_REASONS = {
     "可加仓": "J < 90 · 上涨放量 · MA多头排列",
-    "可入场": "J < 90 · KDJ有余量 · 结构向好",
-    "可试探": "J < 90 · 信号偏弱 · 结构尚可",
-    "观望": "超买/偏高 · 放量滞涨 · 回调风险",
-    "减仓": "KDJ死叉 · MACD将死叉 · 多重看空共振",
+    "可入场": "J 低于分级上限 · 均线或 MACD 符合条件",
+    "可试探": "J 低于分级上限 · 未满足加仓或入场条件",
+    "观望": "触发观望条件",
+    "减仓": "触发 KDJ 或 MACD 看空条件",
     "数据异常": "核心指标缺失，停止分级",
 }
 
@@ -73,6 +74,47 @@ def quote_percent_points_to_ratio(value: object) -> float | None:
     return round(number / 100.0, 12) if number is not None else None
 
 
+def _grade_and_reason(
+    *,
+    pct_change: float | None,
+    volume: dict[str, Any],
+    ma: dict[str, Any],
+    macd: dict[str, Any],
+    kdj: dict[str, Any],
+    cfg: dict[str, Any],
+) -> tuple[str, str]:
+    j = kdj.get("j")
+    if j is None or ma["kind"] == "unknown" or macd["kind"] == "unknown" or volume["kind"] == "unknown":
+        return "数据异常", GRADE_REASONS["数据异常"]
+    rising_expand = pct_change is not None and pct_change > 0 and volume["kind"] == "expand"
+    stall = volume["kind"] == "expand" and (pct_change is None or pct_change <= float(cfg["stall_return"]))
+    bearish_macd = macd["kind"] in {"death", "approach_death"}
+    if kdj.get("death") or bearish_macd:
+        reasons = []
+        if kdj.get("death"):
+            reasons.append(kdj["note"] if kdj.get("label") == KDJ_CROSS_UNCONFIRMED_LABEL else "KDJ死叉")
+        if bearish_macd:
+            reasons.append("MACD死叉" if macd["kind"] == "death" else "MACD将死叉")
+        return "减仓", " · ".join(reasons)
+    if kdj["kind"] in {"overbought", "high"} or stall:
+        reasons = []
+        if kdj["kind"] in {"overbought", "high"}:
+            reasons.append("KDJ超买" if kdj["kind"] == "overbought" else "KDJ偏高")
+        if stall:
+            reasons.append("放量滞涨" if pct_change is not None else "放量，涨跌数据缺失")
+        return "观望", " · ".join(reasons)
+    j_cap = float(cfg["j_add_cap"])
+    if j < j_cap and rising_expand and ma["kind"] == "bull":
+        return "可加仓", f"J < {j_cap:g} · 上涨放量 · MA多头排列"
+    structure_ok = ma["kind"] == "bull" or macd["kind"] in {"gold", "approach_gold", "bull_cont"}
+    if j < j_cap and not kdj.get("death") and kdj["kind"] != "overbought" and structure_ok:
+        structure_reason = "MA多头排列" if ma["kind"] == "bull" else "MACD " + str(macd.get("label") or "形态符合条件")
+        return "可入场", f"J 低于分级上限 · {structure_reason}"
+    if j < j_cap:
+        return "可试探", GRADE_REASONS["可试探"]
+    return "观望", f"J 达到分级上限 {j_cap:g}"
+
+
 def assign_grade(
     *,
     pct_change: float | None,
@@ -82,24 +124,8 @@ def assign_grade(
     kdj: dict[str, Any],
     cfg: dict[str, Any],
 ) -> str:
-    j = kdj.get("j")
-    if j is None or ma["kind"] == "unknown" or macd["kind"] == "unknown" or volume["kind"] == "unknown":
-        return "数据异常"
-    rising_expand = pct_change is not None and pct_change > 0 and volume["kind"] == "expand"
-    stall = volume["kind"] == "expand" and (pct_change is None or pct_change <= float(cfg["stall_return"]))
-    bearish_macd = macd["kind"] in {"death", "approach_death"}
-    if kdj.get("death") or bearish_macd:
-        return "减仓"
-    if kdj["kind"] in {"overbought", "high"} or stall:
-        return "观望"
-    if j < float(cfg["j_add_cap"]) and rising_expand and ma["kind"] == "bull":
-        return "可加仓"
-    structure_ok = ma["kind"] == "bull" or macd["kind"] in {"gold", "approach_gold", "bull_cont"}
-    if j < float(cfg["j_add_cap"]) and not kdj.get("death") and kdj["kind"] != "overbought" and structure_ok:
-        return "可入场"
-    if j < float(cfg["j_add_cap"]):
-        return "可试探"
-    return "观望"
+    grade, _ = _grade_and_reason(pct_change=pct_change, volume=volume, ma=ma, macd=macd, kdj=kdj, cfg=cfg)
+    return grade
 
 
 def classify_row(
@@ -131,7 +157,7 @@ def classify_row(
             vs_yesterday = "up" if pct_change > 0 else "down" if pct_change < 0 else "flat"
         else:
             vs_yesterday = "up" if pct_change > prev_ret else "down" if pct_change < prev_ret else "flat"
-    grade = assign_grade(pct_change=pct_change, volume=volume, ma=ma, macd=macd, kdj=kdj, cfg={
+    grade, grade_reason = _grade_and_reason(pct_change=pct_change, volume=volume, ma=ma, macd=macd, kdj=kdj, cfg={
         "j_add_cap": cfg.get("j_add_cap", 90),
         "stall_return": cfg.get("stall_return", 0.002),
     })
@@ -143,7 +169,7 @@ def classify_row(
         "rsi": rsi,
         "td": td,
         "grade": grade,
-        "grade_reason": GRADE_REASONS[grade],
+        "grade_reason": grade_reason,
         "vs_yesterday": vs_yesterday,
         "return_5d": _f(values, "return_5d"),
         "return_1d": _f(values, "return_1d") if pct_change is None else pct_change,

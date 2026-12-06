@@ -80,6 +80,9 @@ describe('detail data refresh lifecycle', () => {
     expect(values.text()).toContain('支撑带')
     expect(values.text()).toContain('压力带')
     expect(values.text()).toContain('我的每份成本')
+    const summary = wrapper.get('[data-testid="detail-research-summary"]')
+    expect(summary.text()).toContain('指标截至 未知')
+    expect(summary.element.compareDocumentPosition(values.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
   it('passes structure rather than a raw-basis score to the chart', async () => {

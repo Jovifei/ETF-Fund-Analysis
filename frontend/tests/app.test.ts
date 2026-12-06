@@ -3,8 +3,41 @@ import { mount, flushPromises } from '@vue/test-utils'
 import { createPinia } from 'pinia'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import App from '../src/App.vue'
+import { api } from '../src/lib/api'
 vi.mock('../src/lib/api', () => ({ api: vi.fn(async (path: string) => path === '/api/auth/me' ? {authenticated:true,identifier:null,role:null} : {market_provider:'mock'}), abortAllRequests: vi.fn(), errorText: () => 'error' }))
 describe('bootstrap branch transition', () => {
+  it.each([
+    ['unknown', {}, '状态未知'],
+    ['missing', { research_source:'local_bundle', total:0, is_stale:true }, '暂无数据'],
+    ['stale', { research_source:'local_bundle', generation:12, total:34, is_stale:true }, '仅供回看'],
+    ['fresh', { research_source:'local_bundle', generation:12, total:34, is_stale:false, contains_mock:false }, '展示包未过期'],
+    ['unknown source', { research_source:'local_bundle', generation:12, total:34, is_stale:false }, '状态未知'],
+    ['empty generation', { generation:'', total:34, is_stale:false, contains_mock:false }, '状态未知'],
+    ['nonfinite generation', { generation:NaN, total:34, is_stale:false, contains_mock:false }, '状态未知'],
+    ['nonfinite total', { generation:12, total:Infinity, is_stale:false, contains_mock:false }, '状态未知'],
+    ['mock', { research_source:'local_bundle', generation:12, total:34, contains_mock:true, is_stale:false }, '演示数据'],
+    ['error', null, '数据读取失败'],
+  ])('shows %s batch status using its own evidence', async (_case, overview, expected) => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path === '/api/auth/me') return { authenticated:true, identifier:null, role:null }
+      if (path === '/api/workspace/status') return { market_provider:'composite' }
+      if (path === '/api/workspace/overview?limit=1') {
+        if (overview === null) throw new Error('fixture failure')
+        return overview
+      }
+      return {}
+    })
+    const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:{template:'<h1>Ready</h1>'}}]})
+    await router.push('/'); await router.isReady()
+    const wrapper=mount(App,{global:{plugins:[createPinia(),router]}})
+    try {
+      await flushPromises()
+      expect(wrapper.get('.topbar-status .status-capsule').text()).toBe(expected)
+    } finally {
+      wrapper.unmount()
+      vi.mocked(api).mockImplementation(async (path: string) => path === '/api/auth/me' ? {authenticated:true,identifier:null,role:null} : {market_provider:'mock'})
+    }
+  })
   it('prepares a closed mobile drawer on demand and retains focus and desktop navigation', async () => {
     let resized: ((event:{matches:boolean})=>void) | undefined
     vi.stubGlobal('matchMedia', (query:string)=>({matches:query.includes('max-width'),media:query,
