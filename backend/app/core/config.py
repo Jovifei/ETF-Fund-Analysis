@@ -94,6 +94,20 @@ class Settings(BaseSettings):
     # Browser authentication is account/password based. This remains only as
     # an optional machine/API credential while existing CLI callers migrate.
     private_access_token: str = Field(default="", repr=False, exclude=True)
+    # Machine-to-machine token for local-compute → remote display-snapshot sync.
+    # Separate from browser sessions and legacy PRIVATE_ACCESS_TOKEN (POST-capable).
+    display_snapshot_sync_token: SecretStr = Field(
+        default=SecretStr(""),
+        validation_alias="DISPLAY_SNAPSHOT_SYNC_TOKEN",
+        repr=False,
+        exclude=True,
+    )
+    display_snapshot_max_bytes: int = Field(
+        default=2_000_000,
+        validation_alias="DISPLAY_SNAPSHOT_MAX_BYTES",
+        ge=10_000,
+        le=10_000_000,
+    )
     auth_username: str = Field(default="", validation_alias="AUTH_USERNAME", max_length=128)
     auth_email: str = Field(default="", validation_alias="AUTH_EMAIL", max_length=320)
     auth_password_hash: SecretStr = Field(
@@ -373,6 +387,12 @@ class Settings(BaseSettings):
             and self.auth_password_hash.get_secret_value()
             and self.auth_session_secret.get_secret_value()
         )
+
+
+    @property
+    def display_snapshot_sync_configured(self) -> bool:
+        token = self.display_snapshot_sync_token.get_secret_value().strip()
+        return bool(token) and len(token) >= 16 and not _is_unsafe_private_access_token(token)
 
     @property
     def legacy_bearer_configured(self) -> bool:

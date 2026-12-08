@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
+from datetime import datetime
+from pathlib import Path as FsPath
+from zoneinfo import ZoneInfo
 
+import httpx
 import typer
 from sqlalchemy import func, select, update
 
@@ -288,6 +293,82 @@ def holding_delete(ts_code: str, username: str | None = typer.Option(None, "--us
         user_id = _holding_owner_id(db, auth_enabled=settings.auth_enabled, username=username)
         deleted = HoldingService().delete(db, ts_code.upper(), user_id=user_id)
     typer.echo("deleted" if deleted else "not found")
+
+
+
+
+@app.command("export-display-snapshot")
+def export_display_snapshot(
+    out: str | None = typer.Option(None, "--out", help="Write envelope JSON to this path"),
+    push: str | None = typer.Option(
+        None,
+        "--push",
+        help="POST envelope to remote /api/internal/display-snapshot URL",
+    ),
+    token_env: str = typer.Option(
+        "DISPLAY_SNAPSHOT_SYNC_TOKEN",
+        "--token-env",
+        help="Env var holding the sync token when --push is set",
+    ),
+    source_label: str | None = typer.Option(None, "--source-label"),
+) -> None:
+    """Export a slim display snapshot from the local decision board; optionally push remote."""
+    from app.services.decision_board_service import DecisionBoardService
+    from app.services.display_snapshot_service import DisplaySnapshotService
+
+    settings = get_settings()
+    with session_scope() as db:
+        board = DecisionBoardService(settings).read_latest(db)
+        envelope = DisplaySnapshotService(settings).build_from_board(
+            board,
+            exported_at=datetime.now(tz=ZoneInfo(settings.timezone_name)),
+            source_host="local_compute",
+            source_label=source_label,
+        )
+    has_board = bool(board and board.get("snapshot_id"))
+    result = {
+        "ok": has_board,
+        "reason": None if has_board else "decision_board_missing",
+        "envelope": envelope,
+        "research_only": True,
+        "actionable": False,
+    }
+    rendered = json.dumps(result if out is None and push is None else envelope, ensure_ascii=False, default=str, indent=2)
+    if out:
+        path_out = FsPath(out)
+        path_out.parent.mkdir(parents=True, exist_ok=True)
+        path_out.write_text(json.dumps(envelope, ensure_ascii=False, default=str, indent=2) + "\n", encoding="utf-8")
+        typer.echo(json.dumps({"ok": has_board, "wrote": str(path_out), "bytes": path_out.stat().st_size}, ensure_ascii=False))
+    else:
+        typer.echo(rendered)
+
+    if push:
+        token = os.environ.get(token_env, "").strip()
+        if not token:
+            typer.echo(json.dumps({"ok": False, "reason": f"missing_token_env:{token_env}"}, ensure_ascii=False))
+            raise typer.Exit(code=2)
+        try:
+            response = httpx.post(
+                push,
+                json=envelope,
+                headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+                timeout=30.0,
+            )
+        except httpx.HTTPError as exc:
+            typer.echo(json.dumps({"ok": False, "reason": "push_transport_error", "detail": type(exc).__name__}, ensure_ascii=False))
+            raise typer.Exit(code=3) from None
+        typer.echo(json.dumps({"ok": response.is_success, "status_code": response.status_code, "body": _safe_json(response)}, ensure_ascii=False, default=str))
+        if not response.is_success or not has_board:
+            raise typer.Exit(code=1 if has_board else 4)
+    elif not has_board:
+        raise typer.Exit(code=4)
+
+
+def _safe_json(response: httpx.Response):
+    try:
+        return response.json()
+    except Exception:
+        return response.text[:500]
 
 
 @app.command("snapshot")
