@@ -1,4 +1,13 @@
-import { numeric, record } from './format'
+import { grades, numeric, record } from './format'
+
+export const publishedResultGrades = [...grades, '数据异常']
+
+export function resultGrade(row: Record<string, unknown>): string {
+  const grade = row.grade
+  return typeof grade === 'string' && (publishedResultGrades.includes(grade) || grade === '中性观察')
+    ? grade
+    : '未知分级'
+}
 
 // Read-only projection of the SAME board as the original table. No scoring,
 // interpolation, alternate grades, data fetches or qualification decisions.
@@ -42,7 +51,7 @@ export function explainStatus(row: Record<string, unknown>): string {
 const shortNames: Record<string,string>={
   historical_price_only:'仅历史价格',
   historical_price_only_stale:'历史价格已过期',
-  quote_stale_at_snapshot_generation:'收盘快照·非实时',
+  quote_stale_at_snapshot_generation:'报价已过期',
   quote_unverified_or_degraded:'报价未核验',
   quote_missing_using_confirmed_history:'无报价·用历史',
   quote_source_time_missing:'源时间缺失',

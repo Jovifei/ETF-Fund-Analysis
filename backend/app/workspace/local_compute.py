@@ -8,6 +8,7 @@ from math import copysign, isfinite
 import shutil
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -1326,7 +1327,17 @@ def export_local_v2(
     settled_daily_result: dict | None = None,
     execution_lineage: dict | None = None,
     carry_optional: bool = False,
+    projection_seconds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
+    def measure(phase, operation, *args, **kwargs):
+        if projection_seconds is None:
+            return operation(*args, **kwargs)
+        started = monotonic()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            projection_seconds[phase] = projection_seconds.get(phase, 0.0) + (monotonic() - started)
+
     now = now or datetime.now(timezone.utc)
     lineage = _validate_execution_lineage(execution_lineage) if execution_lineage is not None else None
     if lineage is not None:
@@ -1381,7 +1392,7 @@ def export_local_v2(
                     raise ValueError("closed-session evidence does not match board generation")
 
             # 1. Overview part
-            view = overview(db, settings, limit=1000)
+            view = measure("projection_overview", overview, db, settings, limit=1000)
             original_rows = {row["ts_code"]: row for row in original.get("rows", [])
                              if isinstance(row, dict) and row.get("ts_code")}
             rows = []
@@ -1418,9 +1429,10 @@ def export_local_v2(
 
             indicator_config = settings.load_strategy().get("indicator", {})
             for code in selected_codes:
-                c_data = chart_data(db, settings, code, "1d", 250, as_of=generated)
+                c_data = measure("projection_charts", chart_data, db, settings, code, "1d", 250, as_of=generated)
                 # Detail (Fix-2: provide complete consumer contract for Detail.vue)
-                det = instrument_detail(db, settings, code, user_id=None, as_of=generated, _display_chart=c_data)
+                det = measure("projection_details", instrument_detail, db, settings, code, user_id=None,
+                              as_of=generated, _display_chart=c_data, include_holding=False)
                 read_as_of_val = generated.isoformat()
                 if captured_quotes is not None and (not det or det.get("quote") != quote_view(captured_quotes[code], settings, as_of=generated)):
                     raise ValueError("closed-session evidence does not match actual detail quote")
@@ -1457,13 +1469,16 @@ def export_local_v2(
 
                 # Chart (1d primary, max 250 bars; ensure as_of matches read_as_of for Detail.vue query match)
                 if c_data:
-                    transformed = transform_chart(c_data, "1d", indicator_config, limit=250, now=generated)
+                    transformed = measure("projection_charts", transform_chart, c_data, "1d",
+                                          indicator_config, limit=250, now=generated)
                     projected = project_chart(transformed)
                     projected["as_of"] = read_as_of_val
                     chart_parts[code] = projected
                     chart_periods[code] = {}
                     for period in ("1w", "1mo"):
-                        periodic = project_chart(transform_chart(c_data, period, indicator_config, limit=250, now=generated))
+                        transformed = measure("projection_charts", transform_chart, c_data, period,
+                                              indicator_config, limit=250, now=generated)
+                        periodic = project_chart(transformed)
                         periodic["as_of"] = read_as_of_val
                         periodic["interval"] = period
                         periodic["unsupported_intervals"] = ["5m", "15m"]
@@ -1616,9 +1631,8 @@ def export_local_v2(
             parts = _project_unavailable_optional(parts, unavailable | set(carried), original.get("rows", []), generated)
 
             # Numeric encoding is lossless and precedes all content hashes.
-            parts = _display_numbers(parts)
-            parts_hashes = {k: digest(v) for k, v in parts.items()}
-
+            parts = measure("projection_digest", _display_numbers, parts)
+            parts_hashes = {key: measure("projection_digest", digest, value) for key, value in parts.items()}
             config_hash = stable_hash(settings.load_strategy())
             manifest = {
                 "contract_version": CONTRACT_VERSION,
@@ -1655,9 +1669,11 @@ def export_local_v2(
                     if isinstance(value, list):
                         return [unqualified_copy(item) for item in value]
                     return value
-                parts = unqualified_copy(parts)
-                manifest["parts_hashes"] = {key: digest(value) for key, value in parts.items()}
-            return _checked_export({
+                parts = measure("projection_digest", unqualified_copy, parts)
+                manifest["parts_hashes"] = {
+                    key: measure("projection_digest", digest, value) for key, value in parts.items()
+                }
+            return measure("projection_digest", _checked_export, {
                 "manifest": manifest,
                 "parts": parts,
             })

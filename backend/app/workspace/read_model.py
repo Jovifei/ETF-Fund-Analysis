@@ -336,7 +336,9 @@ def holdings_view(db: Session, settings: Settings, user_id: int | None) -> dict:
     }
 
 
-def instrument_detail(db: Session, settings: Settings, code: str, user_id: int | None, *, as_of: datetime | None = None, _display_chart: object = _UNSET) -> dict | None:
+def instrument_detail(db: Session, settings: Settings, code: str, user_id: int | None, *,
+                      as_of: datetime | None = None, _display_chart: object = _UNSET,
+                      include_holding: bool = True) -> dict | None:
     read_as_of = market_time(as_of or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
     inst = db.scalar(select(Instrument).where(Instrument.ts_code == code, Instrument.kind.in_(("ETF", "LOF"))))
     if inst is None:
@@ -407,7 +409,9 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
                       "price_basis": "historical_close", "is_realtime": False}
     if issue:
         forecast_rows = {}
-    personal = next((item for item in holdings_view(db, settings, user_id)["items"] if item["ts_code"] == code), None)
+    personal = None
+    if include_holding:
+        personal = next((item for item in holdings_view(db, settings, user_id)["items"] if item["ts_code"] == code), None)
     indicator_available = any(number(value) is not None for value in display_values.values())
     history_reason = (display_chart or {}).get("reason") if not (display_chart or {}).get("available") else None
     volume_missing = (display_chart or {}).get("qualification") in {"legacy_units_unverified", "historical_price_only"} or any(

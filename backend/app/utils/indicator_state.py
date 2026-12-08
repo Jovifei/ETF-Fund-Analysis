@@ -48,6 +48,7 @@ KDJ_KIND_TO_CLS = {
     "low": "kdj-low",
     "healthy": "kdj-ok",
 }
+KDJ_CROSS_UNCONFIRMED_LABEL = "下穿待确认"
 
 VOLUME_KIND_TO_CLS = {"expand": "vol-expand", "contract": "vol-contract", "flat": "vol-flat"}
 
@@ -155,8 +156,11 @@ def classify_kdj(values: dict[str, Any], previous: dict[str, Any] | None, cfg: d
         return {"label": "KDJ不足", "kind": "unknown", "j": j, "k": k, "d": d, "note": ""}
     prev_k = _f(previous or {}, "kdj_k")
     prev_d = _f(previous or {}, "kdj_d")
-    death = k < d and (prev_k is None or prev_d is None or prev_k >= prev_d)
-    if death:
+    previous_missing = prev_k is None or prev_d is None
+    death = k < d and (previous_missing or prev_k >= prev_d)
+    if death and previous_missing:
+        kind, label, note = "death", KDJ_CROSS_UNCONFIRMED_LABEL, "当前 K 低于 D，缺上一期值，无法确认下穿"
+    elif death:
         kind, label, note = "death", "死叉", "空头信号 · 短线谨慎"
     elif j >= float(cfg["j_overbought"]):
         kind, label, note = "overbought", "超买", "短期过热 · 回调风险"

@@ -1,5 +1,48 @@
 import { test, expect } from '@playwright/test'
 
+test('mobile shows row freshness before opening indicators in a fresh batch', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const generation = 102
+  const generated_at = '2026-10-23T06:50:00+00:00'
+  const cases = [
+    { name: '同日旧报价', data_status: 'quote_stale_at_snapshot_generation',
+      quote: { source_time: '2026-10-23T05:00:00+00:00', status: 'stale' }, label: '报价已过期' },
+    { name: '跨日旧报价', data_status: 'quote_stale_at_snapshot_generation',
+      quote: { source_time: '2026-10-22T07:00:00+00:00', status: 'stale' }, label: '报价已过期' },
+    { name: '仅历史数据', data_status: 'historical_price_only', label: '仅历史价格' },
+    { name: '报价源时间未知', data_status: 'quote_source_time_missing', label: '源时间缺失' },
+    { name: '缺少指标', data_status: 'indicator_missing', label: '指标未形成' },
+    { name: '演示标的', data_status: 'quote_stale_at_snapshot_generation',
+      quote: { is_mock: true }, label: '演示数据' },
+  ]
+  const rows = cases.map(({ name, data_status, quote }, index) => ({
+    ts_code: `${510300 + index}.SH`,
+    name,
+    data_status,
+    quote,
+    grade: '观望',
+    history: [{ date: '2026-10-22', close: 5 }],
+  }))
+  const meta = { generation, is_stale: false, research_source: 'local_bundle', generated_at, actionable: false }
+  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, total: rows.length } }))
+  await page.route('**/api/decision-board?*', route => route.fulfill({ json: {
+    ...meta, rows, snapshot_id: 'controlled-102', horizons: [1, 3, 7, 20, 60],
+  } }))
+
+  await page.goto('/')
+  await page.getByLabel('账户', { exact: true }).fill('browser-admin')
+  await page.getByLabel('密码', { exact: true }).fill('test-only-browser-pass')
+  await page.getByRole('button', { name: '登录并进入总览' }).click()
+  await expect(page.getByTestId('local-bundle-generation')).toHaveText('ETF 研究快照 · 6 只标的')
+  for (const { name, label } of cases) {
+    const row = page.getByTestId('mobile-decision-row').filter({ hasText: name })
+    await row.scrollIntoViewIfNeeded()
+    await expect(row.getByText(label, { exact: true })).toBeVisible()
+    await expect(row.locator('details[open]')).toHaveCount(0)
+    await expect(row.getByText('收盘快照·非实时', { exact: true })).toHaveCount(0)
+  }
+})
+
 test('authenticated controlled replay pins one generation and hides cloud collection', async ({ page }, info) => {
   const generation = 101, requested: string[] = [], writes: string[] = [], indexHistory: string[] = [], minuteHistory: string[] = []
   const asOf = '2026-10-23T07:00:00+00:00'

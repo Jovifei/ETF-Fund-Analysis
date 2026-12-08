@@ -17,7 +17,8 @@ from app.workspace.local_atomic import write_json_atomic
 from app.workspace.shadow_bundle import digest
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
-REPORT_VERSION = "local-stability-v2"
+REPORT_VERSION = "local-stability-v3"
+LEGACY_REPORT_VERSION = "local-stability-v2"
 EXECUTION_LINEAGE_VERSION = "local-execution-lineage-v1"
 RESEARCH_TABLES = (
     "daily_bars", "quote_snapshots", "indicator_snapshots", "forecast_snapshots",
@@ -74,6 +75,12 @@ def _diagnostic_phases(items: list[dict]) -> list[dict]:
             "error_type": details.get("error_type"),
             "reason": details.get("reason"),
         })
+        for field in ("recorded_at", "updated_at"):
+            if field in item:
+                try:
+                    phases[-1][field] = _time(item[field]).astimezone(timezone.utc).isoformat()
+                except (TypeError, ValueError, OverflowError):
+                    pass
     return sorted(phases, key=lambda row: row["phase"])
 
 
@@ -239,121 +246,201 @@ def _execution_contract(slot: str, attempt: dict, jobs: list[dict]) -> dict:
     return {"state": "PASS", "mode": mode, "required_stages": sorted(expected), "run_ids": run_ids}
 
 
+def _coverage_proof(slot, session, manifest, required, scope_hash):
+    def closed_research(job):
+        # The dispatch callback validates its database-bound proof before recording this flag.
+        return (job.get("job_name") == "refresh_quotes"
+                and slot in {"16:10", "16:40", "17:40"}
+                and str(job.get("status")).lower() == "partial"
+                and job.get("details", {}).get("coverage_complete") is False
+                and job.get("details", {}).get("accepted_closed_session") is True)
+
+    def settled_daily_research(job):
+        details = job.get("details", {})
+        observed = manifest.get("input_observation") or {}
+        return (job.get("job_name") == "refresh_quotes"
+                and slot in {"16:10", "16:40", "17:40"}
+                and str(job.get("status")).lower() == "partial"
+                and details.get("coverage_complete") is False
+                and details.get("accepted_settled_daily") is True
+                and details.get("accepted_closed_session") is False
+                and details.get("input_basis") == "settled_daily_bars"
+                and observed.get("contract_version") == "settled-daily-research-input-v1"
+                and observed.get("basis") == "settled_daily_bars"
+                and observed.get("is_realtime") is False
+                and observed.get("scope_hash") == scope_hash
+                and observed.get("source_session") == session.isoformat()
+                and observed.get("daily_input_hash") == details.get("settled_daily_input_hash")
+                and observed.get("quote_batch_hash") == details.get("settled_daily_quote_hash")
+                and observed.get("quote_batch_hash") == (manifest.get("execution_lineage") or {}).get("quote_batch_hash"))
+
+    daily = [job for job in required if settled_daily_research(job)]
+    closed = [job for job in required if closed_research(job)]
+    raw_coverage = bool(required) and all(job.get("details", {}).get("coverage_complete") is True for job in required)
+    coverage_ok = bool(required) and all(
+        (job.get("details", {}).get("coverage_complete") is True
+         and str(job.get("status")).lower() == "succeeded") or job in closed or job in daily
+        for job in required)
+    return {
+        "coverage_complete": raw_coverage,
+        "research_coverage_accepted": coverage_ok,
+        "closed_research_jobs": len(closed),
+        "settled_daily_research_jobs": len(daily),
+        "input_qualification": ("settled_daily_research" if daily
+                                else "closed_non_realtime_research" if closed else "source_quality_not_promoted"),
+    }
+
+
+def _qualify_attempt(candidate, jobs, diagnostics, *, planned_at, source_sha, config_hash, scope_hash, as_of):
+    attempt_id = candidate.get("attempt_id")
+    result = {"attempt_id": None, "state": "UNKNOWN"}
+    if not isinstance(attempt_id, str) or re.fullmatch(r"[A-Za-z0-9_-]{1,100}", attempt_id) is None:
+        return {**result, "reason": "attempt_identity_missing"}
+    result["attempt_id"] = attempt_id
+    required = [job for job in jobs if job.get("required") is True
+                and not (job.get("job_name") == "upload" or str(job.get("job_name", "")).startswith("upload_"))]
+    try:
+        slot = planned_at.strftime("%H:%M")
+        receipt = candidate.get("receipt")
+        if isinstance(receipt, dict):
+            received_at = _time(receipt.get("received_at"))
+            result["receipt_received_at"] = received_at.isoformat()
+        execution = _execution_contract(slot, candidate, jobs)
+        result["execution"] = execution
+        if execution["state"] != "PASS":
+            return {**result, "state": execution["state"], "reason": execution["reason"]}
+        if not isinstance(receipt, dict):
+            return {**result, "reason": "receipt_missing"}
+        manifest = candidate["manifest"]
+        finished_at = _time(candidate.get("finished_at"))
+        generated_at = _time(manifest.get("generated_at"))
+        sequence = candidate.get("sequence")
+        bundle_id = candidate.get("bundle_id")
+        receipt_ok = (receipt.get("status") in {"accepted", "already_accepted"}
+                      and _sha256(bundle_id) and digest(manifest) == bundle_id
+                      and receipt.get("bundle_id") == receipt.get("manifest_hash") == bundle_id
+                      and type(sequence) is int and sequence > 0
+                      and type(receipt.get("sequence")) is int and receipt["sequence"] == sequence
+                      and type(manifest.get("sequence")) is int and manifest["sequence"] == sequence)
+        universe = manifest.get("universe")
+        identities_ok = (candidate.get("code_sha") == source_sha and candidate.get("config_hash") == config_hash
+                         and candidate.get("scope_hash") == scope_hash
+                         and manifest.get("contract_version") == "local-display-v2"
+                         and manifest.get("code_sha") == source_sha and manifest.get("config_hash") == config_hash
+                         and isinstance(universe, list) and bool(universe)
+                         and all(isinstance(code, str) for code in universe) and len(set(universe)) == len(universe)
+                         and digest(sorted(universe)) == scope_hash)
+        input_window = (planned_at <= generated_at <= min(received_at, finished_at)
+                        and received_at < _time(manifest.get("expires_at"))
+                        and received_at <= as_of
+                        and received_at.astimezone(SHANGHAI).date() == planned_at.date())
+        result.update(receipt_matched=receipt_ok, identity_matched=identities_ok,
+                      input_window_valid=input_window,
+                      bundle_id=bundle_id if _sha256(bundle_id) else None,
+                      sequence=sequence if type(sequence) is int and sequence > 0 else None,
+                      finished_at=finished_at.isoformat(),
+                      failed_jobs=sum(str(job.get("status")).lower() in {"failed", "interrupted"} for job in jobs),
+                      diagnostic_phases=_diagnostic_phases(diagnostics))
+        if not receipt_ok:
+            return {**result, "state": "FAIL", "reason": "receipt_mismatch"}
+        if not identities_ok:
+            return {**result, "state": "FAIL", "reason": "delivery_identity_mismatch"}
+        if not required or any(type(job.get("details", {}).get("coverage_complete")) is not bool for job in required):
+            return {**result, "reason": "coverage_evidence_missing"}
+        result.update(_coverage_proof(slot, planned_at.date(), manifest, required, scope_hash))
+        if not result["research_coverage_accepted"]:
+            return {**result, "state": "FAIL", "reason": "research_coverage_incomplete"}
+        # The current receiver timestamps its replay response at lookup time.
+        if receipt["status"] != "accepted":
+            return {**result, "reason": "first_receipt_not_proven"}
+        if not input_window:
+            return {**result, "state": "FAIL", "reason": "delivery_time_evidence_conflict"}
+        return {**result, "state": "PASS", "first_qualified_received_at": received_at.isoformat()}
+    except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+        return {**result, "reason": "invalid_or_unavailable_attempt_evidence"}
+
+
+def receipt_is_on_time(slot: str, planned_at: datetime, received_at: datetime, budget_seconds: int) -> bool:
+    elapsed = received_at - planned_at
+    return (timedelta(0) <= elapsed <= timedelta(seconds=budget_seconds)
+            and (slot != "17:40" or received_at < planned_at + timedelta(seconds=DEFAULT_DEADLINES[slot])))
+
+
 def _delivery(session: date, ledger: dict, source_sha: str, config_hash: str,
-              scope_hash: str | None, deadlines: dict[str, int]) -> dict:
+              scope_hash: str | None, deadlines: dict[str, int], *, as_of: datetime | None = None) -> dict:
     if ledger.get("ledger_version") != "local-job-ledger-v1.1" or not _sha256(scope_hash):
         return {"state": "UNKNOWN", "reason": "versioned_ledger_and_expected_scope_required", "slots": []}
+    as_of = as_of or datetime.now(timezone.utc)
     slots = ledger.get("slots", [])
     attempts = ledger.get("attempts", [])
     jobs = ledger.get("jobs", [])
+    diagnostics = ledger.get("diagnostics", [])
     observations = []
     seen_runs, seen_bundles, previous_sequence = set(), set(), 0
     for slot in SLOTS:
         slot_id = f"{session.isoformat()} {slot}"
+        planned_at = datetime.combine(session, time.fromisoformat(slot), SHANGHAI)
         matches = [item for item in slots if item.get("slot_id") == slot_id]
         candidates = [item for item in attempts if item.get("slot_id") == slot_id]
-        result = {"slot_id": slot_id, "state": "MISSING", "attempts": len(candidates)}
+        result = {"slot_id": slot_id, "state": "MISSING", "attempts": len(candidates),
+                  "scheduled_at": planned_at.isoformat(), "deadline_seconds": deadlines.get(slot),
+                  "deadline_exclusive": slot == "17:40"}
+        observations.append(result)
         if len(matches) != 1:
-            observations.append(result)
             continue
         result["ledger_state"] = matches[0].get("status")
-        delivered = [item for item in candidates if item.get("status") == "DELIVERED"]
+        delivered = sorted((item for item in candidates if item.get("status") == "DELIVERED"),
+                           key=lambda item: str(item.get("attempt_id")))
         if matches[0].get("status") != "DELIVERED" or not delivered:
             result["state"] = "MISSED_OR_PENDING"
-            observations.append(result)
             continue
-        # First valid delivery determines slot latency; retries cannot rewrite history.
-        candidate = min(delivered, key=lambda item: item.get("finished_at") or "")
-        receipt = candidate.get("receipt") or {}
-        attempt_jobs = [job for job in jobs if job.get("attempt_id") == candidate.get("attempt_id")]
-        attempt_diagnostics = [item for item in ledger.get("diagnostics", [])
-                               if item.get("attempt_id") == candidate.get("attempt_id")]
-        required = [job for job in attempt_jobs if job.get("required") is True
-                    and not (job.get("job_name") == "upload" or str(job.get("job_name", "")).startswith("upload_"))]
-        try:
-            execution = _execution_contract(slot, candidate, attempt_jobs)
-            result["execution"] = execution
-            if execution["state"] != "PASS":
-                result.update(state=execution["state"], reason=execution["reason"])
-                observations.append(result)
-                continue
-            manifest = candidate["manifest"]
-            accepted_at = _time(receipt.get("received_at"))
-            finished_at = _time(candidate.get("finished_at"))
-            planned_at = datetime.combine(session, time.fromisoformat(slot), SHANGHAI)
-            latency = (max(accepted_at, finished_at) - planned_at).total_seconds()
-            receipt_ok = (receipt.get("status") in {"accepted", "already_accepted"}
-                          and _sha256(candidate.get("bundle_id"))
-                          and digest(manifest) == candidate["bundle_id"]
-                          and receipt.get("bundle_id") == candidate["bundle_id"]
-                          and receipt.get("manifest_hash") == candidate["bundle_id"]
-                          and type(candidate.get("sequence")) is int and candidate["sequence"] > 0
-                          and type(receipt.get("sequence")) is int and receipt["sequence"] == candidate["sequence"]
-                          and type(manifest.get("sequence")) is int and manifest["sequence"] == candidate["sequence"])
-            identities_ok = (candidate.get("code_sha") == source_sha and candidate.get("config_hash") == config_hash
-                             and candidate.get("scope_hash") == scope_hash
-                             and manifest.get("contract_version") == "local-display-v2"
-                             and manifest.get("code_sha") == source_sha and manifest.get("config_hash") == config_hash)
-            universe = manifest.get("universe")
-            identities_ok = identities_ok and (isinstance(universe, list) and bool(universe)
-                and all(isinstance(code, str) for code in universe) and len(set(universe)) == len(universe)
-                and digest(sorted(universe)) == scope_hash)
-            monotonic = (candidate["sequence"] > previous_sequence and candidate["bundle_id"] not in seen_bundles
-                         and not (set(execution["run_ids"]) & seen_runs))
-            previous_sequence = candidate["sequence"]
-            seen_bundles.add(candidate["bundle_id"])
-            seen_runs.update(execution["run_ids"])
-            input_window = planned_at <= _time(manifest.get("generated_at")) <= finished_at
-            input_window = input_window and accepted_at < _time(manifest.get("expires_at"))
-            def closed_research(job):
-                # The dispatch callback records this only after validating its
-                # database-bound typed proof. Raw quality remains false here.
-                return (job.get("job_name") == "refresh_quotes"
-                        and slot in {"16:10", "16:40", "17:40"}
-                        and str(job.get("status")).lower() == "partial"
-                        and job.get("details", {}).get("coverage_complete") is False
-                        and job.get("details", {}).get("accepted_closed_session") is True)
-            def settled_daily_research(job):
-                details = job.get("details", {})
-                observed = manifest.get("input_observation") or {}
-                return (job.get("job_name") == "refresh_quotes"
-                        and slot in {"16:10", "16:40", "17:40"}
-                        and str(job.get("status")).lower() == "partial"
-                        and details.get("coverage_complete") is False
-                        and details.get("accepted_settled_daily") is True
-                        and details.get("accepted_closed_session") is False
-                        and details.get("input_basis") == "settled_daily_bars"
-                        and observed.get("contract_version") == "settled-daily-research-input-v1"
-                        and observed.get("basis") == "settled_daily_bars"
-                        and observed.get("is_realtime") is False
-                        and observed.get("scope_hash") == scope_hash
-                        and observed.get("source_session") == session.isoformat()
-                        and observed.get("daily_input_hash") == details.get("settled_daily_input_hash")
-                        and observed.get("quote_batch_hash") == details.get("settled_daily_quote_hash")
-                        and observed.get("quote_batch_hash") == (manifest.get("execution_lineage") or {}).get("quote_batch_hash"))
-            daily_jobs = [job for job in required if settled_daily_research(job)]
-            closed_jobs = [job for job in required if closed_research(job)]
-            raw_coverage = bool(required) and all(job.get("details", {}).get("coverage_complete") is True for job in required)
-            coverage_ok = bool(required) and all(
-                (job.get("details", {}).get("coverage_complete") is True
-                 and str(job.get("status")).lower() == "succeeded") or closed_research(job) or settled_daily_research(job)
-                for job in required)
-            result.update(latency_seconds=latency, deadline_seconds=deadlines[slot],
-                          receipt_matched=receipt_ok, identity_matched=identities_ok,
-                          monotonic_delivery=monotonic, input_window_valid=input_window,
-                          coverage_complete=raw_coverage, research_coverage_accepted=coverage_ok,
-                          closed_research_jobs=len(closed_jobs), settled_daily_research_jobs=len(daily_jobs),
-                          input_qualification="settled_daily_research" if daily_jobs else "closed_non_realtime_research" if closed_jobs else "source_quality_not_promoted",
-                          bundle_id=candidate.get("bundle_id"),
-                          failed_jobs=sum(str(job.get("status")).lower() in {"failed", "interrupted"} for job in attempt_jobs),
-                          diagnostic_phases=_diagnostic_phases(attempt_diagnostics))
-            result["state"] = "PASS" if (receipt_ok and identities_ok and coverage_ok and monotonic and input_window
-                and accepted_at >= planned_at and 0 <= latency <= deadlines[slot]) else "FAIL"
-            if not required or any(type(job.get("details", {}).get("coverage_complete")) is not bool for job in required):
-                result["state"] = "UNKNOWN"
-        except (ValueError, TypeError, KeyError, AttributeError):
-            result["state"] = "UNKNOWN"
-        observations.append(result)
+        checked = []
+        for candidate in delivered:
+            attempt_id = candidate.get("attempt_id")
+            observation = _qualify_attempt(
+                candidate,
+                [job for job in jobs if job.get("attempt_id") == attempt_id],
+                [item for item in diagnostics if item.get("attempt_id") == attempt_id],
+                planned_at=planned_at, source_sha=source_sha, config_hash=config_hash,
+                scope_hash=scope_hash, as_of=as_of,
+            )
+            if observation["state"] == "PASS":
+                run_ids = set(observation["execution"]["run_ids"])
+                monotonic = (observation["sequence"] > previous_sequence
+                             and observation["bundle_id"] not in seen_bundles
+                             and not (run_ids & seen_runs))
+                observation["monotonic_delivery"] = monotonic
+                if not monotonic:
+                    observation.pop("first_qualified_received_at")
+                    observation.update(state="FAIL", reason="cross_slot_delivery_conflict")
+            checked.append(observation)
+        qualified = sorted((item for item in checked if item["state"] == "PASS"),
+                           key=lambda item: (_time(item["first_qualified_received_at"]), str(item["attempt_id"])))
+        result["rejected_attempts"] = [{key: item[key] for key in ("attempt_id", "state", "reason")}
+                                       for item in checked if item["state"] != "PASS"]
+        result["qualified_attempts"] = [{key: item[key] for key in ("attempt_id", "first_qualified_received_at", "sequence")}
+                                        for item in qualified]
+        if not qualified:
+            result.update(next((item for item in checked if item["state"] == "FAIL"), checked[0]))
+            continue
+        first = qualified[0]
+        accepted_at = _time(first["first_qualified_received_at"])
+        same_time = {item["bundle_id"] for item in qualified
+                     if _time(item["first_qualified_received_at"]) == accepted_at}
+        if len(same_time) > 1:
+            result.update(state="UNKNOWN", reason="ambiguous_first_qualified_receipt")
+            continue
+        result.update(first)
+        previous_sequence = first["sequence"]
+        seen_bundles.add(first["bundle_id"])
+        seen_runs.update(first["execution"]["run_ids"])
+        finished_at = _time(first["finished_at"])
+        on_time = receipt_is_on_time(slot, planned_at, accepted_at, deadlines[slot])
+        result.update(latency_seconds=(accepted_at - planned_at).total_seconds(),
+                      selected_attempt_legacy_latency_seconds=(max(accepted_at, finished_at) - planned_at).total_seconds(),
+                      on_time=on_time, state="PASS" if on_time else "FAIL")
+        if not on_time:
+            result["reason"] = "receipt_deadline_exceeded"
     state = "FAIL" if any(row["state"] == "FAIL" for row in observations) else (
         "UNKNOWN" if any(row["state"] == "UNKNOWN" for row in observations) else
         "PASS" if all(row["state"] == "PASS" for row in observations) else "PARTIAL")
@@ -406,7 +493,7 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
                                   expected_source_sha if expected_runtime_project is not None else None,
                                   expected_config_hash if expected_runtime_project is not None else None),
               "delivery": _delivery(session, ledger_summary, expected_source_sha, expected_config_hash,
-                                    expected_scope_hash, deadlines or DEFAULT_DEADLINES)}
+                                    expected_scope_hash, deadlines or DEFAULT_DEADLINES, as_of=as_of)}
     start = datetime.combine(session, time(13, 55), SHANGHAI)
     end = expected_observation_end or datetime.combine(session, time(16, 30), SHANGHAI)
     if end.tzinfo is None or end.astimezone(SHANGHAI).date() != session:
@@ -432,12 +519,16 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
     return report
 
 
+def stability_report_path(root: Path, session: date) -> Path:
+    return root / "receipts" / "stability" / f"{session.isoformat()}.v3.json"
+
+
 def record_stability(root: Path, report: dict) -> Path:
     """Store only the sanitized result, never raw provider or credential captures."""
     session = date.fromisoformat(report["session"])
     if report.get("report_version") != REPORT_VERSION:
         raise ValueError("unsupported stability report")
-    path = root / "receipts" / "stability" / f"{session.isoformat()}.json"
+    path = stability_report_path(root, session)
     if path.exists():
         previous = json.loads(path.read_text(encoding="utf-8"))
         if previous.get("state") == "FAIL":
@@ -454,6 +545,8 @@ def summarize_stability(reports: list[dict] | Path) -> dict:
                    for path in sorted((reports / "receipts" / "stability").glob("*.json"))]
     # Duplicate copies of one day do not create a second trading session.
     by_day = {item["session"]: item for item in reports if item.get("report_version") == REPORT_VERSION}
+    historical = {item["session"]: item.get("state") for item in reports
+                  if item.get("report_version") == LEGACY_REPORT_VERSION and isinstance(item.get("session"), str)}
     eligible = [item for item in by_day.values() if item.get("state") == "PASS"
                 and item.get("calendar", {}).get("verified") is True
                 and item.get("calendar", {}).get("is_trade_day") is True]
@@ -463,6 +556,7 @@ def summarize_stability(reports: list[dict] | Path) -> dict:
             else "PASS" if passed else "PARTIAL",
             "verified_trade_days": sorted(item["session"] for item in eligible),
             "required_trade_days": 2, "sessions": {day: item.get("state") for day, item in sorted(by_day.items())},
+            "legacy_sessions": historical,
             "scope": "scheduled_delivery_and_14_research_tables_zero_growth",
             "consumer_identity": {"state": "NOT_RUN"}, "actionable": False,
             "calibration_status": "not_calibrated"}
