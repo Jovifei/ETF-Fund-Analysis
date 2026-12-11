@@ -8,9 +8,11 @@ from app.workspace.local_dispatch import dispatch_once, DISPATCH_SLOTS, FULL_SLO
 from app.workspace.local_job_ledger import LocalJobLedger
 from app.workspace.local_schedule import LocalRunLock
 from app.workspace.shadow_bundle import digest
+from app.workspace import display_scope
 
 TZ = ZoneInfo('Asia/Shanghai')
 IDENTITY = {'code_sha': 'a' * 40, 'config_hash': 'b' * 64, 'scope_hash': 'c' * 64}
+APPROVED = sorted(display_scope.approved_display_universe())
 
 
 class Calendar:
@@ -188,7 +190,7 @@ def test_legacy_run_callback_does_not_require_diagnostic_hook(tmp_path):
 
 def manifest_for(now):
     return {'contract_version': 'local-display-v2', 'code_sha': IDENTITY['code_sha'],
-            'config_hash': IDENTITY['config_hash'], 'universe': ['510300.SH'], 'sequence': 99,
+            'config_hash': IDENTITY['config_hash'], 'universe': list(APPROVED), 'sequence': 99,
             'generated_at': now.isoformat(), 'expires_at': (now + timedelta(hours=2)).isoformat()}
 
 
@@ -202,14 +204,16 @@ def fast_parts(at, *, source_time=None):
     quote = {'price': 1.1, 'source_time': (source_time or at).isoformat(),
              'fetched_at': at.replace(tzinfo=None).isoformat(), 'source': 'sina:hq_sinajs:v1',
              'is_realtime': True, 'timestamp_verified': True, 'is_mock': False, 'actionable': False}
-    row = {'ts_code': '510300.SH', 'grade': '观望', 'research_only': True, 'actionable': False,
-           'quote': {key: quote[key] for key in ('source', 'source_time', 'timestamp_verified', 'is_realtime', 'is_mock')}}
-    return {'overview': {'rows': [row]},
-            'details': {'510300.SH': {'instrument': {'ts_code': '510300.SH'}, 'decision': row,
-                        'quote': quote, 'read_as_of': at.isoformat(), 'indicator_values': {},
-                        'forecasts': {}, 'support_resistance': None, 'holding': None,
-                        'research_only': True, 'actionable': False}},
-            'charts': {}, 'sectors': {'sectors': []}}
+    rows, details = [], {}
+    for code in APPROVED:
+        row = {'ts_code': code, 'grade': '观望', 'research_only': True, 'actionable': False,
+               'quote': {key: quote[key] for key in ('source', 'source_time', 'timestamp_verified', 'is_realtime', 'is_mock')}}
+        rows.append(row)
+        details[code] = {'instrument': {'ts_code': code}, 'decision': row,
+                         'quote': quote, 'read_as_of': at.isoformat(), 'indicator_values': {},
+                         'forecasts': {}, 'support_resistance': None, 'holding': None,
+                         'research_only': True, 'actionable': False}
+    return {'overview': {'rows': rows}, 'details': details, 'charts': {}, 'sectors': {'sectors': []}}
 
 
 def test_upload_failure_replays_same_package_without_recompute(tmp_path):

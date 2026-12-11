@@ -6,6 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from app.workspace import display_scope
 from app.workspace.shadow_bundle import digest
 
 
@@ -24,7 +25,7 @@ def run_args(tmp_path):
     (tmp_path / 'research.sqlite3').touch()
     config = tmp_path / 'config' / 'live.json'
     config.parent.mkdir()
-    config.write_text(json.dumps({'universe': ['510300.SH', '512480.SH']}))
+    config.write_text(json.dumps({'universe': list(display_scope.approved_display_universe())}))
     return SimpleNamespace(root=str(tmp_path), db=str(tmp_path / 'research.sqlite3'), config=str(config),
         profile='live', provider='public_composite', expected_sha='b' * 40, private_research=True,
         closed_session_research=False, no_upload=True, compute_only=False, skip_trade_day_check=True,
@@ -43,7 +44,7 @@ def test_auto_recovers_missing_base_with_full_pipeline(cli, run_args, monkeypatc
     monkeypatch.setattr(cli, 'create_base_manifest', _base_on_completion)
     monkeypatch.setattr(cli, 'build_execution_lineage', lambda *a, **k: {'mode': k['mode'],
         'execution_hash': k['execution_hash'], 'config_file_hash': k['config_file_hash']})
-    monkeypatch.setattr(cli, 'export_local_v2', lambda *a, **k: {'manifest': {'sequence': k['sequence']}})
+    monkeypatch.setattr(cli, 'export_local_v2', lambda *a, **k: {'manifest': {'sequence': k['sequence'], 'universe': k['universe']}})
     assert cli.cmd_run(run_args) == 0
     assert calls == ['full']
     base = json.loads((Path(run_args.root) / 'state' / 'settled_base.json').read_text())
@@ -75,7 +76,7 @@ def test_fast_rechecks_inputs_before_export_and_marks_optional_unavailable(cli, 
         assert checks[-2:] == ['base', 'quotes']
         assert k['execution_lineage']['mode'] == 'fast'
         assert len(k['execution_lineage']['execution_hash']) == 64
-        return {'manifest': {'sequence': k['sequence']}}
+        return {'manifest': {'sequence': k['sequence'], 'universe': k['universe']}}
     monkeypatch.setattr(cli, 'export_local_v2', export)
     assert cli.cmd_run(run_args) == 0
 
@@ -140,7 +141,7 @@ def test_full_mode_keeps_partial_market_context_and_flags_failed_sectors(cli, ru
     def export(*a, **k):
         assert k['unavailable_parts'] == ['sectors']
         assert k['carry_optional'] is False
-        return {'manifest': {'sequence': k['sequence']}}
+        return {'manifest': {'sequence': k['sequence'], 'universe': k['universe']}}
     monkeypatch.setattr(cli, 'export_local_v2', export)
     assert cli.cmd_run(run_args) == 0
 
@@ -164,7 +165,7 @@ def test_upload_failure_reports_actual_safe_diagnostic(cli, run_args, monkeypatc
         return original_read(args)
     monkeypatch.setattr(cli, 'read_execution', read)
     monkeypatch.setattr(cli, 'build_execution_lineage', lambda *a, **k: {})
-    monkeypatch.setattr(cli, 'export_local_v2', lambda *a, **k: {'manifest': {'sequence': k['sequence']}})
+    monkeypatch.setattr(cli, 'export_local_v2', lambda *a, **k: {'manifest': {'sequence': k['sequence'], 'universe': k['universe']}})
     def upload(*a):
         assert failure_stage == 'transport_receipt', 'validation must block transport'
         raise TimeoutError('secret=private-payload https://private.invalid')

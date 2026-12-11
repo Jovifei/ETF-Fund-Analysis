@@ -122,6 +122,13 @@ def load_pending_bundle(root: Path, attempt: dict, identity: dict, *, now: datet
         raise ValueError('pending bundle over budget')
     bundle = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=_unique_object)
     manifest = bundle.get('manifest', {})
+    from app.workspace import display_scope
+    try:
+        # A pending bundle written before this gate (or under a reduced config)
+        # must never be replayed into an accepted generation.
+        display_scope.assert_approved_display_universe(manifest.get('universe'))
+    except display_scope.ApprovedScopeError as exc:
+        raise ValueError(str(exc)) from None
     if (not verify_bundle_integrity(bundle, now=now) or digest(manifest) != attempt.get('bundle_id')
             or manifest.get('code_sha') != identity['code_sha']
             or manifest.get('config_hash') != identity['config_hash']

@@ -13,6 +13,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.services.trading_calendar_service import TradingCalendarService
+from app.workspace import display_scope
 from app.workspace.local_atomic import write_json_atomic
 from app.workspace.shadow_bundle import digest
 
@@ -323,10 +324,16 @@ def _qualify_attempt(candidate, jobs, diagnostics, *, planned_at, source_sha, co
                       and type(receipt.get("sequence")) is int and receipt["sequence"] == sequence
                       and type(manifest.get("sequence")) is int and manifest["sequence"] == sequence)
         universe = manifest.get("universe")
+        try:
+            display_scope.assert_approved_display_universe(universe)
+            scope_approved = True
+        except display_scope.ApprovedScopeError:
+            scope_approved = False
         identities_ok = (candidate.get("code_sha") == source_sha and candidate.get("config_hash") == config_hash
                          and candidate.get("scope_hash") == scope_hash
                          and manifest.get("contract_version") == "local-display-v2"
                          and manifest.get("code_sha") == source_sha and manifest.get("config_hash") == config_hash
+                         and scope_approved
                          and isinstance(universe, list) and bool(universe)
                          and all(isinstance(code, str) for code in universe) and len(set(universe)) == len(universe)
                          and digest(sorted(universe)) == scope_hash)
@@ -335,6 +342,7 @@ def _qualify_attempt(candidate, jobs, diagnostics, *, planned_at, source_sha, co
                         and received_at <= as_of
                         and received_at.astimezone(SHANGHAI).date() == planned_at.date())
         result.update(receipt_matched=receipt_ok, identity_matched=identities_ok,
+                      scope_approved=scope_approved,
                       input_window_valid=input_window,
                       bundle_id=bundle_id if _sha256(bundle_id) else None,
                       sequence=sequence if type(sequence) is int and sequence > 0 else None,
@@ -343,6 +351,8 @@ def _qualify_attempt(candidate, jobs, diagnostics, *, planned_at, source_sha, co
                       diagnostic_phases=_diagnostic_phases(diagnostics))
         if not receipt_ok:
             return {**result, "state": "FAIL", "reason": "receipt_mismatch"}
+        if not scope_approved:
+            return {**result, "state": "FAIL", "reason": "scope_mismatch"}
         if not identities_ok:
             return {**result, "state": "FAIL", "reason": "delivery_identity_mismatch"}
         if not required or any(type(job.get("details", {}).get("coverage_complete")) is not bool for job in required):

@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import lru_cache
 import pytest
 
+from app.workspace import display_scope
 from app.workspace.local_stability import (
     RESEARCH_TABLES, assess_session, compare_cloud_captures,
     record_stability, summarize_stability, FULL_STAGES, FAST_STAGES, FULL_SLOTS,
@@ -19,8 +20,8 @@ SHA = "a" * 40
 CONFIG = "b" * 64
 IMAGE = "sha256:" + "c" * 64
 SLOTS = ("11:40", "13:55", "14:20", "14:30", "14:45", "14:50", "14:55", "15:00", "15:15", "16:10", "16:40", "17:40")
-UNIVERSE = ["510300.SH"]
-SCOPE = digest(UNIVERSE)
+UNIVERSE = list(display_scope.approved_display_universe())
+SCOPE = digest(sorted(UNIVERSE))
 
 
 class Calendar:
@@ -534,6 +535,17 @@ def test_manifest_context_scope_receipt_and_order_must_all_agree(change):
             attempt["manifest"]["sequence"] = ledger["attempts"][0]["sequence"]
         _rebind(attempt)
     assert session(ledger_summary=ledger)["state"] != "PASS"
+
+
+def test_non_approved_manifest_scope_marks_the_slot_scope_mismatch():
+    ledger = jobs()
+    attempt = ledger["attempts"][2]  # 14:20
+    attempt["manifest"]["universe"] = UNIVERSE[:-1]  # 33 codes, still internally coherent
+    _rebind(attempt)
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "FAIL" and row["reason"] == "scope_mismatch"
+    assert row["scope_approved"] is False
+    assert row["rejected_attempts"][0]["reason"] == "scope_mismatch"
 
 
 def test_actual_full_fallback_needs_full_stages_and_cannot_claim_fast():

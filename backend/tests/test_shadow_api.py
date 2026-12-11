@@ -4,6 +4,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 from app.workspace import shadow_api
+from app.workspace import display_scope
 from app.core.security import require_current_user
 from test_shadow_bundle import NOW,bundle
 
@@ -86,7 +87,7 @@ def test_sync_and_preview_local_display_v2(tmp_path, monkeypatch):
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
             "actionable": False,
             "data_origin": "local_research",
-            "universe": ["510300.SH"],
+            "universe": list(display_scope.approved_display_universe()),
             "parts_hashes": compute_parts_hashes(parts),
         },
         "parts": parts,
@@ -150,7 +151,7 @@ def test_sync_with_gzip_payload(tmp_path, monkeypatch):
             "expires_at": (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat(),
             "actionable": False,
             "data_origin": "local_research",
-            "universe": ["510300.SH"],
+            "universe": list(display_scope.approved_display_universe()),
             "parts_hashes": compute_parts_hashes(parts),
         },
         "parts": parts,

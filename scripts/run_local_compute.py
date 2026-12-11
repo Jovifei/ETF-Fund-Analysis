@@ -35,6 +35,29 @@ from app.workspace.local_schedule import LocalRunLock
 from app.workspace.local_atomic import write_json_atomic
 from app.workspace.local_execution import execution_identity
 from app.workspace.local_job_ledger import public_error_type
+from app.workspace import display_scope
+
+
+def scope_block(root, error):
+    """Persist and print a bounded, readable approved-scope rejection."""
+    from datetime import datetime, timezone
+    payload = {'status': 'export_blocked', 'reason': getattr(error, 'code', 'scope_mismatch')}
+    for key in ('expected_count', 'actual_count', 'missing', 'unexpected'):
+        value = getattr(error, key, None)
+        if value is not None:
+            payload[key] = value
+    for key in ('missing_truncated', 'unexpected_truncated'):
+        if getattr(error, key, False):
+            payload[key] = True
+    payload['checked_at'] = datetime.now(timezone.utc).isoformat()
+    try:
+        outbox = Path(root) / 'outbox'
+        outbox.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(outbox / 'last_export_error.json', payload)
+    except Exception:
+        pass
+    print(json.dumps(payload, ensure_ascii=False))
+    return 1
 
 
 @contextmanager
@@ -129,6 +152,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     # shares this single sample, keeping one run on one settled session.
     run_now = datetime.now(settings.timezone)
     universe = cfg["universe"]
+    if args.profile == "live" and not getattr(args, "compute_only", False):
+        # Producer-side hard gate: a live display run may only export the
+        # approved 34-code scope. Check before any compute so a mismatched
+        # configuration cannot spend provider calls or write an outbox file.
+        try:
+            display_scope.assert_approved_display_universe(universe)
+        except display_scope.ApprovedScopeError as exc:
+            return scope_block(root, exc)
     admission = cfg.get("provider_admission")
     private_research = getattr(args, "private_research", False)
     closed_session_research = getattr(args, "closed_session_research", False)
@@ -286,6 +317,15 @@ def cmd_run(args: argparse.Namespace) -> int:
         if projection_diagnostic:
             for phase, duration_seconds in projection_seconds.items():
                 projection_diagnostic(phase, status='succeeded', duration_seconds=duration_seconds)
+
+        if args.profile == "live":
+            # Final gate before the bundle is written (and before an export
+            # intent is recorded): the manifest itself must carry the approved
+            # 34-code universe, never a silently reduced scope.
+            try:
+                display_scope.assert_approved_display_universe(bundle.get("manifest", {}).get("universe"))
+            except display_scope.ApprovedScopeError as exc:
+                return scope_block(root, exc)
 
         bundle_path = outbox / f"bundle_{bundle['manifest']['sequence']}.json"
         if callback := getattr(args, '_on_export_intent', None):
