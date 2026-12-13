@@ -587,3 +587,83 @@ def test_p02_bounded_parallel_fetch_shortens_wall_time(tmp_path, monkeypatch):
         engine.dispose()
     print(f"P02 sequential={timings['sequential']:.3f}s parallel={timings['parallel']:.3f}s")
     assert timings["parallel"] < timings["sequential"]
+
+
+# ------------------------------------------- P2-1 audit trace attribution -----
+
+TRACE_CODES = ["159915.SZ", "510300.SH", "510500.SH", "512100.SH"]
+
+
+class TraceProvider:
+    """Distinct rows per code so every fetch has a unique composite trace hash."""
+
+    name = "fixture_trace_daily_provider"
+
+    def fetch_daily_bars(self, code, start_date, end_date):
+        price = 2.0 + (TRACE_CODES.index(code) * 0.1)
+        rows, day = [], end_date - timedelta(days=4)
+        while day <= end_date:
+            if day.weekday() < 5:
+                rows.append(BarRecord(ts_code=code, trade_date=day, open=price, high=price + 0.02,
+                                      low=price - 0.02, close=price, pre_close=price - 0.001,
+                                      pct_change=0.1, volume=1000, amount=price * 1000,
+                                      adjust="none", source="akshare:em:v101"))
+            day += timedelta(days=1)
+        return rows
+
+
+def _trace_audit_run(tmp_path, monkeypatch, *, workers):
+    from sqlalchemy import func
+    from app.models import ProviderAudit
+    from app.providers.composite import CompositeProvider
+    from app.services import market_service as market_module
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return AT.astimezone(tz) if tz else AT.replace(tzinfo=None)
+
+    monkeypatch.setattr(market_module, "datetime", Clock)
+    settings, engine = _fetch_db(tmp_path, TRACE_CODES)
+    settings = settings.model_copy(update={"local_bars_fetch_workers": workers})
+    service = market_module.MarketService(
+        CompositeProvider([TraceProvider()]), settings, persist_provider_audits=True,
+        provider_factory=(lambda: CompositeProvider([TraceProvider()])) if workers > 1 else None)
+    with Session(engine) as db, db.begin():
+        result = service.refresh_daily_bars(db)
+        audits = db.scalars(select(ProviderAudit).order_by(ProviderAudit.id)).all()
+        stored = db.scalar(select(func.count()).select_from(DailyBar))
+        observed = [{"quality_hash": row.quality_hash, "provider": row.provider,
+                     "record_count": row.record_count} for row in audits]
+    engine.dispose()
+    return {key: value for key, value in result.items() if key != "run_id"}, observed, stored
+
+
+def _expected_trace_hashes(end_date):
+    provider = TraceProvider()
+    expected = {}
+    for code in TRACE_CODES:
+        rows = provider.fetch_daily_bars(code, end_date, end_date)
+        expected[code] = (stable_hash(rows), len(rows))
+    return expected
+
+
+def test_c1_provider_audit_traces_map_per_instrument_in_both_modes(tmp_path, monkeypatch):
+    seq_result, seq_audits, seq_stored = _trace_audit_run(
+        tmp_path / "seq-audit", monkeypatch, workers=1)
+    par_result, par_audits, par_stored = _trace_audit_run(
+        tmp_path / "par-audit", monkeypatch, workers=2)
+    # The parallel fetch must not change the ingestion result.
+    assert par_result == seq_result
+    # 4 instruments x 3 stored trading days; the outcome-level "stored" is per instrument.
+    assert (seq_stored, par_stored) == (12, 12)
+    assert par_result["requested"] == 4 and par_result["completed"] == 4
+    assert par_result["stored_qualified_target_completed"] == 4
+    assert par_result["coverage_complete"] is True
+    expected = _expected_trace_hashes(date.fromisoformat(par_result["target_trade_date"]))
+    for label, observed in (("sequential", seq_audits), ("parallel", par_audits)):
+        mapped = [next((code for code, (digest, _count) in expected.items()
+                        if digest == row["quality_hash"]), None) for row in observed]
+        assert mapped == TRACE_CODES, (label, mapped)
+        assert [row["record_count"] for row in observed] == [expected[code][1] for code in TRACE_CODES]
+        assert all(row["provider"] == TraceProvider.name for row in observed)

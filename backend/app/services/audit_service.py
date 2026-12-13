@@ -30,9 +30,17 @@ def record_provider_audit(
     error: Exception | None = None,
     latency_ms: float | None = None,
     source_time: datetime | None = None,
+    traces: list | None = None,
 ) -> None:
-    if isinstance(provider, CompositeProvider) and provider.last_trace:
-        for trace in provider.last_trace:
+    # ``traces`` lets a caller that fetched on a shared worker provider supply
+    # the snapshot taken right after its own fetch. Without it, a concurrently
+    # reused CompositeProvider.last_trace would attribute another instrument's
+    # trace to this audit row.
+    observed = traces
+    if observed is None:
+        observed = provider.last_trace if isinstance(provider, CompositeProvider) else ()
+    if isinstance(provider, CompositeProvider) and observed:
+        for trace in observed:
             db.add(
                 ProviderAudit(
                     run_id=run_id,
