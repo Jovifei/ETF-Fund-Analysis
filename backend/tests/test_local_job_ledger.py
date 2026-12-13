@@ -467,6 +467,115 @@ def test_export_intent_boundaries_and_quarantine_do_not_regress(tmp_path):
     assert other.get_slot("2026-10-16 14:50")["status"] == "QUARANTINED"
 
 
+SKIP_DETAILS = {"coverage_complete": False, "requested": 34, "completed": 20,
+                "response_target_completed": 20, "stored_qualified_target_completed": 20,
+                "failed_count": 0, "target_trade_date": "2026-10-16"}
+
+
+def _skip_attempt(ledger, when=None, slot="15:15", details=None, run_id="run-skip"):
+    when = when or now(15, 16)
+    due = ledger.plan_due(when, verified_trading=True, identity=IDENTITY, slots=(slot,))
+    attempt = ledger.claim(due["slot_id"], when, identity=IDENTITY, lock_held=True)
+    ledger.record_job(attempt["attempt_id"], "refresh_bars", status="partial", now=when,
+                      run_id=run_id, details=dict(details or SKIP_DETAILS))
+    return attempt
+
+
+def test_expected_skip_marks_first_intraday_attempt_terminal(tmp_path):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger)
+    result = ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 17), universe_size=34)
+    assert result["status"] == "EXPECTED_SKIPPED"
+    assert result["reason"] == "upstream_daily_incomplete"
+    assert ledger.get_slot(attempt["slot_id"])["status"] == "EXPECTED_SKIPPED"
+    assert LocalJobLedger(tmp_path).get_attempt(attempt["attempt_id"])["status"] == "EXPECTED_SKIPPED"
+    again = ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 18), universe_size=34)
+    assert again["status"] == "EXPECTED_SKIPPED"
+    assert ledger.plan_due(now(15, 19), verified_trading=True, identity=IDENTITY,
+                           slots=("15:15",)) is None
+    with pytest.raises(ValueError):
+        ledger.fail(attempt["attempt_id"], reason="late", now=now(15, 20))
+
+
+def test_expected_skip_is_not_superseded_by_a_newer_slot(tmp_path):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger)
+    ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 17), universe_size=34)
+    due = ledger.plan_due(now(16, 11), verified_trading=True, identity=IDENTITY)
+    assert due["slot"] == "16:10"
+    assert ledger.get_slot(attempt["slot_id"])["status"] == "EXPECTED_SKIPPED"
+
+
+def test_expected_skip_rejects_a_second_attempt(tmp_path):
+    ledger = LocalJobLedger(tmp_path)
+    first = _skip_attempt(ledger)
+    ledger.fail(first["attempt_id"], reason="ProviderError", now=now(15, 16))
+    retry_when = now(15, 17) + timedelta(seconds=1)
+    due = ledger.plan_due(retry_when, verified_trading=True, identity=IDENTITY, slots=("15:15",))
+    second = ledger.claim(due["slot_id"], retry_when, identity=IDENTITY, lock_held=True)
+    assert second["attempt_no"] == 2
+    ledger.record_job(second["attempt_id"], "refresh_bars", status="partial", now=retry_when,
+                      run_id="run-skip-2", details=dict(SKIP_DETAILS))
+    with pytest.raises(ValueError, match="first natural attempt"):
+        ledger.mark_expected_skip(second["attempt_id"], now=now(15, 19), universe_size=34)
+
+
+@pytest.mark.parametrize("slot,when", [("14:50", now(14, 51)), ("17:40", now(17, 41))])
+def test_expected_skip_is_limited_to_intraday_slots(tmp_path, slot, when):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger, when=when, slot=slot)
+    with pytest.raises(ValueError, match="intraday"):
+        ledger.mark_expected_skip(attempt["attempt_id"], now=when + timedelta(seconds=30),
+                                  universe_size=34)
+
+
+def test_expected_skip_rejects_a_bundle_or_sequence(tmp_path):
+    import sqlite3
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger)
+    with sqlite3.connect(ledger.path) as db:
+        db.execute("UPDATE attempts SET bundle_id=? WHERE attempt_id=?",
+                   ("c" * 64, attempt["attempt_id"]))
+    with pytest.raises(ValueError, match="bundle or sequence"):
+        ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 17), universe_size=34)
+
+
+def test_expected_skip_rejects_a_hidden_failed_required_job(tmp_path):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger)
+    ledger.record_job(attempt["attempt_id"], "refresh_quotes", status="failed",
+                      now=now(15, 16), run_id="run-quotes")
+    with pytest.raises(ValueError, match="another failed or unfinished job"):
+        ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 17), universe_size=34)
+
+
+@pytest.mark.parametrize("change", [
+    {"completed": 34}, {"stored_qualified_target_completed": 34},
+    {"failed_count": 1}, {"coverage_complete": True},
+    {"target_trade_date": "2026-10-15"}, {"reason": "private"},
+])
+def test_expected_skip_revalidates_recorded_bars_facts(tmp_path, change):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger, details={**SKIP_DETAILS, **change})
+    with pytest.raises(ValueError, match="bars"):
+        ledger.mark_expected_skip(attempt["attempt_id"], now=now(15, 17), universe_size=34)
+
+
+def test_partial_settlement_marker_and_basis_are_strictly_typed(tmp_path):
+    ledger = LocalJobLedger(tmp_path)
+    attempt = _skip_attempt(ledger)
+    aid = attempt["attempt_id"]
+    for change in ({"accepted_partial_settlement": "yes"}, {"accepted_basis": "other"}):
+        with pytest.raises(ValueError):
+            ledger.record_job(aid, "refresh_quotes", status="succeeded", now=now(15, 16),
+                              details=change)
+    ledger.record_job(aid, "refresh_quotes", status="succeeded", now=now(15, 16),
+                      details={"accepted_partial_settlement": True,
+                               "accepted_basis": "stored_qualified_complete"})
+    details = ledger.get_job(aid, "refresh_quotes")["details"]
+    assert details["accepted_partial_settlement"] is True
+
+
 def test_calendar_and_prior_day_never_replay_historical_slots(tmp_path):
     ledger = LocalJobLedger(tmp_path)
     claim(ledger)

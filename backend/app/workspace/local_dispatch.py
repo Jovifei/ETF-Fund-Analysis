@@ -149,7 +149,8 @@ def load_pending_bundle(root: Path, attempt: dict, identity: dict, *, now: datet
 
 
 def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=utc_now,
-                  slots=DISPATCH_SLOTS, recover_export=None, execution=None) -> int:
+                  slots=DISPATCH_SLOTS, recover_export=None, execution=None,
+                  universe_size: int | None = None) -> int:
     """Execute at most the newest eligible slot; the next minute catches overruns.
 
     run_job(mode, on_task, on_export, on_receipt, lock) returns its actual exit
@@ -233,6 +234,12 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
                 details.update({key: result[key] for key in ('failure_stage', 'reason', 'error_type') if key in result})
             if name == 'refresh_bars' and DAILY_COVERAGE_COUNTS & set(result):
                 details.update({key: result[key] for key in (*DAILY_COVERAGE_COUNTS, 'target_trade_date') if key in result})
+            if name == 'refresh_bars':
+                if 'accepted_partial_settlement' in result:
+                    details['accepted_partial_settlement'] = result.get('accepted_partial_settlement') is True
+                coverage = result.get('settlement_coverage')
+                if isinstance(coverage, dict) and isinstance(coverage.get('accepted_basis'), str):
+                    details['accepted_basis'] = coverage['accepted_basis']
             details.update({'source_task_status': result.get('status', 'unknown'),
                             'accepted_closed_session': closed_session_result_accepted(result)})
             if name in task_starts:
@@ -266,6 +273,19 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
             lineage = bundle['manifest'].get('execution_lineage') or {}
             if execution is not None and any(lineage.get(key) != value for key, value in execution.items()):
                 raise ValueError('claimed execution configuration changed')
+            coverage = bundle['manifest'].get('settlement_coverage')
+            if coverage is not None:
+                bars_job = ledger.get_job(aid, 'refresh_bars')
+                details = (bars_job or {}).get('details') or {}
+                observed = {key: details.get(key) for key in
+                            ('requested', 'completed', 'response_target_completed', 'stored_qualified_target_completed')}
+                if (not isinstance(coverage, dict)
+                        or coverage.get('accepted_basis') != 'stored_qualified_complete'
+                        or coverage.get('coverage_complete') is not False
+                        or any(coverage.get(key) != value for key, value in observed.items())
+                        or coverage.get('slot_id') != slot['slot_id']
+                        or coverage.get('target_trade_date') != details.get('target_trade_date')):
+                    raise ValueError('manifest settlement coverage does not match recorded bars result')
             details = {key: lineage.get(key) for key in ('execution_hash', 'config_file_hash',
                                                         'base_input_hash', 'quote_batch_hash')}
             details['execution_mode'] = lineage.get('mode')
@@ -285,6 +305,17 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
                          on_export_intent=on_export_intent,
                          on_export=on_export, on_receipt=on_receipt, lock=lock,
                          **_diagnostic_hook(run_job, on_diagnostic), **_slot_hook(run_job, slot['slot_id']))
+        if result == 3:
+            # Exit 3 is only a candidate; the ledger revalidates attempt_no,
+            # slot window, bundle absence and the recorded bars facts.
+            try:
+                if universe_size is None:
+                    raise ValueError('expected skip universe size unavailable')
+                ledger.mark_expected_skip(aid, now=now(), universe_size=universe_size)
+            except ValueError:
+                ledger.fail(aid, reason='expected_skip_unqualified', now=now())
+                return 1
+            return 0
         latest = ledger.get_attempt(aid)
         if latest['status'] == 'DELIVERED':
             return result

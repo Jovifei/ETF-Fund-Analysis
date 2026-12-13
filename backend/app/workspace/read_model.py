@@ -338,13 +338,19 @@ def holdings_view(db: Session, settings: Settings, user_id: int | None) -> dict:
 
 def instrument_detail(db: Session, settings: Settings, code: str, user_id: int | None, *,
                       as_of: datetime | None = None, _display_chart: object = _UNSET,
-                      include_holding: bool = True) -> dict | None:
+                      include_holding: bool = True, _cache: dict | None = None) -> dict | None:
     read_as_of = market_time(as_of or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
     inst = db.scalar(select(Instrument).where(Instrument.ts_code == code, Instrument.kind.in_(("ETF", "LOF"))))
     if inst is None:
         return None
     board_service = DecisionBoardService(settings)
-    board_payload = board_service.read_latest(db, at=read_as_of) or {}
+    board_key = ("board_payload", iso(read_as_of))
+    if _cache is not None and board_key in _cache:
+        board_payload = _cache[board_key]
+    else:
+        board_payload = board_service.read_latest(db, at=read_as_of) or {}
+        if _cache is not None:
+            _cache[board_key] = board_payload
     row = board_service.instrument_from_payload(board_payload, code)
     decision_after_read = (
         board_payload.get("read_contract") == "snapshot_after_read_time"
@@ -378,10 +384,16 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
             if item.expected_return is None or item.p_up is None:
                 forecast_rows[str(horizon)]["unavailable_reason"] = (item.diagnostics_json or {}).get("reason") or "forecast_value_missing"
     from app.providers.data_contract import history_issues
-    issue = history_issues(db, settings, [inst.id]).get(inst.id)
+    history_key = ("history_issue", inst.id)
+    if _cache is not None and history_key in _cache:
+        issue = _cache[history_key]
+    else:
+        issue = history_issues(db, settings, [inst.id]).get(inst.id)
+        if _cache is not None:
+            _cache[history_key] = issue
     view_quote = quote_view(quote, settings, as_of=read_as_of)
     if _display_chart is _UNSET:
-        display_chart = chart_data(db, settings, code, "1d", 60, as_of=read_as_of)
+        display_chart = chart_data(db, settings, code, "1d", 60, as_of=read_as_of, _cache=_cache)
     elif _display_chart is None or _display_chart == {}:
         display_chart = None
     else:
@@ -470,7 +482,7 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
         "target_trade_date": expected.isoformat() if expected else None,
         "history_issue": issue, "indicator_basis": (display_chart or {}).get("indicator_basis") or ("persisted_snapshot" if indicator and not issue else "historical_price_display"),
         "indicator_input_hash": (display_chart or {}).get("input_hash"), "chart_series_id": (display_chart or {}).get("series_id"),
-        "indicator_values": display_values, "indicator_version": (display_chart or {}).get("indicator_version") or (indicator.version if indicator and not issue else settings.load_strategy()["indicator_version"]),
+        "indicator_values": display_values, "indicator_version": (display_chart or {}).get("indicator_version") or (indicator.version if indicator and not issue else _strategy(settings, _cache)["indicator_version"]),
         "indicator_as_of": indicator_as_of, "forecasts": forecast_rows,
         "support_resistance": sr_visible,
         "forecast_scenario": DecisionBoardService._forecast_scenario(
@@ -496,12 +508,36 @@ def chan_evidence(db: Session, code: str, interval: str) -> dict | None:
     return read_latest(db, instrument.ts_code, interval)
 
 
-def chart_data(db: Session, settings: Settings, code: str, interval: str, limit: int, *, as_of: datetime | None = None) -> dict | None:
+def chart_data(db: Session, settings: Settings, code: str, interval: str, limit: int, *, as_of: datetime | None = None,
+               _cache: dict | None = None) -> dict | None:
     as_of = market_time(as_of or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
+    cache_key = None
+    if _cache is not None:
+        cache_key = ("chart", code, interval, limit, iso(as_of), settings.market_provider,
+                     _strategy(settings, _cache)["indicator_version"])
+        if cache_key in _cache:
+            return _cache[cache_key]
+    result = _chart_data(db, settings, code, interval, limit, as_of=as_of, _cache=_cache)
+    if cache_key is not None:
+        _cache[cache_key] = result
+    return result
+
+
+def _strategy(settings: Settings, cache: dict | None) -> dict:
+    if cache is None:
+        return settings.load_strategy()
+    key = ("strategy",)
+    if key not in cache:
+        cache[key] = settings.load_strategy()
+    return cache[key]
+
+
+def _chart_data(db: Session, settings: Settings, code: str, interval: str, limit: int, *, as_of: datetime,
+                _cache: dict | None = None) -> dict | None:
     if interval in ("1w", "1mo"):
         from app.workspace.candle_periods import transform_chart
-        raw=chart_data(db,settings,code,"1d",workspace_settings().chart_history_limit,as_of=as_of)
-        return transform_chart(raw,interval,settings.load_strategy()["indicator"],limit,now=as_of) if raw else None
+        raw=chart_data(db,settings,code,"1d",workspace_settings().chart_history_limit,as_of=as_of,_cache=_cache)
+        return transform_chart(raw,interval,_strategy(settings,_cache)["indicator"],limit,now=as_of) if raw else None
     inst = db.scalar(select(Instrument).where(Instrument.ts_code == code, Instrument.kind.in_(("ETF", "LOF"))))
     if inst is None:
         return None
@@ -536,7 +572,7 @@ def chart_data(db: Session, settings: Settings, code: str, interval: str, limit:
     research_rows = [{"date": iso(row.trade_date), "open": row.open, "high": row.high, "low": row.low, "close": row.close, "volume": row.volume, "amount": row.amount, "source": row.source} for row in research_stored]
     if any(any(number(row[key]) is None for key in ("open", "high", "low", "close")) or row["low"] > min(row["open"], row["close"]) or row["high"] < max(row["open"], row["close"]) for row in rows):
         return {"ts_code": code, "interval": interval, "available": False, "bars": [], "reason": "invalid_ohlc", "as_of": iso(as_of), "computed_at": iso(datetime.now(SHANGHAI)), "actionable": False}
-    strategy = settings.load_strategy()
+    strategy = _strategy(settings, _cache)
     from app.providers.data_contract import LEGACY_SOURCES, UNVERIFIED_UNIT_SOURCES, price_history_issue
     from app.services.decision_board_service import DecisionBoardService
     provisional = db.scalar(select(DecisionBoardProvisionalInput).where(

@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     local_display_v2_store_root: str = str(PROJECT_ROOT / '.local' / 'local-display-v2')
     local_display_v2_max_bytes: int = Field(default=335544320, ge=1024, le=536870912)  # ~20 x 16MiB bundles
     local_display_v2_max_decompressed_bytes: int = Field(default=67108864, ge=1024, le=67108864)
+    # C1: bounded parallel network fetch for the private daily-bar refresh.
+    # Database writes and provider audits stay in the calling thread. 1 = off.
+    local_bars_fetch_workers: int = Field(default=4, ge=1, le=8, validation_alias="LOCAL_BARS_FETCH_WORKERS")
 
     app_name: str = "中国 ETF/LOF 私有决策看板"
     app_env: Literal["development", "test", "production"] = "development"

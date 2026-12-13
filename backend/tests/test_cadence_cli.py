@@ -1,6 +1,6 @@
 ﻿"""CLI integration preserves the execution lock and actual input checks."""
 import importlib.util
-from datetime import date
+from datetime import date, datetime
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,12 +60,21 @@ def test_fast_refuses_invalid_base_without_silent_recompute(cli, run_args, monke
 
 
 def test_fast_rechecks_inputs_before_export_and_marks_optional_unavailable(cli, run_args, monkeypatch):
+    from app.services.settlement import settled_session
+    _, settings, _, _ = cli.read_execution(run_args)
+    settled_day = settled_session(settings, datetime.now(settings.timezone))
+    coverage = {'accepted_basis': 'stored_qualified_complete', 'slot_id': settled_day.isoformat() + ' 17:40'}
     state = Path(run_args.root) / 'state'
     state.mkdir()
-    (state / 'settled_base.json').write_text('{}')
+    (state / 'settled_base.json').write_text(json.dumps({
+        'target_trade_date': settled_day.isoformat(), 'settlement_coverage': coverage}))
     checks = []
+    seen_coverage = []
     monkeypatch.setattr(cli, 'get_current_git_sha', lambda: 'b' * 40)
-    monkeypatch.setattr(cli, 'validate_base_manifest', lambda *a, **k: checks.append('base'))
+    def validate_base(*a, **k):
+        checks.append('base')
+        seen_coverage.append(k.get('partial_settlement_coverage'))
+    monkeypatch.setattr(cli, 'validate_base_manifest', validate_base)
     monkeypatch.setattr(cli, 'validate_fast_result', lambda *a, **k: checks.append('quotes'))
     monkeypatch.setattr(cli, 'compute_local_fast', lambda *a, **k: [{'status': 'succeeded', 'task_name': 'refresh_quotes'}])
     monkeypatch.setattr(cli, 'build_execution_lineage', lambda *a, **k: {'mode': k['mode'],
@@ -79,6 +88,9 @@ def test_fast_rechecks_inputs_before_export_and_marks_optional_unavailable(cli, 
         return {'manifest': {'sequence': k['sequence'], 'universe': k['universe']}}
     monkeypatch.setattr(cli, 'export_local_v2', export)
     assert cli.cmd_run(run_args) == 0
+    # A base built from an accepted 17:40 partial must be revalidated with its
+    # coverage proof, otherwise the stored bars stage would be judged failed.
+    assert seen_coverage == [coverage, coverage]
 
 
 @pytest.mark.parametrize('field,value', [('no_upload', True), ('compute_only', True),

@@ -33,6 +33,8 @@ SLOTS = ("11:40", "13:55", "14:20", "14:30", "14:45", "14:50", "14:55", "15:00",
 # 11:40 is a fast slot but may fall back to a full run when the settled base is not yet current.
 DEFAULT_DEADLINES = {slot: 600 if slot in {"11:40", "13:55", "15:15", "16:10", "16:40", "17:40"} else 120 for slot in SLOTS}
 FULL_SLOTS = {"13:55", "15:15", "16:10", "16:40", "17:40"}
+INTRADAY_SKIP_SLOTS = {"15:15", "16:10", "16:40"}
+EXPECTED_SKIP_REASON = "upstream_daily_incomplete"
 FAST_STAGES = {"refresh_quotes", "refresh_signals", "refresh_decision_board"}
 FULL_STAGES = FAST_STAGES | {"refresh_bars", "refresh_indicators", "refresh_forecasts"}
 OPTIONAL_STAGES = {"refresh_market_context", "refresh_sector_snapshots"}
@@ -248,6 +250,8 @@ def _execution_contract(slot: str, attempt: dict, jobs: list[dict]) -> dict:
 
 
 def _coverage_proof(slot, session, manifest, required, scope_hash):
+    universe = manifest.get("universe")
+
     def closed_research(job):
         # The dispatch callback validates its database-bound proof before recording this flag.
         return (job.get("job_name") == "refresh_quotes"
@@ -275,19 +279,49 @@ def _coverage_proof(slot, session, manifest, required, scope_hash):
                 and observed.get("quote_batch_hash") == details.get("settled_daily_quote_hash")
                 and observed.get("quote_batch_hash") == (manifest.get("execution_lineage") or {}).get("quote_batch_hash"))
 
+    def partial_settlement_bars(job):
+        """17:40-only bars acceptance backed by stored 34/34 qualified bars."""
+        details = job.get("details", {})
+        coverage = manifest.get("settlement_coverage")
+        if (slot != "17:40" or job.get("job_name") != "refresh_bars"
+                or not isinstance(coverage, dict) or not isinstance(universe, list) or not universe
+                or str(job.get("status")).lower() != "partial"
+                or details.get("coverage_complete") is not False
+                or details.get("accepted_partial_settlement") is not True
+                or details.get("accepted_basis") != "stored_qualified_complete"
+                or details.get("failed_count") != 0
+                or coverage.get("accepted_basis") != "stored_qualified_complete"
+                or coverage.get("coverage_complete") is not False
+                or coverage.get("slot_id") != f"{session.isoformat()} 17:40"
+                or coverage.get("target_trade_date") != session.isoformat()
+                or type(coverage.get("requested")) is not int or coverage["requested"] != len(universe)
+                or type(coverage.get("completed")) is not int
+                or not 1 <= coverage["completed"] < coverage["requested"]
+                or coverage.get("stored_qualified_target_completed") != coverage["requested"]):
+            return False
+        # The manifest claim must equal the recorded job facts field by field.
+        for key in ("requested", "completed", "response_target_completed",
+                    "stored_qualified_target_completed", "target_trade_date"):
+            if details.get(key) != coverage.get(key):
+                return False
+        return True
+
     daily = [job for job in required if settled_daily_research(job)]
     closed = [job for job in required if closed_research(job)]
+    bars_partial = [job for job in required if partial_settlement_bars(job)]
     raw_coverage = bool(required) and all(job.get("details", {}).get("coverage_complete") is True for job in required)
     coverage_ok = bool(required) and all(
         (job.get("details", {}).get("coverage_complete") is True
-         and str(job.get("status")).lower() == "succeeded") or job in closed or job in daily
+         and str(job.get("status")).lower() == "succeeded") or job in closed or job in daily or job in bars_partial
         for job in required)
     return {
         "coverage_complete": raw_coverage,
         "research_coverage_accepted": coverage_ok,
         "closed_research_jobs": len(closed),
         "settled_daily_research_jobs": len(daily),
-        "input_qualification": ("settled_daily_research" if daily
+        "partial_settlement_bars_jobs": len(bars_partial),
+        "input_qualification": ("partial_settlement_research" if bars_partial else
+                                "settled_daily_research" if daily
                                 else "closed_non_realtime_research" if closed else "source_quality_not_promoted"),
     }
 
@@ -376,6 +410,51 @@ def receipt_is_on_time(slot: str, planned_at: datetime, received_at: datetime, b
             and (slot != "17:40" or received_at < planned_at + timedelta(seconds=DEFAULT_DEADLINES[slot])))
 
 
+def _expected_skip_evidence(slot: str, session: date, candidates: list[dict], jobs: list[dict]) -> dict:
+    """Revalidate a terminal intraday skip without promoting it to delivery."""
+    try:
+        if slot not in INTRADAY_SKIP_SLOTS:
+            return {"state": "FAIL", "reason": "expected_skip_outside_intraday_slots"}
+        skips = [item for item in candidates if item.get("status") == "EXPECTED_SKIPPED"]
+        if (len(candidates) != 1 or len(skips) != 1 or skips[0].get("attempt_no") != 1
+                or skips[0].get("bundle_file") is not None or skips[0].get("sequence") is not None
+                or skips[0].get("bundle_id") is not None or skips[0].get("receipt") is not None
+                or skips[0].get("reason") != EXPECTED_SKIP_REASON):
+            return {"state": "FAIL", "reason": "expected_skip_attempt_evidence_invalid"}
+        attempt_id = skips[0].get("attempt_id")
+        attempt_jobs = [job for job in jobs if job.get("attempt_id") == attempt_id]
+        bars = [job for job in attempt_jobs if job.get("job_name") == "refresh_bars"]
+        if (len(bars) != 1 or bars[0].get("required") is not True
+                or str(bars[0].get("status")).lower() != "partial"):
+            return {"state": "FAIL", "reason": "expected_skip_bars_job_invalid"}
+        details = bars[0].get("details") or {}
+        approved = len(display_scope.approved_display_universe())
+        requested = details.get("requested")
+        completed = details.get("completed")
+        stored = details.get("stored_qualified_target_completed")
+        failed = details.get("failed_count")
+        if (details.get("coverage_complete") is not False
+                or details.get("failure_stage") or details.get("error_type") or details.get("reason")
+                or type(requested) is not int or requested != approved
+                or type(completed) is not int or not 1 <= completed < requested
+                or type(stored) is not int or not 0 <= stored < requested
+                or type(failed) is not int or failed != 0
+                or details.get("target_trade_date") != session.isoformat()):
+            return {"state": "FAIL", "reason": "expected_skip_bars_facts_invalid"}
+        if any(job.get("required") is True and job.get("job_name") != "refresh_bars" for job in attempt_jobs):
+            return {"state": "FAIL", "reason": "expected_skip_hides_required_job"}
+        if any(str(job.get("status")).lower() in {"failed", "running", "interrupted"}
+               and job.get("job_name") not in {"refresh_bars", "refresh_market_context", "refresh_sector_snapshots"}
+               for job in attempt_jobs):
+            return {"state": "FAIL", "reason": "expected_skip_hides_failed_job"}
+        return {"state": "EXPECTED_SKIPPED", "reason": EXPECTED_SKIP_REASON,
+                "attempt_id": attempt_id, "target_trade_date": details.get("target_trade_date"),
+                "requested": requested, "completed": completed,
+                "stored_qualified_target_completed": stored}
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return {"state": "FAIL", "reason": "expected_skip_evidence_unreadable"}
+
+
 def _delivery(session: date, ledger: dict, source_sha: str, config_hash: str,
               scope_hash: str | None, deadlines: dict[str, int], *, as_of: datetime | None = None) -> dict:
     if ledger.get("ledger_version") != "local-job-ledger-v1.1" or not _sha256(scope_hash):
@@ -394,11 +473,15 @@ def _delivery(session: date, ledger: dict, source_sha: str, config_hash: str,
         candidates = [item for item in attempts if item.get("slot_id") == slot_id]
         result = {"slot_id": slot_id, "state": "MISSING", "attempts": len(candidates),
                   "scheduled_at": planned_at.isoformat(), "deadline_seconds": deadlines.get(slot),
-                  "deadline_exclusive": slot == "17:40"}
+                  "deadline_exclusive": slot == "17:40",
+                  "expectation": ("delivery_or_expected_skip" if slot in INTRADAY_SKIP_SLOTS else "delivery")}
         observations.append(result)
         if len(matches) != 1:
             continue
         result["ledger_state"] = matches[0].get("status")
+        if matches[0].get("status") == "EXPECTED_SKIPPED":
+            result.update(_expected_skip_evidence(slot, session, candidates, jobs))
+            continue
         delivered = sorted((item for item in candidates if item.get("status") == "DELIVERED"),
                            key=lambda item: str(item.get("attempt_id")))
         if matches[0].get("status") != "DELIVERED" or not delivered:
@@ -451,10 +534,28 @@ def _delivery(session: date, ledger: dict, source_sha: str, config_hash: str,
                       on_time=on_time, state="PASS" if on_time else "FAIL")
         if not on_time:
             result["reason"] = "receipt_deadline_exceeded"
-    state = "FAIL" if any(row["state"] == "FAIL" for row in observations) else (
-        "UNKNOWN" if any(row["state"] == "UNKNOWN" for row in observations) else
-        "PASS" if all(row["state"] == "PASS" for row in observations) else "PARTIAL")
-    return {"state": state, "slots": observations, "scope": "validated_delivery_not_authenticated_consumer"}
+    delivery_ok = all(row["state"] == "PASS" for row in observations)
+    # Jovi-approved per-slot expectation: only the three intraday slots may be
+    # EXPECTED_SKIPPED, and only as revalidated first-attempt evidence. The
+    # nine non-intraday slots must always be real on-time deliveries.
+    schedule_ok = all(
+        row["state"] == "PASS"
+        or (row["slot_id"].rsplit(" ", 1)[-1] in INTRADAY_SKIP_SLOTS and row["state"] == "EXPECTED_SKIPPED")
+        for row in observations)
+    if any(row["state"] == "FAIL" for row in observations):
+        state = "FAIL"
+    elif any(row["state"] == "UNKNOWN" for row in observations):
+        state = "UNKNOWN"
+    elif schedule_ok:
+        state = "PASS"
+    else:
+        state = "PARTIAL"
+    return {"state": state, "slots": observations, "scope": "validated_delivery_not_authenticated_consumer",
+            "schedule_12_of_12": schedule_ok, "delivery_12_of_12": delivery_ok,
+            "delivered_slots": sum(row["state"] == "PASS" for row in observations),
+            "expected_skipped_slots": [row["slot_id"] for row in observations
+                                       if row["state"] == "EXPECTED_SKIPPED"],
+            "expectation_scope": "intraday_expected_skip_allowed_schedule_strict_delivery"}
 
 
 def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, cloud_after: dict,

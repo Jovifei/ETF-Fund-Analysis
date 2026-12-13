@@ -153,6 +153,41 @@ def test_daily_coverage_observations_survive_without_changing_failure(tmp_path, 
     assert summary['attempts'][0]['status'] == 'FAILED'
 
 
+def test_manifest_partial_settlement_coverage_must_match_recorded_bars(tmp_path):
+    at = datetime(2026, 10, 16, 17, 40, tzinfo=TZ)
+    slot_id = '2026-10-16 17:40'
+    coverage = {'slot_id': slot_id, 'target_trade_date': '2026-10-16',
+                'requested': 34, 'completed': 31, 'response_target_completed': 31,
+                'stored_qualified_target_completed': 34, 'coverage_complete': False,
+                'accepted_basis': 'stored_qualified_complete'}
+    path = tmp_path / 'bundle_1.json'
+    path.write_text('{}')
+    manifest = {'contract_version': 'local-display-v2', 'sequence': 1, 'universe': APPROVED,
+                'code_sha': IDENTITY['code_sha'], 'config_hash': IDENTITY['config_hash'],
+                'generated_at': at.isoformat(),
+                'expires_at': (at + timedelta(hours=2)).isoformat(),
+                'execution_lineage': {'execution_hash': 'd' * 64, 'config_file_hash': 'e' * 64,
+                                      'base_input_hash': 'f' * 64, 'quote_batch_hash': 'a' * 64,
+                                      'mode': 'full'},
+                'settlement_coverage': {**coverage, 'completed': 30}}
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_bars', None, 'bars-run')
+        hooks['on_task']('refresh_bars', {'status': 'partial', 'requested': 34, 'completed': 31,
+            'response_target_completed': 31, 'stored_qualified_target_completed': 34,
+            'failed_count': 0, 'coverage_complete': False, 'target_trade_date': '2026-10-16',
+            'accepted_partial_settlement': True, 'settlement_coverage': coverage}, 'bars-run')
+        with pytest.raises(ValueError, match='settlement coverage'):
+            hooks['on_export_intent']({'manifest': manifest}, path)
+        return 1
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=None, now=lambda: at) == 1
+    job, = LocalJobLedger(tmp_path).summary()['jobs']
+    assert job['details']['accepted_partial_settlement'] is True
+    assert job['details']['accepted_basis'] == 'stored_qualified_complete'
+    # A manifest claim that disagrees with the recorded facts blocks export.
+    assert LocalJobLedger(tmp_path).summary()['attempts'][0]['status'] == 'FAILED'
+
+
 def test_first_upload_failure_preserves_safe_category_stage_and_phase_timings(tmp_path, monkeypatch):
     from app.workspace import local_dispatch
     ticks = iter([10.0, 12.5])
@@ -444,3 +479,50 @@ def test_crash_between_packet_write_and_export_confirmation_recovers_or_quaranti
     assert state['attempts'][0]['status'] == ('DELIVERED' if write_completed else 'QUARANTINED')
     assert deliveries == ([99] if write_completed else [])
     assert result == (0 if write_completed else 1)
+
+
+def _skip_bars(completed=20):
+    return {'status': 'partial', 'requested': len(APPROVED), 'completed': completed,
+            'response_target_completed': completed,
+            'stored_qualified_target_completed': completed,
+            'failed_count': 0, 'coverage_complete': False,
+            'target_trade_date': '2026-10-16'}
+
+
+def test_dispatch_records_first_intraday_expected_skip(tmp_path):
+    at = datetime(2026, 10, 16, 15, 16, tzinfo=TZ)
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_bars', None, 'skip-run')
+        hooks['on_task']('refresh_bars', _skip_bars(), 'skip-run')
+        return 3
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run, replay=None,
+                         now=lambda: at, universe_size=len(APPROVED)) == 0
+    summary = LocalJobLedger(tmp_path).summary()
+    attempt = summary['attempts'][0]
+    assert attempt['status'] == 'EXPECTED_SKIPPED'
+    assert attempt['reason'] == 'upstream_daily_incomplete'
+    assert attempt['bundle_file'] is None and attempt['sequence'] is None and attempt['receipt'] is None
+    assert next(s for s in summary['slots'] if s['slot'] == '15:15')['status'] == 'EXPECTED_SKIPPED'
+    assert summary['jobs'][0]['job_name'] == 'refresh_bars' and summary['jobs'][0]['status'] == 'partial'
+
+
+def test_dispatch_without_scope_size_fails_the_skip_candidate(tmp_path):
+    at = datetime(2026, 10, 16, 15, 16, tzinfo=TZ)
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_bars', _skip_bars(), 'skip-run')
+        return 3
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run, replay=None,
+                         now=lambda: at) == 1
+    attempt = LocalJobLedger(tmp_path).summary()['attempts'][0]
+    assert attempt['status'] == 'FAILED' and attempt['reason'] == 'expected_skip_unqualified'
+
+
+def test_dispatch_rejects_a_skip_candidate_with_incomplete_scope(tmp_path):
+    at = datetime(2026, 10, 16, 15, 16, tzinfo=TZ)
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_bars', _skip_bars(completed=len(APPROVED)), 'skip-run')
+        return 3
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run, replay=None,
+                         now=lambda: at, universe_size=len(APPROVED)) == 1
+    attempt = LocalJobLedger(tmp_path).summary()['attempts'][0]
+    assert attempt['status'] == 'FAILED' and attempt['reason'] == 'expected_skip_unqualified'
