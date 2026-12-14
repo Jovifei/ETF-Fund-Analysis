@@ -89,6 +89,10 @@ def _accepted_input(bundle_path, receipt_path, *, session, slot, bundle_id, sequ
         rendered_quote = row.get("quote")
         if not isinstance(detail_quote, dict) or not isinstance(rendered_quote, dict):
             raise ValueError("every original row requires a quote")
+        quote_source = rendered_quote.get("source")
+        if (not isinstance(quote_source, str) or not quote_source or quote_source.strip() != quote_source
+                or quote_source != detail_quote.get("source")):
+            raise ValueError("per-code quote source differs or missing")
         timestamp = _moment(rendered_quote.get("source_time"))
         if (timestamp != _moment(detail_quote.get("source_time")) or timestamp > local
                 or timestamp.date().isoformat() != session):
