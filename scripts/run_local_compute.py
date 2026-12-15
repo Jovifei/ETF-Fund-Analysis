@@ -25,6 +25,8 @@ from app.workspace.local_compute import (
     OPTIONAL_TASK_PARTS,
     optional_result_available,
     closed_session_result_accepted, settled_daily_result_accepted,
+    partial_settlement_result_accepted,
+    expected_intraday_skip,
     compute_local_fast,
     create_base_manifest,
     validate_base_manifest,
@@ -35,6 +37,29 @@ from app.workspace.local_schedule import LocalRunLock
 from app.workspace.local_atomic import write_json_atomic
 from app.workspace.local_execution import execution_identity
 from app.workspace.local_job_ledger import public_error_type
+from app.workspace import display_scope
+
+
+def scope_block(root, error):
+    """Persist and print a bounded, readable approved-scope rejection."""
+    from datetime import datetime, timezone
+    payload = {'status': 'export_blocked', 'reason': getattr(error, 'code', 'scope_mismatch')}
+    for key in ('expected_count', 'actual_count', 'missing', 'unexpected'):
+        value = getattr(error, key, None)
+        if value is not None:
+            payload[key] = value
+    for key in ('missing_truncated', 'unexpected_truncated'):
+        if getattr(error, key, False):
+            payload[key] = True
+    payload['checked_at'] = datetime.now(timezone.utc).isoformat()
+    try:
+        outbox = Path(root) / 'outbox'
+        outbox.mkdir(parents=True, exist_ok=True)
+        write_json_atomic(outbox / 'last_export_error.json', payload)
+    except Exception:
+        pass
+    print(json.dumps(payload, ensure_ascii=False))
+    return 1
 
 
 @contextmanager
@@ -129,6 +154,14 @@ def cmd_run(args: argparse.Namespace) -> int:
     # shares this single sample, keeping one run on one settled session.
     run_now = datetime.now(settings.timezone)
     universe = cfg["universe"]
+    if args.profile == "live" and not getattr(args, "compute_only", False):
+        # Producer-side hard gate: a live display run may only export the
+        # approved 34-code scope. Check before any compute so a mismatched
+        # configuration cannot spend provider calls or write an outbox file.
+        try:
+            display_scope.assert_approved_display_universe(universe)
+        except display_scope.ApprovedScopeError as exc:
+            return scope_block(root, exc)
     admission = cfg.get("provider_admission")
     private_research = getattr(args, "private_research", False)
     closed_session_research = getattr(args, "closed_session_research", False)
@@ -188,8 +221,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             try:
                 with phase_diagnostic(args, 'base_validation'):
                     base = json.loads(base_path.read_text(encoding='utf-8'))
+                    # Cheap date precheck before the full base scan: a previous
+                    # session's base can never be reused and a mismatch is the
+                    # normal reason auto mode falls back to a full run.
+                    if base.get('target_trade_date') != settled_session(settings, run_now).isoformat():
+                        raise ValueError('settled session changed')
                     validate_base_manifest(settings, universe, base, code_sha=sha, execution_hash=execution['execution_hash'],
-                                           now=run_now)
+                                           now=run_now,
+                                           partial_settlement_coverage=base.get('settlement_coverage'))
                 mode = 'fast'
             except (OSError, ValueError, TypeError):
                 if mode == 'fast':
@@ -207,15 +246,28 @@ def cmd_run(args: argparse.Namespace) -> int:
         else:
             results = compute_local(settings, universe=universe, admission=admission, private_research=private_research,
                                     closed_session_research=closed_session_research, on_task=observer,
-                                    settlement_slot_id=getattr(args, '_settlement_slot_id', None))
+                                    settlement_slot_id=getattr(args, '_settlement_slot_id', None),
+                                    execution_hash=execution['execution_hash'])
 
         # Check if any required task failed
         if not results:
             print(json.dumps({"status": "compute_failed", "reason": "no_task_results"}))
             return 1
+        partial_settlement = next((item for item in results if partial_settlement_result_accepted(
+            item, settings=settings, universe=universe)), None)
+        # Intraday expected skip is only a candidate here: the ledger validates
+        # attempt_no==1 and the recorded facts before writing the terminal state.
+        skip = (expected_intraday_skip(results, slot_id=getattr(args, '_settlement_slot_id', None),
+                                       universe=universe, now=datetime.now(settings.timezone), settings=settings)
+                if mode == 'full' else None)
+        if skip is not None:
+            print(json.dumps({"status": "expected_skipped", **skip}, ensure_ascii=False))
+            return 3
         for task_result in results:
             closed_accepted = closed_session_research and private_research and (closed_session_result_accepted(task_result) or settled_daily_result_accepted(task_result))
-            if task_result.get("required", True) and task_result.get("status") != "succeeded" and not closed_accepted:
+            partial_accepted = task_result is partial_settlement
+            if (task_result.get("required", True) and task_result.get("status") != "succeeded"
+                    and not closed_accepted and not partial_accepted):
                 print(json.dumps({"status": "compute_failed", "tasks": results}, indent=2, ensure_ascii=False))
                 return 1
 
@@ -227,8 +279,26 @@ def cmd_run(args: argparse.Namespace) -> int:
                 locked_session = settled_session(settings, run_now)
                 if settled_session(settings, completed_at) != locked_session:
                     raise ValueError('settled session changed during base preparation')
-                base = create_base_manifest(settings, universe, code_sha=sha,
-                                            now=completed_at, execution_hash=execution['execution_hash'])
+                # C3: reuse the base already scanned at the end of compute_local.
+                # Re-create only when that in-process proof is absent or belongs
+                # to a different execution identity/session.
+                proof = next((item for item in results if settled_daily_result_accepted(item)), None)
+                proof_base = getattr(proof, 'full_base', None) if proof is not None else None
+                if (isinstance(proof_base, dict) and proof_base.get('code_sha') == sha
+                        and proof_base.get('execution_hash') == execution['execution_hash']
+                        and proof_base.get('target_trade_date') == locked_session.isoformat()
+                        and proof_base.get('contract_version')):
+                    base = proof_base
+                else:
+                    try:
+                        base = create_base_manifest(settings, universe, code_sha=sha,
+                                                    now=completed_at, execution_hash=execution['execution_hash'])
+                    except ValueError:
+                        if partial_settlement is not None:
+                            print(json.dumps({"status": "compute_failed",
+                                              "reason": "partial_settlement_base_unqualified"}, ensure_ascii=False))
+                            return 1
+                        raise
                 if base.get('target_trade_date') != locked_session.isoformat():
                     raise ValueError('base manifest has missing or mismatched settled session')
                 write_json_atomic(base_path, base)
@@ -236,7 +306,8 @@ def cmd_run(args: argparse.Namespace) -> int:
             if mode in {'fast', 'auto'}:
                 with phase_diagnostic(args, 'base_validation'):
                     validate_base_manifest(settings, universe, base, code_sha=sha, execution_hash=execution['execution_hash'],
-                                           now=run_now)
+                                           now=run_now,
+                                           partial_settlement_coverage=base.get('settlement_coverage'))
                     validate_fast_result(settings, universe, results)
         validate_fast()
         if getattr(args, "compute_only", False):
@@ -272,20 +343,39 @@ def cmd_run(args: argparse.Namespace) -> int:
         projection_seconds = {}
         projection_diagnostic = getattr(args, '_on_diagnostic', None)
         with phase_diagnostic(args, 'projection_export'):
-            lineage = (build_execution_lineage(settings, universe, results, base_manifest=base,
-                        execution_hash=execution['execution_hash'], config_file_hash=execution['config_file_hash'],
-                        mode='fast' if mode == 'fast' else 'full')
-                       if getattr(args, 'prepare_base', False) else None)
             check_execution()
-            bundle = export_local_v2(settings, sequence=sequence, code_sha=sha, universe=universe,
-                                     admission=admission, private_research=private_research, unavailable_parts=unavailable,
-                                     closed_session_result=next((item for item in results if closed_session_result_accepted(item)), None),
-                                     settled_daily_result=next((item for item in results if settled_daily_result_accepted(item)), None),
-                                     execution_lineage=lineage, carry_optional=carry_optional,
-                                     projection_seconds=projection_seconds if projection_diagnostic else None)
+            try:
+                lineage = (build_execution_lineage(settings, universe, results, base_manifest=base,
+                            execution_hash=execution['execution_hash'], config_file_hash=execution['config_file_hash'],
+                            mode='fast' if mode == 'fast' else 'full', base_verified=True)
+                           if getattr(args, 'prepare_base', False) else None)
+                bundle = export_local_v2(settings, sequence=sequence, code_sha=sha, universe=universe,
+                                         admission=admission, private_research=private_research, unavailable_parts=unavailable,
+                                         closed_session_result=next((item for item in results if closed_session_result_accepted(item)), None),
+                                         settled_daily_result=next((item for item in results if settled_daily_result_accepted(item)), None),
+                                         execution_lineage=lineage,
+                                         settlement_coverage=(partial_settlement.get('settlement_coverage')
+                                                              if partial_settlement is not None else None),
+                                         carry_optional=carry_optional,
+                                         projection_seconds=projection_seconds if projection_diagnostic else None)
+            except ValueError:
+                if partial_settlement is not None:
+                    print(json.dumps({"status": "export_blocked",
+                                      "reason": "partial_settlement_base_unqualified"}, ensure_ascii=False))
+                    return 1
+                raise
         if projection_diagnostic:
             for phase, duration_seconds in projection_seconds.items():
                 projection_diagnostic(phase, status='succeeded', duration_seconds=duration_seconds)
+
+        if args.profile == "live":
+            # Final gate before the bundle is written (and before an export
+            # intent is recorded): the manifest itself must carry the approved
+            # 34-code universe, never a silently reduced scope.
+            try:
+                display_scope.assert_approved_display_universe(bundle.get("manifest", {}).get("universe"))
+            except display_scope.ApprovedScopeError as exc:
+                return scope_block(root, exc)
 
         bundle_path = outbox / f"bundle_{bundle['manifest']['sequence']}.json"
         if callback := getattr(args, '_on_export_intent', None):
@@ -425,7 +515,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             on_receipt(manifest, receipt)
 
     result = dispatch_once(root, identity, calendar=TradingCalendarService(settings),
-                           run_job=run_job, replay=replay, recover_export=recover_export, execution=execution)
+                           run_job=run_job, replay=replay, recover_export=recover_export, execution=execution,
+                           universe_size=len(cfg['universe']))
     print(json.dumps({'status': 'dispatch_finished', 'exit_code': result, 'daily_acceptance': 'NOT_EVALUATED'}))
     return result
 

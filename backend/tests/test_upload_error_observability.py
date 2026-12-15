@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from app.workspace.local_job_ledger import public_error_type
 from app.workspace.local_atomic import write_json_atomic
+from app.workspace import display_scope
 
 
 def test_public_error_type_mapping():
@@ -29,7 +30,7 @@ def test_upload_failure_persists_detailed_diagnostics(tmp_path, capsys):
     outbox.mkdir(parents=True)
     config = tmp_path / "config" / "live.json"
     config.parent.mkdir(parents=True)
-    config.write_text(json.dumps({"universe": ["510300.SH"]}), encoding="utf-8")
+    config.write_text(json.dumps({"universe": list(display_scope.approved_display_universe())}), encoding="utf-8")
     
     auth_file = tmp_path / "config" / "producer_auth.json"
     auth_file.write_text(json.dumps({
@@ -39,7 +40,7 @@ def test_upload_failure_persists_detailed_diagnostics(tmp_path, capsys):
     }), encoding="utf-8")
 
     bundle = {
-        "manifest": {"sequence": 12345, "universe": ["510300.SH"]},
+        "manifest": {"sequence": 12345, "universe": list(display_scope.approved_display_universe())},
         "parts": {"overview": {"rows": []}}
     }
     bundle_file = outbox / "bundle_12345.json"

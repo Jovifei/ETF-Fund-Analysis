@@ -6,7 +6,7 @@ import json
 import re
 from math import copysign, isfinite
 import shutil
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from time import monotonic
 from typing import Any
@@ -20,6 +20,7 @@ from app.models import Instrument, QuoteSnapshot, SectorSnapshot, TaskRun
 from app.services.decision_board_service import DecisionBoardService
 from app.utils.hashing import stable_hash
 from app.workspace.candle_periods import transform_chart
+from app.workspace import display_scope
 from app.workspace.read_model import chart_data, instrument_detail, latest_rows, market_time, overview, quote_view
 from app.workspace.shadow_bundle import canonical, digest, timestamp
 from app.workspace.shadow_projection import levels, project_chart, studies
@@ -426,7 +427,8 @@ def _settled_quote_capture(db, settings, context):
     return selected
 
 
-def _revalidate_settled_daily_input(db, settings, context, now, *, codes=None):
+def _revalidate_settled_daily_input(db, settings, context, now, *, codes=None,
+                                    partial_settlement_coverage=None):
     from app.services.snapshot_contract import _normalize_time
     if (_settled_receipt_hash(context) != context.receipt_hash
             or _normalize_time(now, settings) < context.finished_at
@@ -434,14 +436,16 @@ def _revalidate_settled_daily_input(db, settings, context, now, *, codes=None):
             or codes is not None and sorted(codes) != context.base["target_codes"]):
         raise ValueError("settled-daily receipt scope/time mismatch")
     current = _base_state(settings, context.base["target_codes"], context.base["code_sha"], now,
-                          _bars_only=True, _db=db)
+                          _bars_only=True, _db=db,
+                          partial_settlement_coverage=partial_settlement_coverage)
     if current != context.base:
         raise ValueError("settled-daily database/session/input changed")
     return _settled_quote_capture(db, settings, context)
 
 
 def _settled_daily_quote_result(db, settings, *, universe, result, after_id, started_at,
-                                finished_at, private_research, enabled):
+                                finished_at, private_research, enabled,
+                                partial_settlement_coverage=None):
     from dataclasses import replace
     from app.services.settled_daily_input import SettledDailyInput
     from app.services.snapshot_contract import _normalize_time
@@ -452,7 +456,8 @@ def _settled_daily_quote_result(db, settings, *, universe, result, after_id, sta
         start, end = _normalize_time(started_at, settings), _normalize_time(finished_at, settings)
         if start is None or end is None or start > end or _closed_research_session(end, settings) is None:
             return result
-        base = _base_state(settings, universe, os.environ.get("GIT_COMMIT_SHA"), end, _bars_only=True, _db=db)
+        base = _base_state(settings, universe, os.environ.get("GIT_COMMIT_SHA"), end, _bars_only=True, _db=db,
+                           partial_settlement_coverage=partial_settlement_coverage)
         run = db.scalar(select(TaskRun).where(TaskRun.run_id == result.get("run_id"), TaskRun.task_name == "refresh_quotes"))
         if run is None:
             return result
@@ -460,7 +465,8 @@ def _settled_daily_quote_result(db, settings, *, universe, result, after_id, sta
             task_hash=stable_hash({c.name: getattr(run, c.name) for c in TaskRun.__table__.columns}),
             run_id=run.run_id, after_id=after_id, started_at=start, finished_at=end, receipt_hash="")
         context = replace(context, receipt_hash=_settled_receipt_hash(context))
-        _revalidate_settled_daily_input(db, settings, context, end, codes=universe)
+        _revalidate_settled_daily_input(db, settings, context, end, codes=universe,
+                                        partial_settlement_coverage=partial_settlement_coverage)
         return _SettledDailyQuoteResult(result, context)
     except (ValueError, TypeError):
         return result
@@ -802,9 +808,251 @@ def _settlement_slot_eligible(slot_id: str | None, now: datetime, settings: Sett
     return start <= local_now < start + timedelta(minutes=10)
 
 
+PARTIAL_SETTLEMENT_BASIS = "stored_qualified_complete"
+EXPECTED_SKIP_REASON = "upstream_daily_incomplete"
+INTRADAY_SKIP_SLOTS = ("15:15", "16:10", "16:40")
+
+
+def _approved_universe(universe) -> tuple[str, ...] | None:
+    """The single approved scope authority; never accept a reduced universe."""
+    if not isinstance(universe, (list, tuple)) or not universe:
+        return None
+    try:
+        return display_scope.assert_approved_display_universe(list(universe))
+    except display_scope.ApprovedScopeError:
+        return None
+
+
+def _bars_coverage_rows(result: dict, universe, *, require_stored_complete: bool) -> list[dict] | None:
+    diagnostics = result.get("coverage_diagnostics")
+    rows = diagnostics.get("rows") if isinstance(diagnostics, dict) else None
+    if not isinstance(rows, list) or not isinstance(universe, (list, tuple)) or len(rows) != len(universe):
+        return None
+    if any(not isinstance(row, dict) for row in rows):
+        return None
+    codes = {row.get("ts_code") for row in rows}
+    if codes != set(universe):
+        return None
+    if any(row.get("stored_history_status") == "unavailable" for row in rows):
+        return None
+    if require_stored_complete and any(row.get("stored_qualified_target_complete") is not True for row in rows):
+        return None
+    return rows
+
+
+def partial_settlement_bars_coverage(result, *, universe, slot_id, now, settings) -> dict | None:
+    """Qualify the 17:40 partial-settlement basis from stored-qualified daily bars.
+
+    The response may be missing target-date rows, but the local database must
+    already hold every approved code's qualified bar for the settled session.
+    This is an input-acceptance proof only; it never relaxes the delivery
+    deadline or the approved 34-code display scope.
+    """
+    if (not isinstance(result, dict) or not isinstance(slot_id, str) or not isinstance(now, datetime)
+            or now.tzinfo is None):
+        return None
+    if not _settlement_slot_eligible(slot_id, now, settings):
+        return None
+    approved = _approved_universe(universe)
+    if approved is None or len(approved) != len(universe):
+        return None
+    if result.get("status") != "partial" or result.get("coverage_complete") is not False:
+        return None
+    if result.get("failure_stage") or result.get("error_type") or result.get("reason"):
+        return None
+    requested = result.get("requested")
+    completed = result.get("completed")
+    response_completed = result.get("response_target_completed", completed)
+    stored = result.get("stored_qualified_target_completed")
+    failed = result.get("failed_count")
+    if type(requested) is not int or requested != len(approved):
+        return None
+    if type(completed) is not int or not 1 <= completed < requested:
+        return None
+    if type(response_completed) is not int or not 0 <= response_completed <= requested:
+        return None
+    if type(stored) is not int or stored != requested:
+        return None
+    if type(failed) is not int or failed != 0:
+        return None
+    from app.services.settlement import settled_session
+    local_now = now.astimezone(settings.timezone)
+    target = result.get("target_trade_date")
+    if not isinstance(target, str) or target != settled_session(settings, local_now).isoformat():
+        return None
+    if _bars_coverage_rows(result, approved, require_stored_complete=True) is None:
+        return None
+    return {
+        "slot_id": slot_id,
+        "target_trade_date": target,
+        "requested": requested,
+        "completed": completed,
+        "response_target_completed": response_completed,
+        "stored_qualified_target_completed": stored,
+        "coverage_complete": False,
+        "accepted_basis": PARTIAL_SETTLEMENT_BASIS,
+        "evaluated_at": local_now.isoformat(),
+    }
+
+
+def partial_settlement_result_accepted(result, *, settings, universe, slot_id=None, now=None) -> bool:
+    """Re-run the full acceptance gate; a marker alone is never trusted."""
+    if not isinstance(result, dict) or result.get("accepted_partial_settlement") is not True:
+        return False
+    coverage = result.get("settlement_coverage")
+    if not isinstance(coverage, dict):
+        return False
+    if slot_id is None:
+        slot_id = coverage.get("slot_id")
+    if now is None:
+        evaluated = coverage.get("evaluated_at")
+        if not isinstance(evaluated, str):
+            return False
+        try:
+            now = datetime.fromisoformat(evaluated)
+        except ValueError:
+            return False
+    if not isinstance(now, datetime) or now.tzinfo is None:
+        return False
+    recomputed = partial_settlement_bars_coverage(
+        result, universe=universe, slot_id=slot_id, now=now, settings=settings)
+    return recomputed is not None and recomputed == coverage
+
+
+def partial_settlement_lineage_accepted(result, *, universe, base_manifest) -> bool:
+    """Lineage-time revalidation without pretending the decision clock is now.
+
+    The 17:40 window was already proven when the marker was written; lineage
+    re-checks every data/scope claim plus the settled target date.
+    """
+    if not isinstance(result, dict) or result.get("accepted_partial_settlement") is not True:
+        return False
+    coverage = result.get("settlement_coverage")
+    if not isinstance(coverage, dict) or not isinstance(base_manifest, dict):
+        return False
+    approved = _approved_universe(universe)
+    if approved is None or len(approved) != len(universe):
+        return False
+    target = base_manifest.get("target_trade_date")
+    slot_id = coverage.get("slot_id")
+    if (not isinstance(slot_id, str) or not isinstance(target, str)
+            or slot_id != f"{target} 17:40"):
+        return False
+    requested = coverage.get("requested")
+    completed = coverage.get("completed")
+    stored = coverage.get("stored_qualified_target_completed")
+    if (coverage.get("accepted_basis") != PARTIAL_SETTLEMENT_BASIS
+            or coverage.get("coverage_complete") is not False
+            or type(requested) is not int or requested != len(approved)
+            or type(completed) is not int or not 1 <= completed < requested
+            or type(stored) is not int or stored != requested
+            or coverage.get("target_trade_date") != target):
+        return False
+    if (result.get("status") != "partial" or result.get("coverage_complete") is not False
+            or result.get("completed") != completed
+            or result.get("stored_qualified_target_completed") != stored
+            or result.get("failed_count") != 0
+            or result.get("failure_stage") or result.get("error_type") or result.get("reason")):
+        return False
+    return _bars_coverage_rows(result, approved, require_stored_complete=True) is not None
+
+
+def _stored_partial_bars_accepted(result, *, universe, target, coverage) -> bool:
+    """Accept a stored partial refresh_bars TaskRun only from the same proof.
+
+    TaskRun.result_json is the durable record; the in-process marker is not
+    persisted into research tables. The validated coverage proof is the only
+    authority that may relax the stored bars stage to partial.
+    """
+    if settlement_coverage_for_export(coverage, universe=universe, target_trade_date=target) is None:
+        return False
+    failed = result.get("failed_count")
+    if failed is None:
+        failures = result.get("failures")
+        failed = len(failures) if isinstance(failures, list) else None
+    if (result.get("status") != "partial" or result.get("coverage_complete") is not False
+            or result.get("failure_stage") or result.get("error_type") or result.get("reason")
+            or result.get("completed") != coverage.get("completed")
+            or result.get("stored_qualified_target_completed") != coverage.get("stored_qualified_target_completed")
+            or type(failed) is not int or failed != 0
+            or result.get("target_trade_date") != target):
+        return False
+    return _bars_coverage_rows(result, universe, require_stored_complete=True) is not None
+
+
+def expected_intraday_skip(result_or_results, *, slot_id, universe, now, settings) -> dict | None:
+    """First-attempt intraday upstream-incomplete terminal candidate.
+
+    Only the three intraday slots qualify, only when the daily refresh itself
+    reports a clean partial response and the stored qualified history is still
+    incomplete. The ledger revalidates attempt facts before making it terminal.
+    """
+    if not isinstance(now, datetime) or now.tzinfo is None or not isinstance(slot_id, str):
+        return None
+    approved = _approved_universe(universe)
+    if approved is None or len(approved) != len(universe):
+        return None
+    parts = slot_id.split()
+    if len(parts) != 2 or parts[1] not in INTRADAY_SKIP_SLOTS:
+        return None
+    try:
+        session = date.fromisoformat(parts[0])
+    except ValueError:
+        return None
+    local_now = now.astimezone(settings.timezone)
+    if local_now.date() != session:
+        return None
+    planned = datetime.combine(session, time.fromisoformat(parts[1])).replace(tzinfo=settings.timezone)
+    if not planned <= local_now < planned + timedelta(minutes=10):
+        return None
+    results = result_or_results if isinstance(result_or_results, list) else [result_or_results]
+    if not isinstance(results, list) or not results or any(not isinstance(item, dict) for item in results):
+        return None
+    required = [item for item in results if item.get("task_name") not in OPTIONAL_TASK_PARTS]
+    if len(required) != 1 or required[0].get("task_name") != "refresh_bars":
+        return None
+    bars = required[0]
+    if bars.get("status") != "partial" or bars.get("coverage_complete") is not False:
+        return None
+    if bars.get("failure_stage") or bars.get("error_type") or bars.get("reason"):
+        return None
+    requested = bars.get("requested")
+    completed = bars.get("completed")
+    response_completed = bars.get("response_target_completed", completed)
+    stored = bars.get("stored_qualified_target_completed")
+    failed = bars.get("failed_count")
+    if type(requested) is not int or requested != len(approved):
+        return None
+    if type(completed) is not int or not 1 <= completed < requested:
+        return None
+    if type(response_completed) is not int or not 0 <= response_completed <= requested:
+        return None
+    if type(stored) is not int or not 0 <= stored < requested:
+        return None
+    if type(failed) is not int or failed != 0:
+        return None
+    from app.services.settlement import settled_session
+    target = bars.get("target_trade_date")
+    if not isinstance(target, str) or target != settled_session(settings, local_now).isoformat():
+        return None
+    if _bars_coverage_rows(bars, approved, require_stored_complete=False) is None:
+        return None
+    return {
+        "slot_id": slot_id,
+        "reason": EXPECTED_SKIP_REASON,
+        "target_trade_date": target,
+        "requested": requested,
+        "completed": completed,
+        "response_target_completed": response_completed,
+        "stored_qualified_target_completed": stored,
+        "failed_count": 0,
+    }
+
+
 def compute_local(settings: Settings, universe: list[str] | None = None, *, admission: dict | None = None,
                   private_research: bool = False, closed_session_research: bool = False,
-                  on_task=None, settlement_slot_id: str | None = None) -> list[dict[str, Any]]:
+                  on_task=None, settlement_slot_id: str | None = None,
+                  execution_hash: str | None = None) -> list[dict[str, Any]]:
     if settings.market_provider == "mock" and settings.app_env == "local_research":
         raise ValueError("live profile rejects mock provider")
 
@@ -823,6 +1071,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                if private_research else TaskService(settings))
     results = []
     research_input = None
+    partial_bars_coverage = None
     try:
         task_names = [
             "refresh_market_context",
@@ -870,12 +1119,26 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                         kwargs["research_input"] = research_input
                     phase = "compute_service_call"
                     result = dict(service.run(db, task, run_id=run_id, **kwargs))
+                    if task == "refresh_bars":
+                        # The ledger records this scalar; the predicate requires
+                        # an explicit zero rather than an absent counter.
+                        if isinstance(result.get("failures"), list):
+                            result["failed_count"] = len(result["failures"])
+                        if private_research and settlement_slot_id is not None:
+                            coverage = partial_settlement_bars_coverage(
+                                result, universe=universe, slot_id=settlement_slot_id,
+                                now=datetime.now(settings.timezone), settings=settings)
+                            if coverage is not None:
+                                result["accepted_partial_settlement"] = True
+                                result["settlement_coverage"] = coverage
+                                partial_bars_coverage = coverage
                     if task == "refresh_quotes":
                         raw_result = result
                         phase = "compute_settled_quote_validation"
                         result = _settled_daily_quote_result(db, settings, universe=universe, result=result,
                             after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
-                            private_research=private_research, enabled=closed_session_research)
+                            private_research=private_research, enabled=closed_session_research,
+                            partial_settlement_coverage=partial_bars_coverage)
                         if not settled_daily_result_accepted(result):
                             phase = "compute_closed_quote_validation"
                             result = _closed_session_quote_result(db, settings, universe=universe, result=result,
@@ -903,11 +1166,15 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                 result["availability"] = "unavailable"
             results.append(result)
             if (required and result.get("status") != "succeeded" and not closed_session_result_accepted(result)
-                    and not settled_daily_result_accepted(result)):
+                    and not settled_daily_result_accepted(result)
+                    and not partial_settlement_result_accepted(
+                        result, settings=settings, universe=universe or [])):
                 break
         if research_input is not None and results[-1].get("task_name") == "refresh_decision_board" and results[-1].get("status") == "succeeded":
             proof = next(item for item in results if settled_daily_result_accepted(item))
-            proof.full_base = create_base_manifest(settings, universe, code_sha=research_input.base["code_sha"])
+            proof.full_base = create_base_manifest(settings, universe, code_sha=research_input.base["code_sha"],
+                                                   execution_hash=execution_hash,
+                                                   partial_settlement_coverage=partial_bars_coverage)
             proof.full_base_hash = digest(proof.full_base)
             with Session(engine) as db:
                 proof.board_hash = _latest_board_hash(db)
@@ -920,7 +1187,8 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
 SETTLED_BASE_VERSION = "local-settled-base-v1"
 
 
-def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None):
+def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None,
+                partial_settlement_coverage=None):
     """Read actual immutable daily inputs; never hash mutable signal/board tables."""
     from app.models import DailyBar, ForecastSnapshot, IndicatorSnapshot, UnitCertificationEvidence
     from app.services.execution_scope import target_instruments, execution_scope
@@ -999,18 +1267,37 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                 if not own_bars or own_bars[-1].trade_date != target:
                     raise ValueError("base target history session incomplete")
             tasks = []
+            accepted_coverage = None
             for name in (("refresh_bars",) if _bars_only else ("refresh_bars", "refresh_indicators", "refresh_forecasts")):
                 run = db.scalar(select(TaskRun).where(TaskRun.task_name == name).order_by(
                     TaskRun.started_at.desc(), TaskRun.id.desc()))
                 result = run.result_json if run is not None else {}
                 coverage = result.get("coverage") or []
-                scope_ok = (isinstance(coverage, list) and len(coverage) == len(universe)
-                    and all(isinstance(row, dict) and row.get("complete") is True
-                            and row.get("received_through") == target.isoformat() for row in coverage)
-                    and {row.get("ts_code") for row in coverage} == set(universe)) if name == "refresh_bars" else result.get("execution_scope") == scope
-                if (run is None or run.status != "succeeded" or run.finished_at is None
+                partial_bars_accepted = (
+                    name == "refresh_bars"
+                    and partial_settlement_coverage is not None
+                    and _stored_partial_bars_accepted(
+                        result, universe=universe, target=target.isoformat(),
+                        coverage=partial_settlement_coverage))
+                if partial_bars_accepted:
+                    # P1-A: never skip base. A partial response is usable only
+                    # because every approved code's stored target bar is
+                    # qualified; the real manifest/lineage still gets built.
+                    scope_ok = _bars_coverage_rows(result, universe, require_stored_complete=True) is not None
+                    status_ok = run is not None and run.status in {"succeeded", "partial"}
+                    coverage_ok = (result.get("coverage_complete") is False
+                                   and result.get("stored_qualified_target_completed") == len(universe))
+                    accepted_coverage = dict(partial_settlement_coverage)
+                else:
+                    scope_ok = (isinstance(coverage, list) and len(coverage) == len(universe)
+                        and all(isinstance(row, dict) and row.get("complete") is True
+                                and row.get("received_through") == target.isoformat() for row in coverage)
+                        and {row.get("ts_code") for row in coverage} == set(universe)) if name == "refresh_bars" else result.get("execution_scope") == scope
+                    status_ok = run is not None and run.status == "succeeded"
+                    coverage_ok = result.get("coverage_complete") is True
+                if (not status_ok or run.finished_at is None
                         or _normalize_time(run.finished_at, settings) > local
-                        or result.get("coverage_complete") is not True
+                        or not coverage_ok
                         or result.get("target_trade_date") != target.isoformat()
                         or not scope_ok):
                     raise ValueError("base successful scoped stages required")
@@ -1039,11 +1326,14 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                         snapshots.append(columns(row))
                 inputs["snapshots"] = stable_hash(snapshots)
             inputs["tasks"] = stable_hash(tasks)
-            return {"contract_version": SETTLED_BASE_VERSION, "code_sha": code_sha,
+            value = {"contract_version": SETTLED_BASE_VERSION, "code_sha": code_sha,
                 "database_identity": list(identity), "provider": settings.market_provider,
                 "config_hash": stable_hash(settings.load_strategy()), "target_codes": sorted(universe),
                 "background_count": len(instruments), "target_trade_date": target.isoformat(),
                 "input_hash": stable_hash(inputs), "actionable": False, "calibration_status": "not_calibrated"}
+            if accepted_coverage is not None:
+                value["settlement_coverage"] = accepted_coverage
+            return value
     finally:
         if engine is not None:
             engine.dispose()
@@ -1055,20 +1345,31 @@ def _require_hash(value, name):
     return value
 
 
-def create_base_manifest(settings, universe, *, code_sha, now=None, execution_hash=None):
+def _base_core(value):
+    """Base input identity; execution hash is bound separately by lineage/proof."""
+    return ({key: item for key, item in value.items() if key != "execution_hash"}
+            if isinstance(value, dict) else value)
+
+
+def create_base_manifest(settings, universe, *, code_sha, now=None, execution_hash=None,
+                         partial_settlement_coverage=None):
     """Create a local-only receipt after successful settled base computation."""
     if execution_hash is not None:
         _require_hash(execution_hash, "execution")
-    value = _base_state(settings, universe, code_sha, now or datetime.now(settings.timezone))
+    value = _base_state(settings, universe, code_sha, now or datetime.now(settings.timezone),
+                        partial_settlement_coverage=partial_settlement_coverage)
     if execution_hash is not None:
         value["execution_hash"] = execution_hash
     return value
 
 
-def validate_base_manifest(settings, universe, base, *, code_sha, now=None, execution_hash=None):
+def validate_base_manifest(settings, universe, base, *, code_sha, now=None, execution_hash=None,
+                           partial_settlement_coverage=None):
     if not isinstance(base, dict) or base.get("contract_version") != SETTLED_BASE_VERSION:
         raise ValueError("base manifest missing")
-    current = create_base_manifest(settings, universe, code_sha=code_sha, now=now, execution_hash=execution_hash)
+    current = create_base_manifest(settings, universe, code_sha=code_sha, now=now,
+                                   execution_hash=execution_hash,
+                                   partial_settlement_coverage=partial_settlement_coverage)
     if current != base:
         raise ValueError("base input identity changed")
     return base
@@ -1243,24 +1544,38 @@ def _validate_execution_lineage(value):
 
 
 def build_execution_lineage(settings, universe, results, *, base_manifest, execution_hash,
-                            config_file_hash, mode, now=None):
+                            config_file_hash, mode, now=None, base_verified=False):
     """Bind local execution inputs without publishing configuration or paths."""
     _require_hash(execution_hash, "execution")
     _require_hash(config_file_hash, "config_file")
     if mode not in {"full", "fast"} or not isinstance(base_manifest, dict) or not isinstance(results, list):
         raise ValueError("execution lineage requires full or fast base")
-    validate_base_manifest(settings, universe, base_manifest, code_sha=base_manifest.get("code_sha"),
-                           execution_hash=execution_hash, now=now)
+    if base_verified is True:
+        # C3: the caller has just created/validated this manifest in this run.
+        # One final _base_state review is retained in export_local_v2.
+        if base_manifest.get("contract_version") != SETTLED_BASE_VERSION:
+            raise ValueError("execution lineage requires current base")
+    else:
+        validate_base_manifest(settings, universe, base_manifest, code_sha=base_manifest.get("code_sha"),
+                               execution_hash=execution_hash, now=now)
     _require_hash(base_manifest.get("input_hash"), "base_input")
     required = {"refresh_quotes", "refresh_signals", "refresh_decision_board"}
     if mode == "full":
         required |= {"refresh_bars", "refresh_indicators", "refresh_forecasts"}
     selected = [item for item in results if isinstance(item, dict) and item.get("task_name") in required]
+    def stage_accepted(item):
+        if item.get("status") == "succeeded":
+            return True
+        if mode != "full":
+            return False
+        if item.get("task_name") == "refresh_quotes" and (
+                closed_session_result_accepted(item) or settled_daily_result_accepted(item)):
+            return True
+        if item.get("task_name") == "refresh_bars":
+            return partial_settlement_lineage_accepted(item, universe=universe, base_manifest=base_manifest)
+        return False
     if (len(selected) != len(required) or {item["task_name"] for item in selected} != required
-            or any(item.get("status") != "succeeded" and not (
-                mode == "full" and item["task_name"] == "refresh_quotes"
-                and (closed_session_result_accepted(item) or settled_daily_result_accepted(item)))
-                   for item in selected)):
+            or any(not stage_accepted(item) for item in selected)):
         raise ValueError("execution lineage requires successful current stages")
     if mode == "fast":
         validate_fast_result(settings, universe, results, now=now)
@@ -1313,6 +1628,29 @@ def compute_board_only(settings: Settings, universe: list[str] | None = None) ->
         engine.dispose()
 
 
+def settlement_coverage_for_export(coverage, *, universe, target_trade_date) -> dict | None:
+    """Validate the additive manifest field against the approved scope."""
+    if not isinstance(coverage, dict) or not isinstance(target_trade_date, str):
+        return None
+    approved = _approved_universe(universe)
+    if approved is None or len(approved) != len(universe):
+        return None
+    requested = coverage.get("requested")
+    completed = coverage.get("completed")
+    response_completed = coverage.get("response_target_completed")
+    stored = coverage.get("stored_qualified_target_completed")
+    if (coverage.get("accepted_basis") != PARTIAL_SETTLEMENT_BASIS
+            or coverage.get("coverage_complete") is not False
+            or coverage.get("target_trade_date") != target_trade_date
+            or coverage.get("slot_id") != f"{target_trade_date} 17:40"
+            or type(requested) is not int or requested != len(approved)
+            or type(completed) is not int or not 1 <= completed < requested
+            or type(response_completed) is not int or not 0 <= response_completed <= requested
+            or type(stored) is not int or stored != requested):
+        return None
+    return dict(coverage)
+
+
 def export_local_v2(
     settings: Settings,
     *,
@@ -1326,6 +1664,7 @@ def export_local_v2(
     closed_session_result: dict | None = None,
     settled_daily_result: dict | None = None,
     execution_lineage: dict | None = None,
+    settlement_coverage: dict | None = None,
     carry_optional: bool = False,
     projection_seconds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
@@ -1340,11 +1679,17 @@ def export_local_v2(
 
     now = now or datetime.now(timezone.utc)
     lineage = _validate_execution_lineage(execution_lineage) if execution_lineage is not None else None
-    if lineage is not None:
-        base = create_base_manifest(settings, universe, code_sha=code_sha,
-                                    execution_hash=lineage["execution_hash"], now=now)
-        if base["input_hash"] != lineage["base_input_hash"]:
-            raise ValueError("execution lineage base input changed")
+    if settlement_coverage is not None and lineage is None:
+        raise ValueError("partial settlement coverage requires execution lineage")
+    validated_coverage = None
+    if settlement_coverage is not None:
+        from app.services.settlement import settled_session
+        from app.services.snapshot_contract import _normalize_time
+        validated_coverage = settlement_coverage_for_export(
+            settlement_coverage, universe=universe,
+            target_trade_date=settled_session(settings, _normalize_time(now, settings)).isoformat())
+        if validated_coverage is None:
+            raise ValueError("partial settlement coverage does not match settled base")
     if closed_session_result is not None and (not private_research or not closed_session_result_accepted(closed_session_result)):
         raise ValueError("validated in-process closed-session evidence required")
     if settled_daily_result is not None and (not private_research or not settled_daily_result_accepted(settled_daily_result)):
@@ -1357,14 +1702,33 @@ def export_local_v2(
     try:
         with Session(engine) as db, db.begin():
             db.connection().exec_driver_sql("BEGIN")
+            # C3: exactly one final full base review per export; reuse it for
+            # both the lineage and settled-daily input comparisons.
+            final_base = (_base_state(settings, universe, code_sha, now, _db=db,
+                                      partial_settlement_coverage=validated_coverage)
+                          if lineage is not None or settled_daily_result is not None else None)
+            if validated_coverage is not None and (
+                    not isinstance(final_base, dict)
+                    or final_base.get("target_trade_date") != validated_coverage["target_trade_date"]):
+                raise ValueError("partial settlement coverage does not match settled base")
+            if lineage is not None:
+                if final_base["input_hash"] != lineage["base_input_hash"]:
+                    raise ValueError("execution lineage base input changed")
             captured_quotes = (_revalidate_closed_session_capture(db, settings, closed_session_result, universe, now)
                                if closed_session_result is not None else None)
             if settled_daily_result is not None:
                 proof = settled_daily_result
-                selected = _revalidate_settled_daily_input(db, settings, proof.context, now, codes=universe)
-                full_base = _base_state(settings, universe, code_sha, now, _db=db)
-                if (proof.full_base is None or digest(proof.full_base) != proof.full_base_hash
-                        or full_base != proof.full_base or proof.board_hash != _latest_board_hash(db)):
+                selected = _revalidate_settled_daily_input(
+                    db, settings, proof.context, now, codes=universe,
+                    partial_settlement_coverage=validated_coverage)
+                proof_base = proof.full_base
+                if (isinstance(proof_base, dict) and "execution_hash" in proof_base
+                        and lineage is not None
+                        and proof_base["execution_hash"] != lineage["execution_hash"]):
+                    raise ValueError("settled-daily execution identity changed")
+                if (proof_base is None or digest(proof_base) != proof.full_base_hash
+                        or _base_core(final_base) != _base_core(proof_base)
+                        or proof.board_hash != _latest_board_hash(db)):
                     raise ValueError("settled-daily completed base changed or unavailable")
                 codes_by_id = dict(db.execute(select(Instrument.id, Instrument.ts_code)).all())
                 captured_quotes = {codes_by_id[key]: value for key, value in selected.items()}
@@ -1426,13 +1790,29 @@ def export_local_v2(
             chart_parts: dict[str, Any] = {}
             chart_periods: dict[str, Any] = {}
             selected_codes = universe or [r["ts_code"] for r in rows[:100]]
+            # C4: one batched history qualification read and an in-process
+            # projection cache shared by every code in this export. Disabled
+            # outside private research so the public path keeps its old reads.
+            projection_cache = {} if private_research else None
+            if projection_cache is not None and selected_codes:
+                from app.providers.data_contract import history_issues
+                id_by_code = dict(db.execute(select(Instrument.ts_code, Instrument.id).where(
+                    Instrument.ts_code.in_(selected_codes), Instrument.kind.in_(("ETF", "LOF")))).all())
+                instrument_ids = [id_by_code[code] for code in selected_codes if code in id_by_code]
+                prefetched = history_issues(db, settings, instrument_ids) if instrument_ids else {}
+                for code in selected_codes:
+                    instrument_id = id_by_code.get(code)
+                    if instrument_id is not None:
+                        projection_cache[("history_issue", instrument_id)] = prefetched.get(instrument_id)
 
             indicator_config = settings.load_strategy().get("indicator", {})
             for code in selected_codes:
-                c_data = measure("projection_charts", chart_data, db, settings, code, "1d", 250, as_of=generated)
+                c_data = measure("projection_charts", chart_data, db, settings, code, "1d", 250, as_of=generated,
+                                 _cache=projection_cache)
                 # Detail (Fix-2: provide complete consumer contract for Detail.vue)
                 det = measure("projection_details", instrument_detail, db, settings, code, user_id=None,
-                              as_of=generated, _display_chart=c_data, include_holding=False)
+                              as_of=generated, _display_chart=c_data, include_holding=False,
+                              _cache=projection_cache)
                 read_as_of_val = generated.isoformat()
                 if captured_quotes is not None and (not det or det.get("quote") != quote_view(captured_quotes[code], settings, as_of=generated)):
                     raise ValueError("closed-session evidence does not match actual detail quote")
@@ -1486,7 +1866,8 @@ def export_local_v2(
                     if getattr(settings, "minute_bars_enabled", False):
                         for min_period in ("30m", "60m"):
                             try:
-                                m_data = chart_data(db, settings, code, min_period, limit=120, as_of=generated)
+                                m_data = chart_data(db, settings, code, min_period, limit=120, as_of=generated,
+                                                    _cache=projection_cache)
                                 if m_data and m_data.get("available") and m_data.get("bars"):
                                     m_proj = project_chart(m_data)
                                     m_proj["as_of"] = read_as_of_val
@@ -1660,6 +2041,8 @@ def export_local_v2(
                 manifest["input_observation"] = settled_daily_result.context.observation
             if lineage is not None:
                 manifest["execution_lineage"] = lineage
+            if validated_coverage is not None:
+                manifest["settlement_coverage"] = validated_coverage
 
             if private_research:
                 def unqualified_copy(value):

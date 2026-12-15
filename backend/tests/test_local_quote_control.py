@@ -26,6 +26,11 @@ CODES = ["510300.SH", "512480.SH"]
 @pytest.fixture
 def real_quotes(tmp_path, monkeypatch):
     from app.services import market_service, task_service
+    from app.workspace import display_scope
+    # This file exercises quote control, not display scope. Its two-code
+    # fixture is treated as the approved scope for the stability report; the
+    # real 34-code authority is covered by test_display_scope_gate.py.
+    monkeypatch.setattr(display_scope, "approved_display_universe", lambda: tuple(CODES))
     at = datetime(2026, 10, 16, 14, 30, tzinfo=TZ)
     class ClockMeta(type):
         def __instancecheck__(cls, value):

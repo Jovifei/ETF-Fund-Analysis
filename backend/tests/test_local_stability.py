@@ -7,6 +7,7 @@ from pathlib import Path
 from functools import lru_cache
 import pytest
 
+from app.workspace import display_scope
 from app.workspace.local_stability import (
     RESEARCH_TABLES, assess_session, compare_cloud_captures,
     record_stability, summarize_stability, FULL_STAGES, FAST_STAGES, FULL_SLOTS,
@@ -19,8 +20,8 @@ SHA = "a" * 40
 CONFIG = "b" * 64
 IMAGE = "sha256:" + "c" * 64
 SLOTS = ("11:40", "13:55", "14:20", "14:30", "14:45", "14:50", "14:55", "15:00", "15:15", "16:10", "16:40", "17:40")
-UNIVERSE = ["510300.SH"]
-SCOPE = digest(UNIVERSE)
+UNIVERSE = list(display_scope.approved_display_universe())
+SCOPE = digest(sorted(UNIVERSE))
 
 
 class Calendar:
@@ -536,6 +537,17 @@ def test_manifest_context_scope_receipt_and_order_must_all_agree(change):
     assert session(ledger_summary=ledger)["state"] != "PASS"
 
 
+def test_non_approved_manifest_scope_marks_the_slot_scope_mismatch():
+    ledger = jobs()
+    attempt = ledger["attempts"][2]  # 14:20
+    attempt["manifest"]["universe"] = UNIVERSE[:-1]  # 33 codes, still internally coherent
+    _rebind(attempt)
+    row = _slot_result(ledger, "14:20")
+    assert row["state"] == "FAIL" and row["reason"] == "scope_mismatch"
+    assert row["scope_approved"] is False
+    assert row["rejected_attempts"][0]["reason"] == "scope_mismatch"
+
+
 def test_actual_full_fallback_needs_full_stages_and_cannot_claim_fast():
     ledger = jobs()
     attempt = ledger["attempts"][2]  # 14:20 normally fast.
@@ -713,3 +725,212 @@ def test_explicit_daily_observation_end_cannot_precede_settlement_deadline():
     early = datetime(2026, 10, 16, 16, 35, tzinfo=ZoneInfo("Asia/Shanghai"))
     with pytest.raises(ValueError, match="settlement deadline"):
         session(expected_observation_end=early)
+
+
+# ---------------------------------------------- expected intraday skip -----
+
+
+def populate_ledger_with_skips(root, day="2026-10-16", skip_slots=("15:15", "16:10", "16:40"),
+                               partial_settlement_slot=None, receipt_seconds=50):
+    """Nine real deliveries plus clean first-attempt intraday skips."""
+    from app.workspace.local_job_ledger import LocalJobLedger
+    from app.workspace.local_stability import SHANGHAI
+    ledger = LocalJobLedger(root)
+    identity = {"code_sha": SHA, "config_hash": CONFIG, "scope_hash": SCOPE}
+    for sequence, slot in enumerate(SLOTS, 1):
+        planned = datetime.fromisoformat(f"{day}T{slot}:00").replace(tzinfo=SHANGHAI)
+        due = ledger.plan_due(planned, verified_trading=True, identity=identity, slots=SLOTS)
+        attempt = ledger.claim(due["slot_id"], planned, identity=identity, lock_held=True)
+        if slot in skip_slots:
+            ledger.record_job(attempt["attempt_id"], "refresh_bars", status="partial",
+                now=planned + timedelta(seconds=20), run_id=f"run_skip_{sequence}",
+                details={"coverage_complete": False, "requested": len(UNIVERSE),
+                         "completed": 20, "response_target_completed": 20,
+                         "stored_qualified_target_completed": 20, "failed_count": 0,
+                         "target_trade_date": day})
+            ledger.mark_expected_skip(attempt["attempt_id"], now=planned + timedelta(seconds=25),
+                                      universe_size=len(UNIVERSE))
+            continue
+        execution = {"execution_hash": digest({"fixture_execution": day}),
+                     "config_file_hash": digest({"fixture_config": day})}
+        ledger.record_job(attempt["attempt_id"], "execution_identity", status="succeeded",
+                          required=False, now=planned, details=execution)
+        mode = "full" if slot in FULL_SLOTS else "fast"
+        stage_names = FULL_STAGES if mode == "full" else FAST_STAGES
+        coverage = None
+        for stage in sorted(stage_names):
+            if stage == "refresh_bars" and slot == partial_settlement_slot:
+                coverage = {"slot_id": f"{day} {slot}", "target_trade_date": day,
+                            "requested": len(UNIVERSE), "completed": 20,
+                            "response_target_completed": 20,
+                            "stored_qualified_target_completed": len(UNIVERSE),
+                            "coverage_complete": False,
+                            "accepted_basis": "stored_qualified_complete"}
+                ledger.record_job(attempt["attempt_id"], stage, status="partial",
+                    now=planned + timedelta(seconds=20), required=True,
+                    run_id=f"run_{sequence}_{stage}",
+                    details={key: value for key, value in coverage.items() if key != "slot_id"}
+                            | {"failed_count": 0, "accepted_partial_settlement": True})
+                continue
+            closed = slot in {"16:10", "16:40", "17:40"} and stage == "refresh_quotes"
+            ledger.record_job(attempt["attempt_id"], stage, status="partial" if closed else "succeeded",
+                now=planned + timedelta(seconds=20), required=True,
+                run_id=f"run_{sequence}_{stage}",
+                details={"coverage_complete": not closed, "accepted_closed_session": closed})
+        lineage = {"contract_version": EXECUTION_LINEAGE_VERSION, "mode": mode,
+                   **execution,
+                   "base_input_hash": digest({"fixture_base": slot}),
+                   "quote_batch_hash": digest({"fixture_quotes": slot})}
+        ledger.record_job(attempt["attempt_id"], "execution_contract", status="succeeded",
+            now=planned + timedelta(seconds=30), required=False,
+            details={"execution_mode": mode, **{key: value for key, value in lineage.items()
+                                                if key not in {"contract_version", "mode"}}})
+        manifest = {"contract_version": "local-display-v2", "sequence": sequence,
+                    "code_sha": SHA, "config_hash": CONFIG, "universe": UNIVERSE,
+                    "generated_at": (planned + timedelta(seconds=25)).isoformat(),
+                    "expires_at": (planned + timedelta(hours=2)).isoformat(),
+                    "execution_lineage": lineage}
+        if coverage is not None:
+            manifest["settlement_coverage"] = coverage
+        ledger.mark_export_intent(attempt["attempt_id"], manifest=manifest,
+            bundle_file=f"bundle_{sequence}.json", now=planned + timedelta(seconds=30))
+        ledger.mark_export(attempt["attempt_id"], manifest=manifest,
+            bundle_file=f"bundle_{sequence}.json", now=planned + timedelta(seconds=35))
+        ledger.record_job(attempt["attempt_id"], "upload_1", status="running",
+                          now=planned + timedelta(seconds=40))
+        offset = receipt_seconds if slot == partial_settlement_slot else 50
+        receipt = {"bundle_id": digest(manifest), "manifest_hash": digest(manifest),
+                   "sequence": sequence, "status": "accepted",
+                   "received_at": (planned + timedelta(seconds=offset)).isoformat()}
+        ledger.mark_delivered(attempt["attempt_id"], manifest=manifest, receipt=receipt,
+                              now=planned + timedelta(seconds=offset))
+    return ledger
+
+
+def _skip_summary(tmp_path, **kwargs):
+    return populate_ledger_with_skips(tmp_path, **kwargs).summary("2026-10-16")
+
+
+def test_three_intraday_skips_satisfy_schedule_but_not_delivery(tmp_path):
+    report = session(ledger_summary=_skip_summary(tmp_path))
+    delivery = report["checks"]["delivery"]
+    assert report["state"] == "PASS"
+    assert delivery["state"] == "PASS"
+    assert delivery["schedule_12_of_12"] is True
+    assert delivery["delivery_12_of_12"] is False
+    assert delivery["delivered_slots"] == 9
+    assert delivery["expected_skipped_slots"] == [
+        "2026-10-16 15:15", "2026-10-16 16:10", "2026-10-16 16:40"]
+    by_slot = {row["slot_id"]: row for row in delivery["slots"]}
+    assert by_slot["2026-10-16 15:15"]["state"] == "EXPECTED_SKIPPED"
+    assert by_slot["2026-10-16 15:15"]["requested"] == len(UNIVERSE)
+
+
+def test_all_delivered_session_keeps_both_strict_flags():
+    delivery = session()["checks"]["delivery"]
+    assert delivery["schedule_12_of_12"] is True and delivery["delivery_12_of_12"] is True
+    assert delivery["expected_skipped_slots"] == []
+
+
+def test_expected_skip_outside_the_three_intraday_slots_fails(tmp_path):
+    summary = _skip_summary(tmp_path)
+    attempt = _slot_attempt(summary, "14:50")
+    attempt.update(status="EXPECTED_SKIPPED", reason="upstream_daily_incomplete",
+                   bundle_file=None, sequence=None, bundle_id=None, receipt=None, manifest=None)
+    next(row for row in summary["slots"] if row["slot_id"] == "2026-10-16 14:50")["status"] = "EXPECTED_SKIPPED"
+    delivery = session(ledger_summary=summary)["checks"]["delivery"]
+    by_slot = {row["slot_id"]: row for row in delivery["slots"]}
+    assert by_slot["2026-10-16 14:50"]["state"] == "FAIL"
+    assert delivery["schedule_12_of_12"] is False and delivery["delivery_12_of_12"] is False
+    assert session(ledger_summary=summary)["state"] == "FAIL"
+
+
+def test_expected_skip_with_bundle_evidence_is_rejected(tmp_path):
+    summary = _skip_summary(tmp_path)
+    _slot_attempt(summary, "15:15")["bundle_file"] = "bundle_9.json"
+    delivery = session(ledger_summary=summary)["checks"]["delivery"]
+    by_slot = {row["slot_id"]: row for row in delivery["slots"]}
+    assert by_slot["2026-10-16 15:15"]["state"] == "FAIL"
+    assert by_slot["2026-10-16 15:15"]["reason"] == "expected_skip_attempt_evidence_invalid"
+
+
+def test_expected_skip_with_incomplete_bars_facts_is_rejected(tmp_path):
+    summary = _skip_summary(tmp_path)
+    attempt_id = _slot_attempt(summary, "15:15")["attempt_id"]
+    bars = next(job for job in summary["jobs"]
+                if job["attempt_id"] == attempt_id and job["job_name"] == "refresh_bars")
+    bars["details"] = {**bars["details"], "completed": len(UNIVERSE)}
+    delivery = session(ledger_summary=summary)["checks"]["delivery"]
+    by_slot = {row["slot_id"]: row for row in delivery["slots"]}
+    assert by_slot["2026-10-16 15:15"]["state"] == "FAIL"
+    assert by_slot["2026-10-16 15:15"]["reason"] == "expected_skip_bars_facts_invalid"
+
+
+def test_expected_skip_hiding_a_required_job_is_rejected(tmp_path):
+    summary = _skip_summary(tmp_path)
+    attempt_id = _slot_attempt(summary, "15:15")["attempt_id"]
+    summary["jobs"].append({"attempt_id": attempt_id, "job_name": "refresh_quotes",
+                            "status": "succeeded", "required": True, "details": {}, "run_id": "run_q"})
+    delivery = session(ledger_summary=summary)["checks"]["delivery"]
+    by_slot = {row["slot_id"]: row for row in delivery["slots"]}
+    assert by_slot["2026-10-16 15:15"]["state"] == "FAIL"
+    assert by_slot["2026-10-16 15:15"]["reason"] == "expected_skip_hides_required_job"
+
+
+# --------------------------------------- partial settlement acceptance -----
+
+
+def _partial_summary(tmp_path, **kwargs):
+    kwargs.setdefault("skip_slots", ())
+    kwargs.setdefault("partial_settlement_slot", "17:40")
+    return populate_ledger_with_skips(tmp_path, **kwargs).summary("2026-10-16")
+
+
+def test_partial_settlement_bars_make_1740_a_real_delivery(tmp_path):
+    report = session(ledger_summary=_partial_summary(tmp_path))
+    delivery = report["checks"]["delivery"]
+    assert report["state"] == "PASS"
+    assert delivery["schedule_12_of_12"] is True
+    assert delivery["delivery_12_of_12"] is True
+    assert delivery["delivered_slots"] == 12 and delivery["expected_skipped_slots"] == []
+    row = {item["slot_id"]: item for item in delivery["slots"]}["2026-10-16 17:40"]
+    assert row["state"] == "PASS"
+    assert row["input_qualification"] == "partial_settlement_research"
+    assert row["partial_settlement_bars_jobs"] == 1
+    assert row["latency_seconds"] == 50
+
+
+@pytest.mark.parametrize("seconds,state", [(599.999, "PASS"), (600.0, "FAIL")])
+def test_partial_settlement_delivery_uses_strict_1750_deadline(tmp_path, seconds, state):
+    delivery = session(ledger_summary=_partial_summary(tmp_path, receipt_seconds=seconds))["checks"]["delivery"]
+    row = {item["slot_id"]: item for item in delivery["slots"]}["2026-10-16 17:40"]
+    assert row["state"] == state
+    if state == "FAIL":
+        assert row["reason"] == "receipt_deadline_exceeded"
+        assert delivery["schedule_12_of_12"] is False
+    else:
+        assert delivery["schedule_12_of_12"] is True
+
+
+def test_manifest_coverage_must_equal_recorded_bars_facts(tmp_path):
+    summary = _partial_summary(tmp_path)
+    attempt = _slot_attempt(summary, "17:40")
+    attempt["manifest"]["settlement_coverage"]["completed"] = 19
+    attempt["bundle_id"] = digest(attempt["manifest"])
+    attempt["receipt"].update(bundle_id=attempt["bundle_id"], manifest_hash=attempt["bundle_id"])
+    report = session(ledger_summary=summary)
+    delivery = report["checks"]["delivery"]
+    row = {item["slot_id"]: item for item in delivery["slots"]}["2026-10-16 17:40"]
+    assert row["state"] == "FAIL"
+    assert row["reason"] == "research_coverage_incomplete"
+    assert delivery["delivery_12_of_12"] is False
+    assert report["state"] == "FAIL"
+
+
+def test_partial_settlement_bars_are_not_accepted_at_intraday_slots(tmp_path):
+    delivery = session(ledger_summary=_partial_summary(
+        tmp_path, partial_settlement_slot="16:40"))["checks"]["delivery"]
+    row = {item["slot_id"]: item for item in delivery["slots"]}["2026-10-16 16:40"]
+    assert row["state"] == "FAIL"
+    assert row["reason"] == "research_coverage_incomplete"
+    assert delivery["schedule_12_of_12"] is False
