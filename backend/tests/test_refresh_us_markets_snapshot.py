@@ -76,11 +76,11 @@ def seed_old(snapshot_path: Path, as_of="2026-12-12"):
     return json.loads(snapshot_path.read_text(encoding="utf-8"))["as_of"]
 
 
-def test_success_replaces_snapshot_atomically(script, tmp_path):
+def test_success_replaces_snapshot_atomically(script, tmp_path, monkeypatch):
     target = tmp_path / "state" / "us-markets-snapshot" / "us_markets_research_snapshot.json"
     old_as_of = seed_old(target)
     monkey_target = StubResult(part=make_part(as_of="2026-12-15"))
-    script.builder.build = lambda *a, **k: monkey_target
+    monkeypatch.setattr(script.builder, "build", lambda *a, **k: monkey_target)
 
     receipt = script.publish(snapshot_path=target)
 
@@ -95,19 +95,19 @@ def test_success_replaces_snapshot_atomically(script, tmp_path):
     assert json.loads((target.parent / "last_refresh.json").read_text(encoding="utf-8"))["published"] is True
 
 
-def test_partial_availability_still_publishes(script, tmp_path):
+def test_partial_availability_still_publishes(script, tmp_path, monkeypatch):
     target = tmp_path / "s" / "us_markets_research_snapshot.json"
     seed_old(target)
-    script.builder.build = lambda *a, **k: StubResult(part=make_part(availability="partial"))
+    monkeypatch.setattr(script.builder, "build", lambda *a, **k: StubResult(part=make_part(availability="partial")))
 
     receipt = script.publish(snapshot_path=target)
     assert receipt["published"] is True and receipt["availability"] == "partial"
 
 
-def test_unavailable_keeps_previous_good_snapshot(script, tmp_path):
+def test_unavailable_keeps_previous_good_snapshot(script, tmp_path, monkeypatch):
     target = tmp_path / "s" / "us_markets_research_snapshot.json"
     seed_old(target)
-    script.builder.build = lambda *a, **k: StubResult(part=make_part(availability="unavailable", as_of=None))
+    monkeypatch.setattr(script.builder, "build", lambda *a, **k: StubResult(part=make_part(availability="unavailable", as_of=None)))
 
     with pytest.raises(script.RefreshRefused):
         script.publish(snapshot_path=target)
@@ -115,36 +115,36 @@ def test_unavailable_keeps_previous_good_snapshot(script, tmp_path):
     assert json.loads((target.parent / "last_refresh.json").read_text(encoding="utf-8"))["published"] is False
 
 
-def test_build_problems_keep_previous_snapshot(script, tmp_path):
+def test_build_problems_keep_previous_snapshot(script, tmp_path, monkeypatch):
     target = tmp_path / "s" / "us_markets_research_snapshot.json"
     seed_old(target)
-    script.builder.build = lambda *a, **k: StubResult(part=make_part(), problems=["contract-violation"])
+    monkeypatch.setattr(script.builder, "build", lambda *a, **k: StubResult(part=make_part(), problems=["contract-violation"]))
 
     with pytest.raises(script.RefreshRefused):
         script.publish(snapshot_path=target)
     assert json.loads(target.read_text(encoding="utf-8"))["as_of"] == "2026-12-12"
 
 
-def test_provider_exception_keeps_previous_snapshot(script, tmp_path):
+def test_provider_exception_keeps_previous_snapshot(script, tmp_path, monkeypatch):
     target = tmp_path / "s" / "us_markets_research_snapshot.json"
     seed_old(target)
 
     def boom(*a, **k):
         raise OSError("network down")
 
-    script.builder.build = boom
+    monkeypatch.setattr(script.builder, "build", boom)
     with pytest.raises(script.RefreshFailed):
         script.publish(snapshot_path=target)
     assert json.loads(target.read_text(encoding="utf-8"))["as_of"] == "2026-12-12"
     assert json.loads((target.parent / "last_refresh.json").read_text(encoding="utf-8"))["published"] is False
 
 
-def test_contract_invalid_build_output_is_refused_before_replace(script, tmp_path):
+def test_contract_invalid_build_output_is_refused_before_replace(script, tmp_path, monkeypatch):
     target = tmp_path / "s" / "us_markets_research_snapshot.json"
     seed_old(target)
     bad_part = make_part()
     bad_part["actionable"] = True  # violates the reader contract on purpose
-    script.builder.build = lambda *a, **k: StubResult(part=bad_part)
+    monkeypatch.setattr(script.builder, "build", lambda *a, **k: StubResult(part=bad_part))
 
     with pytest.raises(script.RefreshRefused):
         script.publish(snapshot_path=target)
@@ -156,3 +156,15 @@ def test_cli_requires_explicit_snapshot_path(script, tmp_path, monkeypatch, caps
     with pytest.raises(SystemExit) as exc:
         script.main([])
     assert exc.value.code == 2
+
+
+def test_builder_build_patch_is_scoped_to_refresh_test(monkeypatch):
+    module = load_script("refresh_us_markets_snapshot")
+    original = module.builder.build
+    replacement = lambda *a, **k: StubResult(part=make_part())
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module.builder, "build", replacement)
+        assert module.builder.build is replacement
+
+    assert module.builder.build is original
