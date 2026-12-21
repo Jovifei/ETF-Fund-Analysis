@@ -33,8 +33,8 @@ def _time(value):
     return value.astimezone(timezone.utc)
 
 
-def intraday_deadline(session, slot):
-    if slot not in INTRADAY_SLOTS:
+def notification_deadline(session, slot):
+    if slot not in INTRADAY_SLOTS and slot != "18:00":
         return None
     return datetime.fromisoformat(f"{session}T{slot}").replace(tzinfo=ZoneInfo("Asia/Shanghai")) + timedelta(minutes=10)
 
@@ -45,8 +45,8 @@ def _delivery_time_reason(binding, now):
         return "notification_expired"
     if binding["kind"] == "late":
         return "notification_late_forbidden"
-    deadline = intraday_deadline(binding["session"], binding["slot"])
-    if binding["kind"] == "normal" and deadline is not None:
+    deadline = notification_deadline(binding["session"], binding["slot"])
+    if deadline is not None and (binding["kind"] == "normal" or binding["slot"] == "18:00"):
         if now < deadline - timedelta(minutes=10):
             return "notification_before_slot"
         if now >= deadline:
@@ -72,9 +72,13 @@ def private_directory(path: Path):
 
 
 class DeliveryRejected(Exception):
-    def __init__(self, *, retryable=False):
-        super().__init__("smtp_rejected")
+    def __init__(self, *, retryable=False, reason="smtp_rejected"):
+        if reason not in {"smtp_rejected", "settlement_render_unavailable", "notification_expired",
+                          "notification_before_slot", "notification_slot_expired", "notification_late_forbidden"}:
+            raise ValueError("fixed delivery rejection reason required")
+        super().__init__(reason)
         self.retryable = retryable
+        self.reason = reason
 
 
 class DeliveryUncertain(Exception):
@@ -119,16 +123,41 @@ class SMTPConfig:
 
 
 class SMTPTransport:
-    def __init__(self, config: SMTPConfig):
+    def __init__(self, config: SMTPConfig, *, settlement=None, clock=None):
         self.config = config
+        self.settlement = settlement
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+
+    def _check_settlement_time(self, message):
+        if message.binding["slot"] == "18:00":
+            reason = _delivery_time_reason(message.binding, _time(self.clock()))
+            if reason:
+                raise DeliveryRejected(reason=reason)
 
     def __call__(self, message: Notification):
         c = self.config
+        self._check_settlement_time(message)
+        content = None
+        if message.binding["kind"] == "eod":
+            try:
+                content = self.settlement(message) if self.settlement is not None else None
+            except (ValueError, TypeError, KeyError, OSError, RecursionError, sqlite3.Error):
+                raise DeliveryRejected(reason="settlement_render_unavailable") from None
+            if content is None:
+                raise DeliveryRejected(reason="settlement_render_unavailable")
+            self._check_settlement_time(message)
         mail = EmailMessage()
-        mail["Subject"], mail["From"], mail["To"] = message.subject, c.sender, c.recipient
+        mail["Subject"] = content.subject if content else message.subject
+        mail["From"], mail["To"] = c.sender, c.recipient
         mail["Message-ID"] = f"<{message.notification_id}@{c.sender.rsplit('@', 1)[1]}>"
         mail["Date"] = format_datetime(_time(message.created_at))
-        mail.set_content(message.body)
+        mail.set_content(content.plain if content else message.body)
+        if content:
+            mail.add_alternative(content.html, subtype="html")
+            html = mail.get_body(("html",))
+            for image in content.inline_images:
+                html.add_related(image.data, maintype="image", subtype="png", cid=f"<{image.content_id}>",
+                                 filename=image.filename, disposition="inline")
         smtp, data_started = None, False
         try:
             context = ssl.create_default_context()
@@ -140,6 +169,7 @@ class SMTPTransport:
                 smtp.starttls(context=context)
                 smtp.ehlo()
             smtp.login(c.username, c.password)
+            self._check_settlement_time(message)
             data_started = True
             refused = smtp.send_message(mail, from_addr=c.sender, to_addrs=[c.recipient])
             if refused:
@@ -221,6 +251,10 @@ class NotificationQueue:
         if (not re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", binding["slot"])
                 or binding["kind"] not in KINDS or not HASH.fullmatch(str(binding["recipient_id"]))):
             raise ValueError("valid notification identity required")
+        if binding["slot"] == "18:00" and binding["kind"] in {"eod", "status"}:
+            reason = _delivery_time_reason(binding, now)
+            if reason:
+                raise ValueError(reason)
         if binding["kind"] != "status" or binding["generation"] is not None:
             if type(binding["generation"]) is not int or binding["generation"] <= 0 or not HASH.fullmatch(str(binding["bundle_id"])):
                 raise ValueError("approved generation binding required")
@@ -301,7 +335,7 @@ class NotificationQueue:
             try:
                 transport(message)
             except DeliveryRejected as exc:
-                state,retryable,reason = "FAILED",exc.retryable,"smtp_rejected"
+                state,retryable,reason = "FAILED",exc.retryable,exc.reason
             except Exception:
                 state,reason = "AMBIGUOUS","smtp_outcome_unknown"
             with self._transaction() as db:

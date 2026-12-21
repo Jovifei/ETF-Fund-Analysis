@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"backend"))
 from app.workspace.local_notifications import (NotificationQueue,SMTPConfig,SMTPTransport,
-    save_smtp_config,load_smtp_config,set_smtp_enabled,private_directory,intraday_deadline)
+    save_smtp_config,load_smtp_config,set_smtp_enabled,private_directory,notification_deadline)
 from app.workspace.local_digest import build_digest,build_status_digest
 from app.workspace.local_schedule import LocalRunLock
 from app.workspace.local_atomic import write_json_atomic
@@ -88,6 +88,22 @@ def read_delivery(root,session,slot,code_sha,config_hash):
     return bundle,receipt
 
 
+def prepare_settlement(root, message, *, now, code_sha, config_hash):
+    from app.workspace.settlement_email import render_settlement_email
+
+    binding = message.binding
+    material = read_delivery(root, binding["session"], "17:40", code_sha, config_hash)
+    if material is None:
+        raise ValueError("accepted settlement source missing")
+    bundle, receipt = material
+    verified = build_digest(bundle=bundle, receipt=receipt, session=binding["session"], slot="18:00",
+        kind="eod", recipient_id=binding["recipient_id"], now=now,
+        expected_code_sha=code_sha, expected_config_hash=config_hash)
+    if any(binding[key] != verified.binding[key] for key in ("generation", "bundle_id", "session", "data_as_of")):
+        raise ValueError("queued message no longer matches the accepted settlement")
+    return render_settlement_email(bundle=bundle, current_digest=verified, now=now)
+
+
 def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slots=MAIL_SLOTS,
              calendar_verified=None,analyzer=None,consumer=None,clock=None):
     if not slots or len(set(slots))!=len(slots) or any(slot not in MAIL_SLOTS for slot in slots):
@@ -122,14 +138,14 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
     try:
         for slot in slots:
             planned=datetime.fromisoformat(session+"T"+slot).replace(tzinfo=TZ)
-            if local<planned:
+            deadline=notification_deadline(session,slot)
+            if local<planned or slot=="18:00" and local>=deadline:
                 continue
             base_binding={"session":session,"slot":slot,"kind":"eod" if slot=="18:00" else "normal","recipient_id":recipient_id}
             if (queue.event_id(base_binding) or queue.event_id({**base_binding,"kind":"status"})
                     or slot!="18:00" and queue.event_id({**base_binding,"kind":"late"})):
                 continue
             source_slot="17:40" if slot=="18:00" else slot
-            deadline=intraday_deadline(session,slot)
             observed=now
             failure_reason="data_not_ready"
             material=None
@@ -157,11 +173,19 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
                         raise ValueError("timezone-aware notification time required")
                     if observed>=deadline:
                         result=None
+            if slot=="18:00" and not planned<=observed<deadline:
+                continue
             if result is None:
-                deadline=planned if slot=="18:00" else planned+timedelta(minutes=10)
-                if observed<deadline or queue.event_id({**base_binding,"kind":"status"}):
+                status_at=planned if slot=="18:00" else deadline
+                if observed<status_at or queue.event_id({**base_binding,"kind":"status"}):
                     continue
                 result=build_status_digest(session=session,slot=slot,recipient_id=recipient_id,now=observed,reason=failure_reason)
+                if slot=="18:00" and clock is not None:
+                    observed=clock()
+                    if observed.tzinfo is None or observed.utcoffset() is None:
+                        raise ValueError("timezone-aware notification time required")
+                    if not planned<=observed<deadline:
+                        continue
             identifier=queue.enqueue(subject=result.subject,body=result.body,binding=result.binding,now=observed)
             if dry_run:
                 folder=queue.directory/"previews"
@@ -171,8 +195,12 @@ def dispatch(root,*,now,code_sha,config_hash,dry_run=False,recipient_id=None,slo
             notices.append({"notification_id":identifier,"slot":slot,"kind":result.binding["kind"],"ai_status":result.binding["ai_status"]})
         deliveries=[]
         if not dry_run and config is not None:
+            send_clock = clock if clock is not None else lambda: datetime.now(timezone.utc)
+            transport = SMTPTransport(config, clock=send_clock,
+                settlement=lambda message: prepare_settlement(root, message, now=send_clock(),
+                    code_sha=code_sha, config_hash=config_hash))
             for _ in range(4):
-                item=queue.send_one(SMTPTransport(config),recipient_id=recipient_id,now=now,
+                item=queue.send_one(transport,recipient_id=recipient_id,now=now,
                                     enabled=policy["enabled"] and policy["owner_confirmed"],slots=slots,clock=clock)
                 deliveries.append(item)
                 if item["state"] in {"DISABLED","IDLE","BUSY"}:
