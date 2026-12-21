@@ -332,3 +332,113 @@ def test_acceptance_history_byte_limit_never_commits_unreadable_pointer(tmp_path
             break
     else:
         pytest.fail('large sequence history must respect the pointer byte cap')
+
+
+@pytest.mark.parametrize("damage", ["missing", "corrupt"])
+def test_last_accepted_generation_stays_historical_when_latest_pointer_is_unreadable(tmp_path, damage):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    store.publish(bundle(2), now=NOW)
+    if damage == "missing":
+        store.latest_link.unlink()
+    else:
+        store.latest_link.write_bytes(b"invalid latest pointer")
+
+    reader = LocalDisplayReader(store, code_sha="a" * 40, config_hash="b" * 64)
+    overview = reader.read_overview()
+    assert overview["generation"] == 1
+    assert overview["is_stale"] is True
+    assert reader.load_bundle(None)["historical_identity"] is True
+    assert store.load_bundle() is None
+    assert reader.load_bundle(None, recover=False) is None
+
+    pinned = reader.load_bundle("1")
+    assert pinned["manifest"]["sequence"] == 1
+    assert pinned["historical_identity"] is True
+    assert reader.read_overview(generation="1")["is_stale"] is True
+    assert reader.load_bundle("999") is None
+
+    with pytest.raises(ValueError, match="pointer"):
+        store.publish(bundle(3), now=NOW)
+
+
+def test_unreadable_previous_pointer_does_not_supply_a_fallback(tmp_path):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    store.publish(bundle(2), now=NOW)
+    store.latest_link.write_bytes(b"invalid latest pointer")
+    store.previous_link.write_bytes(b"invalid previous pointer")
+    reader = LocalDisplayReader(store, code_sha="a" * 40, config_hash="b" * 64)
+    assert reader.read_overview()["reason"] == "local_display_generation_unavailable"
+    assert store.load_bundle() is None
+    assert reader.load_bundle("1")["historical_identity"] is True
+
+
+def test_transient_current_bundle_read_failure_uses_verified_previous(tmp_path, monkeypatch):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    store.publish(bundle(2), now=NOW)
+    native = store._load_file
+    reads = 0
+
+    def fail_second_current_read(path, **kwargs):
+        nonlocal reads
+        if path.name.startswith("bundle_2_"):
+            reads += 1
+            if reads == 2:
+                return None
+        return native(path, **kwargs)
+
+    monkeypatch.setattr(store, "_load_file", fail_second_current_read)
+    result = LocalDisplayReader(store).load_bundle(None)
+    assert result["manifest"]["sequence"] == 1
+    assert result["historical_identity"] is True
+
+
+def test_invalid_previous_file_never_supplies_a_fallback(tmp_path):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    store.publish(bundle(2), now=NOW)
+    store.latest_link.unlink()
+    previous_file = next(tmp_path.glob("bundle_1_*.json"))
+    previous_file.write_bytes(b"tampered")
+    assert store.load_bundle() is None
+
+
+def test_fallback_remains_historical_when_current_recovers_between_page_requests(tmp_path, monkeypatch):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    store.publish(bundle(2), now=NOW)
+    native = store._load_pointer
+    failed_once = False
+
+    def fail_once(path):
+        nonlocal failed_once
+        if path == store.latest_link and not failed_once:
+            failed_once = True
+            return None
+        return native(path)
+
+    monkeypatch.setattr(store, "_load_pointer", fail_once)
+    reader = LocalDisplayReader(store, code_sha="a" * 40, config_hash="b" * 64)
+    assert reader.load_bundle(None)["manifest"]["sequence"] == 1
+    assert reader.load_bundle("1")["historical_identity"] is True
+    assert reader.load_bundle(None)["manifest"]["sequence"] == 2
+
+
+def test_historical_fallback_never_relabels_its_quote_as_realtime(tmp_path):
+    from test_display_quote_authority import bundle as quote_bundle, quote
+
+    now = datetime.now(timezone.utc)
+    store = LocalDisplayStore(tmp_path)
+    store.publish(quote_bundle(now, 1, quote(now, age=timedelta(seconds=20))), now=now)
+    store.publish(quote_bundle(now, 2, quote(now, age=timedelta(seconds=20))), now=now)
+    store.latest_link.unlink()
+    reader = LocalDisplayReader(store, code_sha="a" * 40, config_hash="b" * 64)
+    for generation in (None, "1"):
+        detail = reader.read_instrument_detail("510300.SH", generation=generation, now=now)
+        assert detail["generation"] == 1
+        assert detail["is_stale"] is True
+        assert detail["quote"]["status"] == "stale"
+        assert detail["quote"]["is_realtime"] is False
+        assert detail["quote"]["actionable"] is False

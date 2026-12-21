@@ -64,3 +64,32 @@ it('does not steal focus from outside the cards when the batch changes',async()=
   expect(document.activeElement).toBe(control.element)
   wrapper.unmount()
 })
+
+it('shows a readable reason and status before technical details without losing diagnostics',async()=>{
+  const source = [
+    { ...rows(500000)[0], grade: '可试探', grade_reason: '现有板级依据', data_status: 'historical_price_only_stale' },
+    { ...rows(500001)[0], grade: '观望' },
+  ]
+  const wrapper = mount(DecisionSummary,{props:{board:{generation:7,rows:source},filter:'',horizon:1,outcome:'可试探',eager:true},global:{stubs:{RouterLink:true}}})
+  try {
+    expect(wrapper.findAll('.mobile-decision-row')).toHaveLength(1)
+    const card=wrapper.get('.mobile-decision-row'), reason=card.get('.mobile-reason')
+    expect(reason.text()).toBe('现有板级依据')
+    expect(card.text()).toContain('历史价格已过期')
+    expect(reason.element.compareDocumentPosition(card.get('.mobile-price-pair').element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(wrapper.get('.decision-reason-list').text()).toContain('historical_price_only_stale')
+  } finally { wrapper.unmount() }
+})
+it('keeps a stale row visible before opening indicators in a fresh mobile batch', () => {
+  const row = { ...rows(500000)[0], data_status: 'quote_stale_at_snapshot_generation' }
+  const wrapper = mount(DecisionSummary, {
+    attachTo: document.body,
+    props: { board: { generation: 7, is_stale: false, rows: [row] }, filter: '', horizon: 1, eager: true },
+    global: { stubs: { RouterLink: true } },
+  })
+  const card = wrapper.get('[data-testid="mobile-decision-row"]')
+  expect(card.get('details').attributes('open')).toBeUndefined()
+  const status = card.findAll('p.small-note').find((note) => note.text() === '报价已过期')
+  expect(status?.isVisible()).toBe(true)
+  wrapper.unmount()
+})

@@ -44,6 +44,7 @@ const resultSummary = computed(() => {
   return [date, settled ? '收盘结果' : 'ETF 研究快照'].filter(Boolean).join(' ') +
     (typeof data.total === 'number' && data.total > 0 ? ' · ' + data.total + ' 只标的' : '') +
     (data.contains_mock ? ' · 演示数据' : input?.is_realtime === false ? ' · 非实时' : '') +
+    (!date && data.is_stale && data.generated_at ? ' · 结果生成 ' + stamp(data.generated_at) : '') +
     (data.is_stale ? ' · 仅供回看' : '')
 })
 const snapshotReady = computed(() => snapshot.data.value != null && (!localMode.value || generation.value != null))
@@ -160,19 +161,19 @@ onDeactivated(() => { savedScroll = window.scrollY })
 async function recompute(){if(busy.value)return;busy.value=true;error.value='';try{const r=await api<{job:DataJob}>('/api/workspace/data-jobs',{method:'POST',body:{task:'recompute',request_key:crypto.randomUUID()}});activeTasks.value=[r.job.job_id];notice.value='已排队重算已存历史：不重新取行情，不调用模型。完成后点击重新读取；可在设置查看任务。'}catch(e){error.value=errorText(e)}finally{busy.value=false}}
 </script>
 <template><section :data-overview-layout="layoutReady ? 'ready' : 'pending'">
-  <div class="page-heading"><div><p class="eyebrow">MARKET OVERVIEW / ETF</p><h1>市场总览</h1><p>A 股市场 → 行业 / 概念板块 → ETF 决策快照。所有分析都在同一工作站。</p></div>
+  <div class="page-heading"><div><h1>市场总览</h1></div>
     <button class="button" @click="reload"><RefreshCw :size="14"/>重新读取</button></div>
-  <p v-if="snapshot.error.value" class="notice" role="alert">{{snapshot.error.value}}</p><nav class="section-tabs" aria-label="总览内容"><a href="#etf-decisions">ETF 决策快照</a><a href="#market-pulse">宏观与美股</a><a href="#market-boards">行业与概念</a><RouterLink to="/analysis">搜索全部 ETF / LOF</RouterLink></nav>
-  <div v-if="route.query.mode === '1430'" class="notice warning-notice">14:30 为同一总览的研究模式，不是另一套动作。历史分钟验证尚未取得资格。</div>
+  <p v-if="snapshot.error.value" class="notice" role="status">{{ snapshotReady ? '暂时无法更新，仍显示上一次结果。' : '暂时无法读取 ETF 结果，请稍后重试。' }}</p><nav class="section-tabs" aria-label="总览内容"><a href="#etf-decisions">ETF 决策快照</a><a href="#market-pulse">宏观与美股</a><a href="#market-boards">行业与概念</a><RouterLink to="/analysis">搜索全部 ETF / LOF</RouterLink></nav>
+  <div v-if="route.query.mode === '1430'" class="notice warning-notice">14:30 研究观察 · 尚未完成验证。</div>
   <p v-if="localMode && snapshotReady" class="small-note" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
-  <p v-else-if="localMode" class="notice" role="status">暂无 ETF 结果，请稍后重新读取。</p>
+  <p v-else-if="localMode && !snapshot.error.value" class="notice" role="status">暂无 ETF 结果，请稍后重新读取。</p>
 
   <!-- 1. PRIMARY HERO: ETF 决策快照矩阵 (Top Fold) -->
   <section class="etf-decisions-section">
     <OriginalDecisionBoard ref="board" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
     <details v-if="localMode && snapshotReady" class="small-note" data-testid="local-bundle-diagnostics">
       <summary>查看批次信息</summary>
-      <p>批次 {{ generation }} · 生成 {{ stamp(snapshot.data.value?.generated_at) }}</p>
+      <p>批次 {{ generation }} · 生成 {{ stamp(snapshot.data.value?.generated_at) }}</p><p v-if="snapshot.error.value">{{ snapshot.error.value }}</p>
     </details>
   </section>
   <DataHealth v-if="canSync" ref="dataHealth"/>
@@ -188,7 +189,7 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
   </DeferredContent>
 
   <!-- 3. 市场宽度与沪深300被动比例 -->
-  <section class="card section hs300-ratio-card" data-testid="hs300-ratio-card" aria-labelledby="hs300-ratio-heading"><div class="card-header"><div><h2 id="hs300-ratio-heading">沪深300 被动配置比例</h2><p>研究快照：ETF 市值 / 沪深300 成分股流通市值。仅用于研究上下文。</p></div><span class="small-note">不进入评分或仓位</span></div><div class="card-body"><div v-if="hs300Ratio.data.value?.status==='available'" class="hs300-ratio-grid"><article v-for="item in hs300Ratio.data.value.items" :key="String(item.numerator_basis)" class="hs300-ratio-item"><strong>{{ item.numerator_basis === 'aum_at_nav' ? '单位净值口径' : '收盘口径' }}</strong><span class="value">{{ typeof item.ratio === 'number' ? (item.ratio * 100).toFixed(3) + '%' : '—' }}</span><small>{{ item.trade_date }} · 滞后 {{ item.lag_days }} 天 · {{ item.observation_kind ?? '研究快照' }}</small></article></div><p v-else class="muted">{{ hs300Ratio.data.value?.reason === 'research_ratio_not_published' ? '本机展示包未发布该研究快照。' : '尚无可用研究快照；清单确认和收盘后采集完成后才会显示。' }}</p><small class="small-note">research_only=true · actionable=false · qualification=UNKNOWN · 未完成校准</small></div></section>
+  <section class="card section hs300-ratio-card" data-testid="hs300-ratio-card" aria-labelledby="hs300-ratio-heading"><div class="card-header"><div><h2 id="hs300-ratio-heading">沪深300 被动配置比例</h2><p>研究快照：ETF 市值 / 沪深300 成分股流通市值。仅用于研究上下文。</p></div><span class="small-note">不进入评分或仓位</span></div><div class="card-body"><div v-if="hs300Ratio.data.value?.status==='available'" class="hs300-ratio-grid"><article v-for="item in hs300Ratio.data.value.items" :key="String(item.numerator_basis)" class="hs300-ratio-item"><strong>{{ item.numerator_basis === 'aum_at_nav' ? '单位净值口径' : '收盘口径' }}</strong><span class="value">{{ typeof item.ratio === 'number' ? (item.ratio * 100).toFixed(3) + '%' : '—' }}</span><small>{{ item.trade_date }} · 滞后 {{ item.lag_days }} 天 · {{ item.observation_kind ?? '研究快照' }}</small></article></div><p v-else class="muted">暂无可用比例数据。</p></div></section>
   <div class="card section" data-testid="full-market-breadth"><div class="card-header"><h2>全市场涨跌宽度</h2><small>独立 A 股快照，非 ETF 样本</small></div><div class="card-body"><div v-for="item in breadth" :key="String(item.sector_name)" class="actions"><strong>{{ item.sector_name }}</strong><span class="bull">上涨 {{ num(record(item.breadth).up,0) }}</span><span class="bear">下跌 {{ num(record(item.breadth).down,0) }}</span><span>平盘 {{ num(record(item.breadth).flat,0) }}</span><small>{{ item.source_as_of }}</small></div><p v-if="!breadth.length" class="muted">尚无全市场宽度快照，缺失项不填零。</p></div></div>
 
   <!-- 4. 行业与概念板块 -->

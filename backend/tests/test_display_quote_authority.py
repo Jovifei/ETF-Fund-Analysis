@@ -76,6 +76,22 @@ def test_expired_bundle_marks_quote_stale_in_both_paths(tmp_path):
     assert detail["quote"]["status"] == quotes["510300.SH"]["status"] == "stale"
 
 
+def test_recent_quote_is_historical_when_holdings_use_a_previous_bundle(tmp_path):
+    now = datetime.now(timezone.utc)
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(now, 1, quote(now, age=timedelta(seconds=20))), now=now)
+    store.publish(bundle(now, 2, quote(now, age=timedelta(seconds=5))), now=now)
+    store.latest_link.write_bytes(b"invalid latest pointer")
+
+    settings = settings_for(tmp_path)
+    _, quotes, generation = read_model.local_bundle_pricing(settings, now=now)
+    detail = LocalDisplayReader(store).read_instrument_detail("510300.SH", now=now)
+    assert detail["generation"] == generation == 1
+    assert detail["quote"]["status"] == quotes["510300.SH"]["status"] == "stale"
+    assert quotes["510300.SH"]["is_realtime"] is False
+    assert quotes["510300.SH"]["actionable"] is False
+
+
 class _ManifestWithoutExpiry:
     def load_bundle(self, generation=None):
         now = datetime.now(timezone.utc)

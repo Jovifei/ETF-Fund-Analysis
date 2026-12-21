@@ -206,7 +206,8 @@ def cmd_run(args: argparse.Namespace) -> int:
                 execution_hash=execution['execution_hash'])
         else:
             results = compute_local(settings, universe=universe, admission=admission, private_research=private_research,
-                                    closed_session_research=closed_session_research, on_task=observer)
+                                    closed_session_research=closed_session_research, on_task=observer,
+                                    settlement_slot_id=getattr(args, '_settlement_slot_id', None))
 
         # Check if any required task failed
         if not results:
@@ -268,6 +269,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         # Fast slots never call providers for optional context; they re-publish a same-day
         # full refresh labelled as carried forward, or an honest not_refreshed_today reason.
         carry_optional = mode in {'fast', 'auto'}
+        projection_seconds = {}
+        projection_diagnostic = getattr(args, '_on_diagnostic', None)
         with phase_diagnostic(args, 'projection_export'):
             lineage = (build_execution_lineage(settings, universe, results, base_manifest=base,
                         execution_hash=execution['execution_hash'], config_file_hash=execution['config_file_hash'],
@@ -278,7 +281,11 @@ def cmd_run(args: argparse.Namespace) -> int:
                                      admission=admission, private_research=private_research, unavailable_parts=unavailable,
                                      closed_session_result=next((item for item in results if closed_session_result_accepted(item)), None),
                                      settled_daily_result=next((item for item in results if settled_daily_result_accepted(item)), None),
-                                     execution_lineage=lineage, carry_optional=carry_optional)
+                                     execution_lineage=lineage, carry_optional=carry_optional,
+                                     projection_seconds=projection_seconds if projection_diagnostic else None)
+        if projection_diagnostic:
+            for phase, duration_seconds in projection_seconds.items():
+                projection_diagnostic(phase, status='succeeded', duration_seconds=duration_seconds)
 
         bundle_path = outbox / f"bundle_{bundle['manifest']['sequence']}.json"
         if callback := getattr(args, '_on_export_intent', None):
@@ -367,8 +374,9 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     identity = {'code_sha': sha, 'config_hash': stable_hash(settings.load_strategy()),
                 'scope_hash': digest(sorted(cfg['universe']))}
 
-    def run_job(mode, *, on_task, on_export_intent, on_export, on_receipt, lock, on_diagnostic=None):
+    def run_job(mode, *, on_task, on_export_intent, on_export, on_receipt, lock, on_diagnostic=None, slot_id=None):
         child = copy(args)
+        child._settlement_slot_id = slot_id
         child.cadence_mode = 'auto' if mode == 'fast' else 'full'
         child.prepare_base = True
         def observe(name, result, run_id):

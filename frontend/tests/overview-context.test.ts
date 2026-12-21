@@ -63,6 +63,7 @@ describe('published market context on the overview', () => {
     expect(summary.text()).not.toContain('批次 7')
     expect(wrapper.text()).not.toContain('网站只读展示')
     expect(wrapper.text()).not.toContain('采集和计算在本机完成')
+    expect(wrapper.text()).not.toContain('所有分析都在同一工作站')
     const context = wrapper.get('#market-pulse [data-testid="market-context-status"]')
     expect(context.text()).toContain('最近可用观察')
     expect(context.text()).not.toContain('已有观察')
@@ -70,6 +71,26 @@ describe('published market context on the overview', () => {
     expect(context.text()).toContain('来源日期 未知')
     expect(context.text()).toContain('展示包已过期')
     expect(wrapper.get('[data-testid="local-bundle-diagnostics"]').text()).toContain('批次 7')
+  })
+
+
+  it('keeps the last result and folds technical details when the update fails', async () => {
+    const { wrapper } = await openOverview({ ...local }, {
+      local: true,
+      overview: { total: 34, input_observation: { type: 'settled_daily_research', source_session: '2026-10-12', is_realtime: false } },
+    })
+    const mock = vi.mocked(api)
+    const previous = mock.getMockImplementation()!
+    mock.mockImplementation((path, init) => path === '/api/workspace/overview?limit=1'
+      ? Promise.reject(new Error('fixture technical failure'))
+      : previous(path, init))
+    await wrapper.findAll('button').find(button => button.text() === '重新读取')!.trigger('click')
+    await flushPromises()
+    expect(wrapper.text()).toContain('暂时无法更新，仍显示上一次结果。')
+    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toContain('2026-10-12 收盘结果 · 34 只标的')
+    const diagnostics = wrapper.get('[data-testid="local-bundle-diagnostics"]')
+    expect(diagnostics.attributes('open')).toBeUndefined()
+    expect(diagnostics.text()).toContain('fixture technical failure')
   })
 
   it('shows latest usable values and missing coverage together when only historical observations remain', async () => {
@@ -84,6 +105,15 @@ describe('published market context on the overview', () => {
     expect(panel.get('details').text()).toContain('上证指数 · 供应商暂无收盘数据')
     expect(panel.get('details').text()).toContain('深证成指 · 原因未提供')
     expect(wrapper.findAll('.market-context-card')).toHaveLength(1)
+  })
+
+
+  it('shows the generation time as a separate date when the historical batch has no source session', async () => {
+    const { wrapper } = await openOverview({}, { local: true, overview: {
+      total: 34, is_stale: true, generated_at: '2026-10-12T06:30:00Z',
+    } })
+    expect(wrapper.get('[data-testid="local-bundle-generation"]').text())
+      .toBe('ETF 研究快照 · 34 只标的 · 结果生成 10/12 14:30 · 仅供回看')
   })
 
   it('shows a settled result inside its display window without the readback label', async () => {
@@ -261,16 +291,16 @@ describe('published market context on the overview', () => {
   it('renders unavailable notice when no snapshot is available', async () => {
     const { wrapper } = await openOverview({ latest_view: [item] }, { local: false, ratio: { status: 'unavailable', reason: 'no_snapshot', items: [] } })
     const card = wrapper.get('[data-testid="hs300-ratio-card"]')
-    expect(card.text()).toContain('尚无可用研究快照；清单确认和收盘后采集完成后才会显示。')
-    expect(card.text()).toContain('research_only=true')
-    expect(card.text()).toContain('actionable=false')
+    expect(card.text()).toContain('暂无可用比例数据。')
+    expect(card.text()).not.toContain('research_only=true')
+    expect(card.text()).not.toContain('actionable=false')
   })
 
   it('renders unavailable notice when local bundle has not published the ratio snapshot', async () => {
     const { wrapper } = await openOverview({ ...local, latest_view: [item] }, { local: true })
     const card = wrapper.get('[data-testid="hs300-ratio-card"]')
-    expect(card.text()).toContain('本机展示包未发布该研究快照。')
-    expect(card.text()).toContain('research_only=true')
-    expect(card.text()).toContain('actionable=false')
+    expect(card.text()).toContain('暂无可用比例数据。')
+    expect(card.text()).not.toContain('research_only=true')
+    expect(card.text()).not.toContain('actionable=false')
   })
 })

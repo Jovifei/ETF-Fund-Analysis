@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import date
 
+import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -81,6 +82,78 @@ def test_missing_core_indicators_are_anomaly_not_a_grade_bucket():
     row = classify_row({"close": 1.0}, pct_change=None, cfg={})
     assert row["grade"] == "数据异常"
     assert row["grade"] not in GRADE_ORDER
+    assert row["grade_reason"] == "核心指标缺失，停止分级"
+
+
+@pytest.mark.parametrize(
+    ("overrides", "expected"),
+    [
+        ({"kdj_k": 40, "kdj_d": 55}, "KDJ死叉"),
+        ({"macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01}, "MACD死叉"),
+        ({"macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005}, "MACD将死叉"),
+        (
+            {"kdj_k": 40, "kdj_d": 55, "macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005},
+            "KDJ死叉 · MACD将死叉",
+        ),
+        (
+            {"kdj_k": 40, "kdj_d": 55, "macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01},
+            "KDJ死叉 · MACD死叉",
+        ),
+    ],
+)
+def test_reduce_reason_lists_only_triggered_conditions(overrides, expected):
+    previous = _base_values(kdj_k=56, kdj_d=54)
+    row = classify_row(_base_values(**overrides), pct_change=0.02, previous=previous)
+    assert row["grade"] == "减仓"
+    assert row["grade_reason"] == expected
+
+
+@pytest.mark.parametrize("previous", [None, {"kdj_k": 56}, {"kdj_d": 54}], ids=["no-previous", "missing-d", "missing-k"])
+def test_kdj_without_both_previous_values_preserves_grade_but_does_not_claim_a_cross(previous):
+    row = classify_row(_base_values(kdj_k=40, kdj_d=55), pct_change=0.02, previous=previous)
+    assert row["grade"] == "减仓"
+    assert row["kdj"]["kind"] == "death" and row["kdj"]["death"] is True
+    assert row["kdj"]["label"] == "下穿待确认"
+    assert row["kdj"]["note"] == "当前 K 低于 D，缺上一期值，无法确认下穿"
+    assert row["grade_reason"] == row["kdj"]["note"]
+
+
+@pytest.mark.parametrize("previous_k", [54, 56], ids=["equal", "above"])
+def test_kdj_reasons_confirm_the_cross_with_both_previous_values(previous_k):
+    row = classify_row(_base_values(kdj_k=40, kdj_d=55), pct_change=0.02,
+                       previous={"kdj_k": previous_k, "kdj_d": 54})
+    assert row["kdj"]["death"] is True
+    assert row["kdj"]["label"] == "死叉"
+    assert row["grade"] == "减仓" and row["grade_reason"] == "KDJ死叉"
+
+
+def test_kdj_already_below_d_does_not_claim_a_new_cross():
+    row = classify_row(_base_values(kdj_k=40, kdj_d=55), pct_change=0.02,
+                       previous={"kdj_k": 40, "kdj_d": 54})
+    assert row["kdj"]["death"] is False and row["kdj"]["kind"] == "healthy"
+    assert row["grade"] == "可入场"
+    assert "死叉" not in row["grade_reason"]
+
+
+def test_kdj_missing_previous_value_keeps_confirmed_macd_reason():
+    row = classify_row(_base_values(kdj_k=40, kdj_d=55, macd_dif=-0.02, macd_dea=-0.01, macd_hist=-0.01),
+                       pct_change=0.02, previous=_base_values(kdj_d=None))
+    assert row["grade"] == "减仓"
+    assert row["grade_reason"] == "当前 K 低于 D，缺上一期值，无法确认下穿 · MACD死叉"
+
+
+def test_watch_reason_distinguishes_stall_and_configured_cap():
+    stall = classify_row(_base_values(volume_ratio=1.5), pct_change=0)
+    cap = classify_row(_base_values(kdj_j=85), pct_change=0.02, cfg={"j_add_cap": 80})
+    assert stall["grade"] == cap["grade"] == "观望"
+    assert stall["grade_reason"] == "放量滞涨"
+    assert cap["grade_reason"] == "J 达到分级上限 80"
+
+
+def test_add_reason_preserves_template_with_actual_configured_cap():
+    row = classify_row(_base_values(volume_ratio=1.5), pct_change=0.02, cfg={"j_add_cap": 80})
+    assert row["grade"] == "可加仓"
+    assert row["grade_reason"] == "J < 80 · 上涨放量 · MA多头排列"
 
 
 def test_grade_view_does_not_write_holdings(db_session):

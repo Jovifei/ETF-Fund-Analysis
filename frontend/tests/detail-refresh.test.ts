@@ -71,6 +71,20 @@ afterEach(() => {
 })
 
 describe('detail data refresh lifecycle', () => {
+  it('presents price and key levels before detailed research explanations', async () => {
+    const wrapper = await openDetail()
+    const values = wrapper.get('[data-testid="detail-result-cards"]')
+    const explanation = wrapper.get('[data-testid="decision-explanation"]')
+    expect(values.element.compareDocumentPosition(explanation.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(values.text()).toContain('最后观测价格')
+    expect(values.text()).toContain('支撑带')
+    expect(values.text()).toContain('压力带')
+    expect(values.text()).toContain('我的每份成本')
+    const summary = wrapper.get('[data-testid="detail-research-summary"]')
+    expect(summary.text()).toContain('指标截至 未知')
+    expect(summary.element.compareDocumentPosition(values.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('passes structure rather than a raw-basis score to the chart', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
       ? { ...chart, raw_overlay_allowed: false, bars: [{ date: '2026-09-23', close: 4, indicators: {} }] }
@@ -111,7 +125,7 @@ describe('detail data refresh lifecycle', () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
       ? chart : { ...detail, generation: 7, is_stale: true })
     const wrapper = await openDetail()
-    expect(wrapper.get('[data-testid="local-bundle-status"]').text()).toContain('过期')
+    expect(wrapper.get('[data-testid="local-bundle-status"]').text()).toContain('当前为历史数据，仅供回看')
   })
   it('pins local chart requests to the returned generation', async () => {
     vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')

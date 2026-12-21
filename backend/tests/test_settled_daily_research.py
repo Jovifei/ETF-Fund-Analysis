@@ -359,3 +359,143 @@ def test_incomplete_settled_history_still_blocks_following_stages(settled_pipeli
     results = local.compute_local(settings, CODES, private_research=True, closed_session_research=True)
     assert not any(r["task_name"] == "refresh_decision_board" for r in results)
     assert results[-1]["status"] != "succeeded"
+
+
+def test_close_research_uses_scoped_degraded_vendor_when_primary_quote_fails(settled_pipeline, monkeypatch):
+    from datetime import datetime
+    from types import SimpleNamespace
+    from zoneinfo import ZoneInfo
+    import httpx
+    from app.providers.base import ProviderError
+    from app.providers.composite import CompositeProvider
+    import app.providers.tencent as tencent_module
+    from app.providers.tencent import TencentProvider
+    from app.services import task_service
+
+    settings, primary, engine = settled_pipeline
+    codes = CODES + [f"{510600 + index:06d}.SH" for index in range(32)]
+    monkeypatch.setitem(globals(), "CODES", codes)
+    with Session(engine) as db, db.begin():
+        db.add_all([Instrument(ts_code=code, symbol=code[:6], name="synthetic", enabled=True) for code in codes[2:]])
+    fetch_bars = primary.fetch_daily_bars
+    monkeypatch.setattr(primary, "fetch_daily_bars", lambda *args: fetch_bars(*args)[-90:])
+    real = datetime
+    class QuoteClock(real):
+        @classmethod
+        def now(cls, tz=None):
+            return AT.astimezone(tz) if tz else AT.replace(tzinfo=None)
+
+    monkeypatch.setattr(tencent_module, "datetime", QuoteClock)
+    monkeypatch.setattr(primary, "fetch_spot_quotes", lambda codes: (_ for _ in ()).throw(ProviderError("unavailable")))
+    def response(request):
+        lines = []
+        for code in CODES:
+            market = code.split(".")[1].lower()
+            fields = [""] * 40
+            fields[0], fields[2], fields[3], fields[4], fields[30] = "1", code[:6], "4.15", "4.16", "20261026162900"
+            lines.append('v_' + market + code[:6] + '="' + "~".join(fields) + '";')
+        return httpx.Response(200, content="".join(lines).encode("gb18030"))
+    client = httpx.Client(transport=httpx.MockTransport(response))
+    fallback = TencentProvider(settings, ak_client=SimpleNamespace(), quote_client=client)
+    composite = CompositeProvider([primary, fallback])
+    monkeypatch.setattr(task_service, "TaskService", lambda settings, **kwargs: TaskService(
+        settings, provider=composite, execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False)))
+
+    results = local.compute_local(settings, CODES, private_research=True, closed_session_research=True, settlement_slot_id="2026-10-26 17:40")
+    proof = next(item for item in results if item["task_name"] == "refresh_quotes")
+    assert local.settled_daily_result_accepted(proof)
+    assert results[-1]["task_name"] == "refresh_decision_board" and results[-1]["status"] == "succeeded"
+    with Session(engine) as db:
+        from app.models import ProviderAudit
+        quotes = db.scalars(select(QuoteSnapshot)).all()
+        assert len(quotes) == len(CODES)
+        assert all(q.source == "tencent:qt:v1" and not q.is_realtime for q in quotes)
+        assert all(q.quote_time.date() == AT.date() and q.quote_time.hour == 16 for q in quotes)
+        audit = db.scalars(select(ProviderAudit).where(ProviderAudit.operation == "fetch_spot_quotes", ProviderAudit.provider == "tencent")).one()
+        assert audit.record_count == len(CODES)
+        assert "qualified_missing=" in audit.reason
+    bundle = local.export_local_v2(settings, sequence=1, code_sha=SHA, universe=CODES, now=AT,
+                                  private_research=True, settled_daily_result=proof)
+    assert bundle["manifest"]["input_observation"]["source_session"] == AT.date().isoformat()
+    assert bundle["manifest"]["input_observation"]["is_realtime"] is False
+    assert bundle["manifest"]["actionable"] is False
+    client.close()
+
+
+def test_settlement_slot_scope_drops_previous_session_before_backup():
+    from app.providers.composite import CompositeProvider
+    old = QuoteRecord(ts_code=CODES[0], quote_time=AT - timedelta(days=1), price=3,
+                      source="old", is_realtime=False, degraded_reason="stale")
+    today = QuoteRecord(ts_code=CODES[0], quote_time=AT.replace(hour=16), price=4,
+                        source="tencent:qt:v1", is_realtime=False, degraded_reason="settlement_display_only")
+    p1 = SimpleNamespace(name="old", fetch_spot_quotes=lambda codes: [old])
+    p2 = SimpleNamespace(name="tencent", quote_selection_capability="degraded_only", fetch_spot_quotes=lambda codes: [today])
+    composite = CompositeProvider([p1, p2])
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "old"
+    composite._settlement_quote_session = AT.date()
+    composite._settlement_quote_at = AT
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "tencent:qt:v1"
+    old.quote_time = AT.replace(hour=11, minute=30)
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "tencent:qt:v1"
+    old.quote_time, old.degraded_reason = AT, "source_timestamp_missing_observed_at_fetch"
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "tencent:qt:v1"
+    old.quote_time = AT.replace(hour=11, minute=30)
+    old.is_realtime, old.degraded_reason, old.source = True, None, "sina:hq_sinajs:v1"
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "tencent:qt:v1"
+    old.quote_time = AT - timedelta(minutes=5)
+    assert composite.fetch_spot_quotes(CODES[:1])[0].source == "sina:hq_sinajs:v1"
+    old.quote_time = AT.replace(hour=11, minute=30)
+    p2.fetch_spot_quotes = lambda codes: []
+    with pytest.raises(Exception):
+        composite.fetch_spot_quotes(CODES[:1])
+    old.quote_time = AT - timedelta(days=1)
+    with pytest.raises(Exception):
+        composite.fetch_spot_quotes(CODES[:1])
+
+
+@pytest.mark.parametrize("slot,at,eligible", [
+    (None, AT, False), ("2026-10-26 16:10", AT.replace(hour=16, minute=10), False),
+    ("2026-10-26 16:40", AT.replace(hour=16, minute=40), False),
+    ("2026-10-25 17:40", AT, False), ("2026-10-26 17:40", AT, True),
+    ("2026-10-26 17:40", AT.replace(minute=49, second=59), True),
+    ("2026-10-26 17:40", AT.replace(minute=50), False),
+])
+def test_settlement_backup_is_limited_to_declared_natural_slot(slot, at, eligible):
+    assert local._settlement_slot_eligible(slot, at, Settings(_env_file=None)) is eligible
+
+
+def test_vendor_fallback_cannot_run_without_explicit_close_research(monkeypatch):
+    import httpx
+    from app.providers.base import CapabilityUnavailable
+    from app.providers.tencent import TencentProvider
+
+    calls = []
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: calls.append(request)))
+    provider = TencentProvider(Settings(_env_file=None), ak_client=SimpleNamespace(), quote_client=client)
+    with pytest.raises(CapabilityUnavailable):
+        provider.fetch_spot_quotes(["510300.SH"])
+    assert not calls
+    client.close()
+
+def test_close_research_rejects_incomplete_backup_quote_scope(settled_pipeline, monkeypatch):
+    from types import SimpleNamespace
+    from app.providers.base import ProviderError
+    from app.providers.composite import CompositeProvider
+    from app.providers.tencent import TencentProvider
+    from app.services import task_service
+
+    settings, primary, _ = settled_pipeline
+    monkeypatch.setattr(primary, "fetch_spot_quotes", lambda codes: (_ for _ in ()).throw(ProviderError("unavailable")))
+    fallback = TencentProvider(settings, ak_client=SimpleNamespace())
+    monkeypatch.setattr(fallback, "fetch_spot_quotes", lambda codes: [QuoteRecord(
+        ts_code=CODES[0], quote_time=AT.replace(hour=16, minute=29), price=4.15,
+        source="tencent:qt:v1", is_realtime=False, degraded_reason="settlement_display_only")])
+    composite = CompositeProvider([primary, fallback])
+    monkeypatch.setattr(task_service, "TaskService", lambda settings, **kwargs: TaskService(
+        settings, provider=composite, execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False)))
+
+    results = local.compute_local(settings, CODES, private_research=True, closed_session_research=True)
+    quote_result = next(item for item in results if item["task_name"] == "refresh_quotes")
+    assert quote_result["status"] == "partial"
+    assert not local.settled_daily_result_accepted(quote_result)
+    assert all(item["task_name"] != "refresh_decision_board" for item in results)

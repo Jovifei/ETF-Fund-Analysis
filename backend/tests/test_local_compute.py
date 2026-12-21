@@ -76,6 +76,8 @@ def test_doctor_check_detects_disk_and_structure(tmp_path):
 
 def test_export_local_v2_bundle_contract(database, bootstrapped, db_session, tmp_path, monkeypatch):
     from app.workspace import local_compute
+    from app.workspace import read_model
+
     original_detail = local_compute.instrument_detail
     def legacy_detail(*args, **kwargs):
         detail = original_detail(*args, **kwargs)
@@ -87,6 +89,11 @@ def test_export_local_v2_bundle_contract(database, bootstrapped, db_session, tmp
     TaskService(settings).run(db_session, "refresh_decision_board")
     db_session.commit()
 
+    def unexpected_holding_read(*args, **kwargs):
+        pytest.fail("a public bundle must not read private holdings")
+
+    monkeypatch.setattr(read_model, "holdings_view", unexpected_holding_read)
+    projection_seconds = {}
     bundle = export_local_v2(
         settings,
         sequence=1,
@@ -94,13 +101,20 @@ def test_export_local_v2_bundle_contract(database, bootstrapped, db_session, tmp
         universe=["510300.SH", "512480.SH"],
         private_research=True,
         unavailable_parts=["sectors", "market_context"],
+        projection_seconds=projection_seconds,
     )
+    assert set(projection_seconds) == {
+        "projection_overview", "projection_details", "projection_charts", "projection_digest",
+    }
+    assert all(duration >= 0 for duration in projection_seconds.values())
 
     manifest = bundle["manifest"]
     assert manifest["contract_version"] == CONTRACT_VERSION
     assert manifest["code_sha"] == "b" * 40
     assert "overview" in bundle["parts"]
     assert "details" in bundle["parts"]
+    assert len(bundle["parts"]["details"]) == 2
+    assert all(detail["holding"] is None for detail in bundle["parts"]["details"].values())
     assert "charts" in bundle["parts"]
     assert bundle["manifest"]["actionable"] is False
     assert bundle["manifest"]["data_origin"] == "local_research"

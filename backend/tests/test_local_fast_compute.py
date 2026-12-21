@@ -288,6 +288,90 @@ def test_fast_only_recomputes_quote_dependent_stages_and_revalidates_export(base
         local.validate_fast_result(settings, codes, results, now=now+timedelta(minutes=8, seconds=1))
 
 
+@pytest.mark.parametrize("mode,stage,error_type", [
+    ("service", "compute_service_call", "RuntimeError"),
+    ("custom_error", "compute_service_call", "ValueError"),
+    ("stale", "compute_quote_validation", "ValueError"),
+    ("no_new_batch", "compute_new_batch", "ValueError"),
+    ("conflict", "compute_revision_validation", "ValueError"),
+    ("commit", "compute_commit", "ValueError"),
+])
+def test_fast_failure_retains_safe_stage_after_rollback(baseline, monkeypatch, mode, stage, error_type):
+    from sqlalchemy import event, func
+    from app.models import QuoteSnapshot, DecisionBoardProvisionalInput
+    settings, codes, now, engine = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    fake_fast_tasks(monkeypatch, now, mode=mode)
+    if mode in {"service", "custom_error"}:
+        class PrivateSupplierFailure(ValueError):
+            pass
+        def broken(*args, **kwargs):
+            error = PrivateSupplierFailure if mode == "custom_error" else RuntimeError
+            raise error("private supplier response must not enter diagnostics")
+        monkeypatch.setattr("app.services.task_service.TaskService.run", broken)
+    if mode == "no_new_batch":
+        with Session(engine) as db, db.begin():
+            for item in db.scalars(select(Instrument).where(Instrument.ts_code.in_(codes))):
+                db.add(QuoteSnapshot(instrument_id=item.id, quote_time=now, fetched_at=now,
+                    timestamp_verified=True, price=1.1, open=1, high=1.2, low=0.9, volume=10,
+                    amount=11, pct_change=10, source="sina:hq_sinajs:v1", is_realtime=True, quality_hash="e"*64))
+        monkeypatch.setattr("app.services.task_service.TaskService.run", lambda *a, **k: {"status": "succeeded"})
+    def fail_commit(db):
+        raise ValueError("private database detail must not enter diagnostics")
+    if mode == "commit":
+        event.listen(Session, "before_commit", fail_commit)
+    events = []
+    try:
+        with pytest.raises((RuntimeError, ValueError)):
+            local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+                private_research=True, now=now, on_task=lambda *event: events.append(event))
+    finally:
+        if mode == "commit":
+            event.remove(Session, "before_commit", fail_commit)
+    assert len(events) == 2
+    assert events[0][0] == events[1][0] == "refresh_quotes"
+    assert events[0][2] == events[1][2]
+    assert events[1][1] == {"status": "failed", "error_type": error_type,
+                          "failure_stage": stage, "reason": f"{stage}_failed"}
+    assert "private" not in str(events)
+    with Session(engine) as db:
+        assert db.scalar(select(func.count()).select_from(QuoteSnapshot)) == (2 if mode == "no_new_batch" else 0)
+        assert db.scalar(select(func.count()).select_from(DecisionBoardProvisionalInput)) == 0
+
+
+def test_fast_service_failure_keeps_single_durable_task_run(baseline, monkeypatch):
+    from app.services.task_service import TaskExecutionError, TaskService
+    settings, codes, now, engine = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    def broken(*args, **kwargs):
+        raise ValueError("private service detail")
+    monkeypatch.setattr(TaskService, "_execute", broken)
+    events = []
+    with pytest.raises(TaskExecutionError):
+        local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+            private_research=True, now=now, on_task=lambda *event: events.append(event))
+    run_id = events[0][2]
+    assert events[1][1]["failure_stage"] == "compute_service_call"
+    with Session(engine) as db:
+        runs = db.scalars(select(TaskRun).where(TaskRun.run_id == run_id)).all()
+        assert len(runs) == 1 and runs[0].status == "failed"
+        assert "private" not in str(runs[0].result_json)
+
+
+@pytest.mark.parametrize("utc_clock", [False, True])
+def test_fast_accepts_equivalent_aware_clock(baseline, monkeypatch, utc_clock):
+    from datetime import timezone
+    settings, codes, now, _ = baseline
+    at = now.astimezone(timezone.utc) if utc_clock else now
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=at)
+    fake_fast_tasks(monkeypatch, now)
+    events = []
+    results = local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+        private_research=True, now=at, on_task=lambda *event: events.append(event))
+    assert [row[1]["status"] for row in events if row[1] is not None] == ["succeeded"] * 3
+    local.validate_fast_result(settings, codes, results, now=at)
+
+
 def test_export_revalidation_binds_content_not_only_quote_ids(baseline, monkeypatch):
     from app.models import QuoteSnapshot
     settings, codes, now, engine = baseline

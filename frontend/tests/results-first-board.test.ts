@@ -1,0 +1,116 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from '@vue/test-utils'
+import { ref } from 'vue'
+import DecisionSummary from '../src/components/DecisionSummary.vue'
+import OriginalDecisionBoard from '../src/components/OriginalDecisionBoard.vue'
+
+const navigate = vi.hoisted(() => vi.fn())
+const fixture = vi.hoisted(() => ({ rows: [
+  { ts_code: '510001.SH', name: '样本一', grade: '可加仓', history: [{ date: '2026-11-30', close: 1.234 }], entry_exit_ref: { support_zone: { low: 1.1, high: 1.2 }, resistance_zone: { low: 1.3, high: 1.4 } } },
+  { ts_code: '510002.SH', name: '样本二', grade: '减仓', history: [] },
+  { ts_code: '510003.SH', name: '样本三', grade: '观望' },
+  { ts_code: '510004.SH', name: '样本四', grade: '可试探' },
+  { ts_code: '510005.SH', name: '样本五', grade: '可入场' },
+  { ts_code: '510006.SH', name: '样本六', grade: '数据异常' },
+] as Array<Record<string, unknown>>, generation: 7, generated_at: '2026-11-29T07:00:00Z', target_trade_date: '2026-11-30', decision_horizon: 1, is_stale: true }))
+vi.mock('vue-router', () => ({ useRouter: () => ({ push: navigate }) }))
+vi.mock('../src/stores/favorites', () => ({ useFavorites: () => ({ entries: {}, busy: {}, ensure: () => Promise.resolve(), toggle: () => Promise.resolve() }) }))
+vi.mock('../src/lib/query', () => ({ useQuery: () => ({ data: ref(fixture), error: ref(''), loading: ref(false), reload: vi.fn(), refresh: vi.fn() }) }))
+
+const wrappers: Array<ReturnType<typeof mount>> = []
+afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); navigate.mockClear() })
+function board(attachTo?: HTMLElement) {
+  const wrapper = mount(OriginalDecisionBoard, { attachTo, props: { generation: 7, ready: true, eager: true }, global: { stubs: { DecisionSummary: true } } })
+  wrappers.push(wrapper)
+  return wrapper
+}
+
+describe('results-first presentation uses the existing captured board', () => {
+  it('counts actual add and reduce grades and preserves missing values', () => {
+    const wrapper = board()
+    const summary = wrapper.get('[data-testid="result-counts"]')
+    expect(summary.text()).toContain('可加仓 1')
+    expect(summary.text()).toContain('减仓 1')
+    for (const grade of ['可入场', '可试探', '观望', '数据异常']) {
+      expect(summary.text()).toContain(grade + ' 1')
+    }
+    expect(summary.text()).toContain('交易日 2026-11-30')
+    expect(summary.text()).not.toContain('2026-11-29')
+    expect(summary.text()).toContain('仅供回看')
+    const cards = wrapper.findAll('[data-testid="result-focus-card"]')
+    expect(cards).toHaveLength(2)
+    expect(cards[0].text()).toContain('1.234')
+    expect(cards[0].text()).toContain('1.100–1.200')
+    expect(cards[1].text()).toContain('—')
+    expect(cards[0].text()).toContain('1.300–1.400')
+  })
+
+  it('opens a focus card in the same generation and filters all observation grades', async () => {
+    const wrapper = board()
+    await wrapper.findAll('[data-testid="result-focus-link"]')[0].trigger('click')
+    expect(navigate).toHaveBeenCalledWith('/etf/510001.SH?generation=7')
+    await wrapper.findAll('[aria-label="分级筛选"] button')[2].trigger('click')
+    expect(wrapper.findAll('.decision-row')).toHaveLength(2)
+    expect(wrapper.text()).toContain('样本三')
+    expect(wrapper.text()).toContain('样本四')
+    const trial = wrapper.get('[data-testid="result-counts"]').findAll('button').find(button => button.text() === '可试探 1')!
+    await trial.trigger('click')
+    expect(trial.attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('.decision-row')).toHaveLength(1)
+    expect(wrapper.get('.decision-row').text()).toContain('样本四')
+    await trial.trigger('click')
+    expect(wrapper.findAll('.decision-row')).toHaveLength(6)
+    await trial.trigger('click')
+    await wrapper.get('select[aria-label="研究期限"]').setValue(3)
+    expect(wrapper.find('[data-testid="result-counts"]').exists()).toBe(false)
+    expect(wrapper.findAll('.decision-row')).toHaveLength(6)
+  })
+
+  it('withholds a mismatched generation from the focus, desktop and mobile views', async () => {
+    const wrapper = board()
+    expect(wrapper.getComponent(DecisionSummary).props('board')).toMatchObject({ generation: 7 })
+    await wrapper.setProps({ generation: 8 })
+    expect(wrapper.find('[data-testid="result-counts"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="result-focus-card"]').exists()).toBe(false)
+    expect(wrapper.find('.decision-row').exists()).toBe(false)
+    expect(wrapper.getComponent(DecisionSummary).props('board')).toBeNull()
+
+    await wrapper.setProps({ generation: '7' })
+    expect(wrapper.findAll('.decision-row')).toHaveLength(6)
+    expect(wrapper.getComponent(DecisionSummary).props('board')).toMatchObject({ generation: 7 })
+  })
+
+  it('removes the embedded board and withholds its navigation on batch changes', async () => {
+    const wrapper = board(document.body)
+    await wrapper.get('.card-header .text-button').trigger('click')
+    const iframe = wrapper.get('iframe')
+    const source = (iframe.element as HTMLIFrameElement).contentWindow!
+    const postMessage = vi.spyOn(source, 'postMessage')
+    await iframe.trigger('load')
+    expect(postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ board: expect.objectContaining({ generation: 7 }) }), window.location.origin)
+
+    await wrapper.setProps({ generation: 8 })
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    window.dispatchEvent(new MessageEvent('message', {
+      origin: window.location.origin,
+      source,
+      data: { type: 'etf-board:navigate', code: '510001.SH' },
+    }))
+    expect(navigate).not.toHaveBeenCalled()
+
+    await wrapper.setProps({ generation: 7 })
+    expect(wrapper.get('iframe').element).not.toBe(iframe.element)
+  })
+
+  it('does not count a horizon whose grades are not published in this batch', () => {
+    fixture.decision_horizon = 3
+    try {
+      const wrapper = board()
+      expect(wrapper.get('[data-testid="horizon-mismatch-notice"]').text()).toContain('所选期限')
+      expect(wrapper.find('[data-testid="result-counts"]').exists()).toBe(false)
+      expect(wrapper.find('[data-testid="result-focus-card"]').exists()).toBe(false)
+    } finally {
+      fixture.decision_horizon = 1
+    }
+  })
+})

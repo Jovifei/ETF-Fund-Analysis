@@ -125,7 +125,9 @@ def test_network_timeout_is_hard_and_process_is_reaped():
 
 
 @pytest.mark.parametrize("startup,expected_waits", [(4.0, [1.0]), (6.0, [])])
-def test_provider_deadline_includes_worker_startup(monkeypatch, startup, expected_waits):
+@pytest.mark.parametrize("module,name,params", [("akshare", "fund_etf_spot_em", {}),
+    ("tencent_quote", "spot", {"symbols": ["sh510300"]})])
+def test_provider_deadline_includes_worker_startup(monkeypatch, startup, expected_waits, module, name, params):
     from app.providers import bounded_sdk
 
     now = 0.0
@@ -153,7 +155,7 @@ def test_provider_deadline_includes_worker_startup(monkeypatch, startup, expecte
     monkeypatch.setattr(bounded_sdk.mp, "get_context", lambda method: context)
 
     with pytest.raises(bounded_sdk.ProviderTimeout):
-        bounded_sdk.bounded_call("akshare", "fund_etf_spot_em", {}, timeout=5)
+        bounded_sdk.bounded_call(module, name, params, timeout=5)
 
     assert waits == expected_waits
     assert events == ["start", "terminate", "join", "close"]

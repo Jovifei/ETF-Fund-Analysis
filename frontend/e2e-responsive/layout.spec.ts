@@ -30,6 +30,8 @@ for (const [width, height] of screens) {
           await expect(page.getByTestId('mobile-decision-row').first().locator('.mobile-price-pair').first()).toBeInViewport()
           await page.getByTestId('mobile-decision-row').first().screenshot({path:info.outputPath(`summary-${width}.png`)})
         } else {
+          // The results summary can place the lazily rendered table below the viewport.
+          await page.getByRole('region', { name: '完整指标表格' }).scrollIntoViewIfNeeded()
           await expect(page.locator('#etf-decisions .decision-row').first()).toBeVisible()
           await noPageOverflow(page)
           const frame = await openLegacyDecisionBoard(page)

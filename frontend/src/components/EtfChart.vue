@@ -15,9 +15,10 @@ const basisTransition=computed(()=>props.data.basis_transition===true&&!!props.d
 const chosenBasis = ref<'raw' | 'research' | null>(null)
 const priceBasis = computed<'raw' | 'research'>({
  get() {
+   if (!basisTransition.value) return 'raw'
    if (chosenBasis.value) return chosenBasis.value
    const data = props.data
-   if (!props.focusNearestLevels || !basisTransition.value || data.raw_overlay_allowed === true ||
+   if (!props.focusNearestLevels || data.raw_overlay_allowed === true ||
        !data.research_sr_overlay_allowed || !data.research_bars?.length) return 'raw'
    const research = { ...data, bars: data.research_bars, sr_overlay_allowed: true,
      support_resistance: data.research_support_resistance }

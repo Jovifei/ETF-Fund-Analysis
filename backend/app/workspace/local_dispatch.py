@@ -9,7 +9,7 @@ from math import isfinite
 from inspect import Parameter, signature
 from time import monotonic
 
-from app.workspace.local_job_ledger import LocalJobLedger, public_error_type
+from app.workspace.local_job_ledger import LocalJobLedger, public_error_type, COMPUTE_TASKS, DAILY_COVERAGE_COUNTS
 from app.workspace.local_schedule import LOCAL_SCHEDULE_SLOTS, LocalRunLock, SHANGHAI
 from app.workspace.local_compute import closed_session_result_accepted, quote_control_coverage, settled_daily_control, OPTIONAL_TASK_PARTS
 from app.workspace.shadow_bundle import digest
@@ -32,6 +32,12 @@ def _diagnostic_hook(callback, on_diagnostic):
     parameters = signature(callback).parameters
     return ({'on_diagnostic': on_diagnostic}
             if 'on_diagnostic' in parameters or any(p.kind == Parameter.VAR_KEYWORD for p in parameters.values()) else {})
+
+
+def _slot_hook(callback, slot_id):
+    parameters = signature(callback).parameters
+    return ({'slot_id': slot_id}
+            if 'slot_id' in parameters or any(p.kind == Parameter.VAR_KEYWORD for p in parameters.values()) else {})
 
 
 LUNCH_SLOT = '11:40'
@@ -216,6 +222,10 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
                 return
             details = {key: result[key] for key in ('requested', 'completed', 'failed_count', 'degraded_count', 'coverage_complete')
                        if key in result}
+            if name in COMPUTE_TASKS and 'failure_stage' in result:
+                details.update({key: result[key] for key in ('failure_stage', 'reason', 'error_type') if key in result})
+            if name == 'refresh_bars' and DAILY_COVERAGE_COUNTS & set(result):
+                details.update({key: result[key] for key in (*DAILY_COVERAGE_COUNTS, 'target_trade_date') if key in result})
             details.update({'source_task_status': result.get('status', 'unknown'),
                             'accepted_closed_session': closed_session_result_accepted(result)})
             if name in task_starts:
@@ -267,7 +277,7 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
         result = run_job('full' if slot['slot'] in FULL_SLOTS else 'fast', on_task=on_task,
                          on_export_intent=on_export_intent,
                          on_export=on_export, on_receipt=on_receipt, lock=lock,
-                         **_diagnostic_hook(run_job, on_diagnostic))
+                         **_diagnostic_hook(run_job, on_diagnostic), **_slot_hook(run_job, slot['slot_id']))
         latest = ledger.get_attempt(aid)
         if latest['status'] == 'DELIVERED':
             return result

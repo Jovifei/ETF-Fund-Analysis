@@ -8,6 +8,7 @@ from math import copysign, isfinite
 import shutil
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -791,9 +792,19 @@ def doctor_check(root: Path | str, database: Path | str, profile: str = "live") 
     }
 
 
+def _settlement_slot_eligible(slot_id: str | None, now: datetime, settings: Settings) -> bool:
+    if settings.timezone_name != "Asia/Shanghai" or not isinstance(slot_id, str) or now.tzinfo is None:
+        return False
+    local_now = now.astimezone(settings.timezone)
+    if slot_id != f"{local_now.date().isoformat()} 17:40":
+        return False
+    start = local_now.replace(hour=17, minute=40, second=0, microsecond=0)
+    return start <= local_now < start + timedelta(minutes=10)
+
+
 def compute_local(settings: Settings, universe: list[str] | None = None, *, admission: dict | None = None,
                   private_research: bool = False, closed_session_research: bool = False,
-                  on_task=None) -> list[dict[str, Any]]:
+                  on_task=None, settlement_slot_id: str | None = None) -> list[dict[str, Any]]:
     if settings.market_provider == "mock" and settings.app_env == "local_research":
         raise ValueError("live profile rejects mock provider")
 
@@ -803,6 +814,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
         raise ValueError("provider acquisition/storage admission UNKNOWN")
     from app.services.task_service import TaskService
     from app.services.execution_policy import TaskExecutionPolicy
+    from app.workspace.local_job_ledger import public_error_type
 
     if private_research:
         settings = settings.model_copy(update={"tushare_token": "", "ftshare_enabled": False})
@@ -828,10 +840,12 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
             run_id = uuid4().hex
             if on_task is not None:
                 on_task(task, None, run_id)
+            phase = "compute_transaction_start"
             try:
                 with Session(engine) as db, db.begin():
                     if engine.dialect.name == 'sqlite':
                         db.connection().exec_driver_sql('BEGIN')
+                    phase = "compute_input_validation"
                     kwargs: dict[str, Any] = {}
                     if task == "refresh_bars":
                         kwargs["lookback_days"] = 420
@@ -843,29 +857,44 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                     before_quote_id = ((db.scalar(select(func.max(QuoteSnapshot.id))) or 0)
                                        if task == "refresh_quotes" else 0)
                     started = datetime.now(settings.timezone)
+                    if (task == "refresh_quotes" and private_research and closed_session_research
+                            and _settlement_slot_eligible(settlement_slot_id, started, settings)
+                            and _closed_research_session(started, settings) is not None):
+                        from app.providers.tencent import TencentProvider
+                        service.provider._settlement_quote_session = started.date()
+                        service.provider._settlement_quote_at = started
+                        for provider in getattr(service.provider, "providers", ()):
+                            if type(provider) is TencentProvider:
+                                provider._enable_settlement_quote_fallback(settlement_slot_id)
                     if research_input is not None and task in {"refresh_signals", "refresh_decision_board"}:
                         kwargs["research_input"] = research_input
+                    phase = "compute_service_call"
                     result = dict(service.run(db, task, run_id=run_id, **kwargs))
                     if task == "refresh_quotes":
                         raw_result = result
+                        phase = "compute_settled_quote_validation"
                         result = _settled_daily_quote_result(db, settings, universe=universe, result=result,
                             after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
                             private_research=private_research, enabled=closed_session_research)
                         if not settled_daily_result_accepted(result):
+                            phase = "compute_closed_quote_validation"
                             result = _closed_session_quote_result(db, settings, universe=universe, result=result,
                                 after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
                                 private_research=private_research, enabled=closed_session_research)
                         if settled_daily_result_accepted(result):
                             research_input = result.context
+                        phase = "compute_capture_validation"
                         result = _captured_quote_result(db, settings, universe=universe, result=result,
                             raw_result=raw_result, run_id=run_id, after_id=before_quote_id, started_at=started,
                             finished_at=datetime.now(settings.timezone))
+                    phase = "compute_commit"
             except Exception as exc:
                 if on_task is not None:
-                    on_task(task, {"status": "failed", "error_type": type(exc).__name__}, run_id)
+                    on_task(task, {"status": "failed", "error_type": public_error_type(exc),
+                                  "failure_stage": phase, "reason": f"{phase}_failed"}, run_id)
                 if required:
                     raise
-                result = {"status": "unavailable", "error_type": type(exc).__name__}
+                result = {"status": "unavailable", "error_type": public_error_type(exc)}
             else:
                 if on_task is not None:
                     on_task(task, result, run_id)
@@ -1108,6 +1137,7 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
     from app.models import DecisionBoardProvisionalInput
     from app.services.execution_policy import TaskExecutionPolicy
     from app.services.task_service import TaskService
+    from app.workspace.local_job_ledger import public_error_type
     initial = now or datetime.now(settings.timezone)
     validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=initial, execution_hash=execution_hash)
     if not validate_provider_admission(settings.market_provider, evidence=admission, purpose="compute",
@@ -1129,21 +1159,28 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
             run_id = uuid4().hex
             if on_task is not None:
                 on_task(task, None, run_id)
+            phase = "compute_base_validation"
             try:
                 validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=reference(), execution_hash=execution_hash)
+                phase = "compute_transaction_start"
                 with Session(engine) as db, db.begin():
                     if engine.dialect.name == 'sqlite':
                         db.connection().exec_driver_sql('BEGIN')
+                    phase = "compute_input_validation"
                     before_quote_id = db.scalar(select(func.max(QuoteSnapshot.id))) or 0
                     if quote_ids is not None:
                         check_quotes(db, reference())
                     started = reference()
+                    phase = "compute_service_call"
                     result = dict(service.run(db, task, codes=universe, run_id=run_id))
                     if task == "refresh_quotes" and result.get("status") == "succeeded":
+                        phase = "compute_quote_validation"
                         quotes, quote_hash = check_quotes(db, reference())
+                        phase = "compute_new_batch"
                         if any(q.id <= before_quote_id for q in quotes.values()):
                             raise ValueError("fast requires newly captured quote batch")
                         quote_ids = {q.id for q in quotes.values()}
+                        phase = "compute_revision_validation"
                         for ident, quote in quotes.items():
                             existing = db.scalar(select(DecisionBoardProvisionalInput).where(
                                 DecisionBoardProvisionalInput.instrument_id == ident,
@@ -1160,14 +1197,18 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
                                 db.add(DecisionBoardProvisionalInput(instrument_id=ident,
                                     observed_at=quote.quote_time, source=quote.source, **values))
                         db.flush()
+                        phase = "compute_capture_validation"
                         result = _captured_quote_result(db, settings, universe=universe, result=result,
                             raw_result=result, run_id=run_id, after_id=before_quote_id, started_at=started,
                             finished_at=reference())
                     if quote_ids is not None:
+                        phase = "compute_quote_validation"
                         check_quotes(db, reference())
+                    phase = "compute_commit"
             except Exception as exc:
                 if on_task is not None:
-                    on_task(task, {"status": "failed", "error_type": type(exc).__name__}, run_id)
+                    on_task(task, {"status": "failed", "error_type": public_error_type(exc),
+                                  "failure_stage": phase, "reason": f"{phase}_failed"}, run_id)
                 raise
             result.update(task_name=task, required=True)
             results.append(result)
@@ -1286,7 +1327,17 @@ def export_local_v2(
     settled_daily_result: dict | None = None,
     execution_lineage: dict | None = None,
     carry_optional: bool = False,
+    projection_seconds: dict[str, float] | None = None,
 ) -> dict[str, Any]:
+    def measure(phase, operation, *args, **kwargs):
+        if projection_seconds is None:
+            return operation(*args, **kwargs)
+        started = monotonic()
+        try:
+            return operation(*args, **kwargs)
+        finally:
+            projection_seconds[phase] = projection_seconds.get(phase, 0.0) + (monotonic() - started)
+
     now = now or datetime.now(timezone.utc)
     lineage = _validate_execution_lineage(execution_lineage) if execution_lineage is not None else None
     if lineage is not None:
@@ -1341,7 +1392,7 @@ def export_local_v2(
                     raise ValueError("closed-session evidence does not match board generation")
 
             # 1. Overview part
-            view = overview(db, settings, limit=1000)
+            view = measure("projection_overview", overview, db, settings, limit=1000)
             original_rows = {row["ts_code"]: row for row in original.get("rows", [])
                              if isinstance(row, dict) and row.get("ts_code")}
             rows = []
@@ -1378,9 +1429,10 @@ def export_local_v2(
 
             indicator_config = settings.load_strategy().get("indicator", {})
             for code in selected_codes:
-                c_data = chart_data(db, settings, code, "1d", 250, as_of=generated)
+                c_data = measure("projection_charts", chart_data, db, settings, code, "1d", 250, as_of=generated)
                 # Detail (Fix-2: provide complete consumer contract for Detail.vue)
-                det = instrument_detail(db, settings, code, user_id=None, as_of=generated, _display_chart=c_data)
+                det = measure("projection_details", instrument_detail, db, settings, code, user_id=None,
+                              as_of=generated, _display_chart=c_data, include_holding=False)
                 read_as_of_val = generated.isoformat()
                 if captured_quotes is not None and (not det or det.get("quote") != quote_view(captured_quotes[code], settings, as_of=generated)):
                     raise ValueError("closed-session evidence does not match actual detail quote")
@@ -1417,13 +1469,16 @@ def export_local_v2(
 
                 # Chart (1d primary, max 250 bars; ensure as_of matches read_as_of for Detail.vue query match)
                 if c_data:
-                    transformed = transform_chart(c_data, "1d", indicator_config, limit=250, now=generated)
+                    transformed = measure("projection_charts", transform_chart, c_data, "1d",
+                                          indicator_config, limit=250, now=generated)
                     projected = project_chart(transformed)
                     projected["as_of"] = read_as_of_val
                     chart_parts[code] = projected
                     chart_periods[code] = {}
                     for period in ("1w", "1mo"):
-                        periodic = project_chart(transform_chart(c_data, period, indicator_config, limit=250, now=generated))
+                        transformed = measure("projection_charts", transform_chart, c_data, period,
+                                              indicator_config, limit=250, now=generated)
+                        periodic = project_chart(transformed)
                         periodic["as_of"] = read_as_of_val
                         periodic["interval"] = period
                         periodic["unsupported_intervals"] = ["5m", "15m"]
@@ -1576,9 +1631,8 @@ def export_local_v2(
             parts = _project_unavailable_optional(parts, unavailable | set(carried), original.get("rows", []), generated)
 
             # Numeric encoding is lossless and precedes all content hashes.
-            parts = _display_numbers(parts)
-            parts_hashes = {k: digest(v) for k, v in parts.items()}
-
+            parts = measure("projection_digest", _display_numbers, parts)
+            parts_hashes = {key: measure("projection_digest", digest, value) for key, value in parts.items()}
             config_hash = stable_hash(settings.load_strategy())
             manifest = {
                 "contract_version": CONTRACT_VERSION,
@@ -1615,9 +1669,11 @@ def export_local_v2(
                     if isinstance(value, list):
                         return [unqualified_copy(item) for item in value]
                     return value
-                parts = unqualified_copy(parts)
-                manifest["parts_hashes"] = {key: digest(value) for key, value in parts.items()}
-            return _checked_export({
+                parts = measure("projection_digest", unqualified_copy, parts)
+                manifest["parts_hashes"] = {
+                    key: measure("projection_digest", digest, value) for key, value in parts.items()
+                }
+            return measure("projection_digest", _checked_export, {
                 "manifest": manifest,
                 "parts": parts,
             })

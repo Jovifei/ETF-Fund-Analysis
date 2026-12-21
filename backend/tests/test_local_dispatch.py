@@ -75,6 +75,19 @@ def test_evening_settlement_retry_slots_are_full():
     assert {'16:40', '17:40'} <= FULL_SLOTS
 
 
+@pytest.mark.parametrize('hour,minute', [(16, 10), (16, 40), (17, 40), (17, 45)])
+def test_dispatch_passes_claimed_slot_identity(tmp_path, hour, minute):
+    now = datetime(2026, 10, 16, hour, minute, tzinfo=TZ)
+    seen = []
+    def run(mode, **hooks):
+        seen.append((mode, hooks['slot_id']))
+        return 1
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=lambda **kw: None, now=lambda: now) == 1
+    expected = '17:40' if hour == 17 else f'{hour:02d}:{minute:02d}'
+    assert seen == [('full', '2026-10-16 ' + expected)]
+
+
 def test_execution_failure_is_sanitized_and_retained(tmp_path):
     def broken(*a, **k):
         raise RuntimeError('private URL must not enter ledger')
@@ -84,6 +97,58 @@ def test_execution_failure_is_sanitized_and_retained(tmp_path):
     summary = LocalJobLedger(tmp_path).summary()
     assert 'private URL' not in str(summary)
     assert summary['attempts'][0]['reason'] == 'RuntimeError'
+
+
+def test_compute_failure_stage_survives_dispatch_with_same_run(tmp_path):
+    at = datetime(2026, 10, 16, 15, 0, tzinfo=TZ)
+    failure = {'status': 'failed', 'error_type': 'ValueError',
+               'failure_stage': 'compute_commit', 'reason': 'compute_commit_failed'}
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_quotes', None, 'same-run')
+        hooks['on_task']('refresh_quotes', failure, 'same-run')
+        raise ValueError('private database detail')
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=None, now=lambda: at) == 1
+    jobs = LocalJobLedger(tmp_path).summary()['jobs']
+    assert len(jobs) == 1
+    assert jobs[0]['run_id'] == 'same-run' and jobs[0]['status'] == 'failed'
+    assert jobs[0]['started_at'] == jobs[0]['finished_at']
+    assert {key: jobs[0]['details'][key] for key in ('error_type', 'failure_stage', 'reason')} == {
+        key: failure[key] for key in ('error_type', 'failure_stage', 'reason')}
+    assert 'private' not in str(jobs)
+
+
+def test_untrusted_result_cannot_supply_arbitrary_diagnostic_fields(tmp_path):
+    at = datetime(2026, 10, 16, 15, 0, tzinfo=TZ)
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_sector_snapshots', {'status': 'failed',
+            'failure_stage': 'private supplier detail', 'reason': 'private body',
+            'error_type': 'PrivateSupplierError'}, 'optional-run')
+        return 1
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=None, now=lambda: at) == 1
+    assert 'private' not in str(LocalJobLedger(tmp_path).summary())
+
+
+@pytest.mark.parametrize('stored_count', [19, None])
+def test_daily_coverage_observations_survive_without_changing_failure(tmp_path, stored_count):
+    at = datetime(2026, 10, 16, 15, 15, tzinfo=TZ)
+    def run(mode, **hooks):
+        hooks['on_task']('refresh_bars', None, 'daily-run')
+        hooks['on_task']('refresh_bars', {'status': 'failed', 'requested': 34, 'completed': 2,
+            'coverage_complete': False, 'target_trade_date': '2026-10-16',
+            'response_target_completed': 2, 'stored_qualified_target_completed': stored_count}, 'daily-run')
+        return 1
+    assert dispatch_once(tmp_path, IDENTITY, calendar=Calendar(), run_job=run,
+                         replay=None, now=lambda: at) == 1
+    summary = LocalJobLedger(tmp_path).summary()
+    job, = summary['jobs']
+    assert job['status'] == 'failed' and job['run_id'] == 'daily-run'
+    assert job['details']['response_target_completed'] == 2
+    assert job['details']['stored_qualified_target_completed'] == stored_count
+    assert job['details']['target_trade_date'] == '2026-10-16'
+    assert job['details']['coverage_complete'] is False
+    assert summary['attempts'][0]['status'] == 'FAILED'
 
 
 def test_first_upload_failure_preserves_safe_category_stage_and_phase_timings(tmp_path, monkeypatch):
