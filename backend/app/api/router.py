@@ -92,7 +92,7 @@ from app.services.review_service import CandidateNotFoundError, ReviewService
 from app.services.runtime_service import RuntimeService
 from app.services.signal_center_service import SignalCenterService
 from app.services.signal_grade_service import SignalGradeService
-from app.services.task_service import TaskBusyError, TaskExecutionError, TaskService, UnknownTaskError
+from app.services.task_service import DisplayOnlyTaskRejected, TaskBusyError, TaskExecutionError, TaskService, UnknownTaskError
 
 router = APIRouter(prefix="/api")
 private_router = APIRouter(dependencies=[Depends(require_private_access)])
@@ -396,11 +396,42 @@ def bootstrap(
     user: Annotated[AuthUser | None, Depends(optional_current_user)],
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    return DashboardService(settings).bootstrap(
+    data = DashboardService(settings).bootstrap(
         db,
         user_id=user.id if user is not None else None,
         include_operational_details=user is None or user.role == "admin",
     )
+    if settings.workspace_research_source == "local_bundle":
+        from app.workspace.local_display_read import LocalDisplayReader, LocalDisplayStore
+        store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+        mc_items = LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha, config_hash=settings.shadow_sync_config_hash).read_market_context()
+        data["market_context"] = mc_items or []
+    return data
+
+
+
+def _project_decision_matrix(payload: dict) -> dict:
+    matrix = {key: value for key, value in payload.items() if key not in {"rows", "groups"}}
+    matrix_rows = []
+    for row in payload.get("rows", []):
+        item = {key: value for key, value in row.items() if key != "forecast_scenario"}
+        history = row.get("history")
+        if isinstance(history, list):
+            item["history"] = []
+            for value in reversed(history):
+                bar = value if isinstance(value, dict) else {}
+                if any(bar.get(flag) is True for flag in ("is_forecast", "not_actual", "is_provisional")):
+                    continue
+                item["history"] = [{key: bar[key] for key in ("date", "close") if key in bar}]
+                break
+        levels = row.get("support_resistance")
+        if isinstance(levels, dict):
+            item["support_resistance"] = {
+                key: levels[key] for key in ("nearest_support", "nearest_resistance") if key in levels
+            }
+        matrix_rows.append(item)
+    matrix["rows"] = matrix_rows
+    return matrix
 
 
 @private_router.get("/decision-board")
@@ -410,15 +441,27 @@ def decision_board(
     response: Response,
     horizon: int = Query(default=1),
     snapshot_id: str | None = Query(default=None, min_length=1, max_length=64),
+    generation: str | None = Query(default=None, max_length=64),
+    view: Literal["full", "matrix"] = Query(default="full"),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
-    try:
-        payload = DecisionBoardService(settings).read_latest(db, horizon=horizon, snapshot_id=snapshot_id)
-    except ValueError:
-        raise HTTPException(status_code=422, detail="horizon must be one of 1, 3, 5, 10") from None
-    if payload is None:
-        raise HTTPException(status_code=404, detail="decision-board snapshot not found")
-    return payload
+    if settings.workspace_research_source == "local_bundle":
+        from app.workspace.local_display_read import LocalDisplayReader, LocalDisplayStore
+        store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+        try:
+            payload = LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha, config_hash=settings.shadow_sync_config_hash).read_decision_board(horizon=horizon, snapshot_id=snapshot_id, generation=generation)
+        except ValueError:
+            raise HTTPException(422, "unsupported horizon") from None
+        if payload is None:
+            raise HTTPException(404, "local decision-board generation not found")
+    else:
+        try:
+            payload = DecisionBoardService(settings).read_latest(db, horizon=horizon, snapshot_id=snapshot_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="horizon must be one of 1, 3, 7, 20, 60") from None
+        if payload is None:
+            raise HTTPException(status_code=404, detail="decision-board snapshot not found")
+    return _project_decision_matrix(payload) if view == "matrix" else payload
 
 
 @private_router.get("/decision-board/{ts_code}")
@@ -429,14 +472,34 @@ def decision_board_detail(
     response: Response,
     horizon: int = Query(default=1),
     snapshot_id: str | None = Query(default=None, min_length=1, max_length=64),
+    generation: str | None = Query(default=None, max_length=64),
 ) -> dict:
     response.headers["Cache-Control"] = "private, no-store"
+    if settings.workspace_research_source == "local_bundle":
+        from app.workspace.local_display_read import LocalDisplayReader, LocalDisplayStore
+        store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+        reader = LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha, config_hash=settings.shadow_sync_config_hash)
+        try:
+            payload = reader.read_decision_board(horizon=horizon, snapshot_id=snapshot_id, generation=generation)
+        except ValueError:
+            raise HTTPException(422, "unsupported horizon") from None
+        if payload is not None:
+            normalized = ts_code.strip().upper()
+            row = next((r for r in payload.get("rows", []) if r.get("ts_code") == normalized), None)
+            if row is not None:
+                detail = dict(row)
+                detail["snapshot_id"] = payload.get("snapshot_id")
+                detail["generated_at"] = payload.get("generated_at")
+                detail["selected_horizon"] = horizon
+                detail["generation"] = payload.get("generation")
+                return detail
+        raise HTTPException(404, "local decision-board instrument/generation not found")
     try:
         row = DecisionBoardService(settings).read_instrument(
             db, ts_code, horizon=horizon, snapshot_id=snapshot_id
         )
     except ValueError:
-        raise HTTPException(status_code=422, detail="horizon must be one of 1, 3, 5, 10") from None
+        raise HTTPException(status_code=422, detail="horizon must be one of 1, 3, 7, 20, 60") from None
     if row is None:
         raise HTTPException(status_code=404, detail="decision-board instrument not found")
     return row
@@ -447,6 +510,12 @@ def queue_decision_board_refresh(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict:
+    if settings.workspace_research_source == "local_bundle":
+        return {
+            "status": "accepted",
+            "message": "服务端运行于 local_bundle 只读展示模式，数据由本地定时计算并自动同步",
+            "task_id": "bundle_sync",
+        }
     try:
         result = DecisionBoardService(settings).enqueue_refresh(db)
         db.commit()
@@ -489,15 +558,24 @@ def market_context(
     db: Annotated[Session, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
+    if settings.workspace_research_source == "local_bundle":
+        from app.workspace.local_display_read import LocalDisplayReader, LocalDisplayStore
+        store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+        mc_items = LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha, config_hash=settings.shadow_sync_config_hash).read_market_context()
+        return {"latest_view": mc_items or []}
     return {"latest_view": MarketContextService(provider=None, settings=settings).latest_view(db)}
+
 
 
 @private_router.get("/market-context/{context_id}/history")
 def market_context_history(
     context_id: str,
     db: Annotated[Session, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
     limit: int = Query(default=60, ge=2, le=250),
 ) -> dict[str, Any]:
+    if settings.workspace_research_source == "local_bundle":
+        raise HTTPException(404, "context_history_not_published_in_local_bundle")
     result = MarketContextService(provider=None).history(db, context_id, limit=limit)
     if result is None:
         raise HTTPException(status_code=404, detail="market context not found")
@@ -545,7 +623,7 @@ def holdings(
     user: Annotated[AuthUser | None, Depends(optional_current_user)],
 ) -> list[dict]:
     rows = HoldingService().list(db, user_id=user.id if user is not None else None)
-    # 持仓页融合（PR-D）：当前动作 + 1/3/5/10 预测 + 距支撑/压力，全部读已落库快照。
+    # 持仓页融合（PR-D）：当前动作 + 1/3/7/20/60 预测 + 距支撑/压力，全部读已落库快照。
     instruments = {inst.ts_code: inst for inst in db.scalars(select(Instrument)).all()}
     _, decisions = CurrentDecisionService(settings).resolve_many(db, list(instruments.values()))
     forecast_map = latest_forecast_map(db, settings=settings)
@@ -1076,6 +1154,12 @@ def run_task(
     except TaskBusyError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except DisplayOnlyTaskRejected as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=423,
+            detail={"code": "display_only_mode", "task_name": exc.task_name, "message": str(exc)},
+        ) from exc
     except TaskExecutionError as exc:
         db.rollback()
         raise HTTPException(

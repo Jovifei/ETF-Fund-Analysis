@@ -1,4 +1,218 @@
+# 2026-12-01 自然槽失败与日线覆盖诊断（独立候选）
+
+2026-12-02 独立审阅续修（仅第二目录 etf-pipeline-final-20261201-07；原目录全量门继续运行，禁止并行写入）：
+
+- [x] 确认唯一诊断调用位于核心写入/事件 flush 之后，TaskService 的正常入口与 bootstrap 复用该方法。
+- [x] 先补真实存储查询异常、RuntimeError 资格异常、外层提交和核心错误不被吞掉的反例：2 失败/1 通过；额外核心事务丢失反例 1 失败。
+- [x] 固定返回覆盖；仅在活动且可安全保存点隔离的事务内查询存储，失败回滚保存点并返回 null/unavailable；连接或核心事务已丢失则继续抛出。
+- [x] 定向红→绿及最终静态检查，向父任务交回固定源码启动完整门：最终 6 模块 69 通过、0 跳过/失败/错误、退出 0，43.855 秒；编译、JS 语法及 diff 均退出 0。收据在第二目录 `.local/review-validation/`。
+
+- [x] 核对 a0c2fc2 基底及生产者相关源码、TaskService 既有失败持久化；启用 ponytail full。
+- [x] 先补服务调用、报价资格、新批次、修订冲突、外层提交失败及 dispatch/ledger 白名单红测：11 失败、退出 1；实现后 11 通过、退出 0。
+- [x] 复用同一 on_task/run_id 写入固定阶段和原因；成功只在外层提交完成后报告。TaskService 仍自行保存唯一失败 TaskRun。
+- [x] 运行定向回归、编译、JS 语法及 diff 检查，记录实际结果和下一切片。
+
+首切片范围仅 fast 路径诊断及字段保留；不修改供应商、策略、守卫、调度、正式任务或数据库。下方另记父任务续授权的 full/日线观察切片。
+
+复核：9 模块 201 项中 200 通过、1 跳过、退出 0；最终三模块（含 17 项新增）135 项中 134 通过、1 跳过、退出 0，52.928 秒。跳过原因为 Windows 无 symlink 权限。UTC/+08:00 等价时间、未知异常类型净化、随意/恶意诊断码拒绝均通过；编译、JS 语法和 diff 检查退出 0。收据位于 `.local/validation/`。尚未执行全量后端、CI、生产采用或自然槽验收；未提交、未访问供应商或账户。
+
+父任务续授权的有界切片：
+
+- [x] 确认日线 `coverage[].received_through` 是已验证返回批次，库内另有共享历史资格选择函数可复用；不得把裸最新日期标成合格。
+- [x] full 路径同 run_id 固定阶段及独立 commit；服务/结算/闭市/捕获验证和回滚反例先红。
+- [x] 单独增加返回批次/库内共享历史资格观察，原 coverage、状态、适配器、重试和信号门不变；混合复权、缺量额、旧批次与既存当日合格历史反例先红。
+- [x] 定向回归与最终静态检查，补充实际证据和边界。
+
+续修复核：固定最终源码的 12 模块为 262 项中 261 通过、1 跳过、0 失败/错误、退出 0，232.760 秒；含实际 TaskRun 持久化、unknown=null、原重试限制、闭市结算、fast/full 及源资格。v103 模块单独 33 通过。较早 19 模块组合为 369 通过/1 跳过/1 失败，未称全绿：比较用例依赖共享库内快照与墙钟顺序，原行情函数加较新合成快照可复现，未改该业务或测试掩盖失败。详见 OPERATIONS 及 `.local/validation/daily-final.xml`、`v103-isolated.xml`、`daily-regression.xml`、`comparison-base.xml`。最终编译、JS 语法、diff 均退出 0；完整后端、组合顺序风险、CI、生产/自然槽及大库性能尚未完成。
+
+# 2026-11-29 本地 Gmail 封装与通知边界续修（执行中）
+
+Jovi 最新澄清：不向 ETF Bot 发消息，允许直接修运行文件和自动发件设置；先采用其只读导出与 SHA256SUMS 作资料。本地修复已完成自动验收，接下来进入正式运行侧的备份、隔离验证和受控安装阶段。允许指定 Magpie API CLI 子代理；不补发、不用旧正式包、不另启并行发布者。工作区继续为本主目录与原分支，保留已有改动；ponytail full，先反例再最小实现。
+
+- [x] 读取用户导出、哈希清单和本地镜像源；确认本机 renderer 与盒端 hash 不同，不冒充同版或覆盖回旧版。现有 18:00 本地逻辑仍以 17:40 结算绑定，正式 Bot 无相应绑定为业主提供的现场证据。
+- [x] 圈定本轮调用链：本地研究 renderer 的 manifest／计划 PNG，Gmail 内容封装和独立离线 MIME，准备 CLI，通知 dispatch 的 cutoff／18:00，相关 fixture／测试及操作文档；不更改策略指标或前端。
+- [x] 合成 Gmail 适配器先红；已按用户指定 API 启动器派出仅工具目录候选实现，固定模型 qiniu/deepseek/deepseek-v4.1-flash-1017，父代理审查与整合。
+- [x] 正确 htmlBody／base64 附件对象／inline 与 CID 一一对应；空图、错图、未引用／重复 CID 及损坏 PNG 均阻断，离线 EML 逐部复核。
+- [ ] 独立审阅后重新圈定：预检必须读取调用方明确指定的同批原包与 accepted 回执，复用已有完整性／回执校验并比对实际输入 SHA；本次随机 render-id 不从旧清单复制。缺依赖时本次身份不能取得 ready；报价时间覆盖全部行且必须带时区，CID 以实际 img/src 解析。补反例后再进入全量，原 82 项只记为审阅前专项。
+- [x] 渲染阶段保存完整计划图／字节与 SHA，失败将当前槽标未就绪；准备入口核确切日期／槽／批次，自己生成本次ID和独占目录并验真实子进程成功，不发送邮件。
+- [x] 截止前入队／实际发送时钟守卫，旧late阻断；维持accepted／ambiguous／明确拒绝及18:00→17:40语义，最终相关183项通过。
+- [x] 合规专用层完成CZSC／DuckDB及PG依赖补验；不改生产依赖。
+- [x] Windows3246通过／25跳过、Linux3249通过／22跳过，均退出0；基础平台互补及专项后3271／3271用例在适用环境通过。637共有文件完全一致，Linux额外10份研究文件同样冻结；13项静态、31个JS、11文档96链接通过。
+- [x] 指定API DeepSeek Flash完成只读证据核验，父代理复跑并纠正摘要637→337数字误写；C2C当次连接失败未作远端审阅。
+- [x] 按已有授权将候选按变更编号01／02提交到原分支；实际SHA以Git和工具交付回执为准。
+- [ ] 同提交CI／合并／最终镜像与生产备份回退分别验。
+- [ ] 不发Bot消息，直接定位正式运行文件／自动发件设置，备份原件和明确更新回退；真实依赖／同版合成验证通过后才安装，不重跑档位。
+- [ ] 自然三档同批34/34、产包、网站、PNG／CID和真实邮件原件；17:40结算与18:00绑定／通知分开验，不补发、不用旧包。
+
+新证据根 `E:\AI_Tools\Codex\tmp\etf-mail-api-20261129-01`；上一阶段完整 Linux 3155／22 跳过已通过，网页性能和浏览器证据仍保留，按受影响源变化决定复验。
+
+# 2026-11-29 网页性能、无障碍与发布验收（历史进展，未放行）
+
+工作区 `E:\project\ETF-Fund-Analysis`，分支 `修复/ETF-20261128-正式邮件验收`，基底 `3983186`。保留原有未提交改动；不补发、不用旧正式包、不触发自然档。按知识库 00／02 指南及 ponytail full 执行。
+
+- [x] 剖析接口：保留完整指标、批次、配置和用户隔离；修复重复投影与计算，缓存仅保存不可变公共研究数据，鉴权逐请求执行。
+- [x] 数据库模式同条件 30 VU：1,294 请求、零错误、P95 320.21ms；实际网站模式另验。
+- [x] local_bundle 真实 ASGI 合同及 HTTP：34 只同 generation，错代／错时间拒绝、私有不缓存；同条件 30 VU 1,294 请求、零错误、P95 139.69ms。夹具为合成，不能代替正式行情。
+- [x] 修复筛选组状态、可访问名称、Space／Enter、表头、对比度、焦点与 favicon；前端完整最新 final6 为 323 项通过。
+- [x] 同版移动冷缓存三次 TBT 185.092／84.582／71.457ms，LCP 1468.836／1365.626／1360.601ms、CLS 全 0、无障碍全 100；12 次真实触控 INP 80ms；30 VU API P95 229.78ms、零错误。原网络／CPU 设置、阈值和完整测量路径未放宽。
+- [x] 修复深书签前方延迟布局展开的真实时序；四引擎主流程与账号 final5 共 224 项、响应式 final6 共 72 项，合计 296 通过。首轮因离屏卡断言前缺真实滚动而失败，保留原断言并补视口／加载状态检查，不提高超时。
+- [x] 修复旧研究 trade_score 缺值填中性和历史 ATR 未来范围；完整输入权重／阈值保持，补身份／口径与前缀不变反例。58 项专项、类型检查和独立复核通过。
+- [x] PostgreSQL 16 空库迁移、实际容器 API、合成库备份恢复及响应字节比对通过；只清理本轮带标签资源。此镜像前端早于最终候选，不能当发布镜像。
+- [x] 后端全量 final4：3177 收集，3152 通过／25 跳过、0 失败、退出 0；629 份后端源码／测试前后一致。独立只读复核未发现可证 P1/P2。
+- [x] 正式身份只读核实：`aliyun-etf`、`etf-deploy-e542273`、三服务同镜像 `8e69b308…`，声明 `29fe6e3`／`local_bundle`；两栈 scheduler 标志均 false。实际 247 份源码三服务一致，244 份与声明提交字节相同，另 3 份差异均已核；当前候选保留异常处理与只落已结算日线保护。
+- [x] 最终 Dockerfile 构建成功：`13cd29a8…`，772 份受验文件前后一致，基底 `3983186` 不是候选提交身份；43 资源字节相同，迁移／HTTP／合成恢复、同代 34/34 local_bundle、非 root／许可／gzip 及资源清理通过，父进程独立复核。
+- [ ] Linux Python 3.12 完整回归：以最终镜像为基底，仅测试层添加工具，源与数据隔离、禁网运行、前后哈希／JUnit／退出码齐备；不把 Windows 完整测试替代实际部署运行时。
+- [ ] 固定最终源码及镜像、完整检查、回滚资产与当前部署配置；全部放行条件满足后才提交、合并、部署。
+- [ ] 正式 Box 的实例／发送实现／回退、同批 PNG-CID／发送前 MIME／Gmail 原件，以及 17:40 结算、18:00 通知分别验收；本人手机 Safari／微信仍须真实设备证据。
+- [ ] 16:12 更新：原 Grok Bot 云电脑已连接并取得桌面控制；转入同一 ETF 发送文件的只读定位，再决定最小候选和合成验证。不得使用界面返回的临时访问 URL／令牌访问未授权接口，不向 Bot 发消息、不触发例程或发信。Linux 全量仍在运行，已见一项失败，待真实回执定位。
+
+证据根：`E:\AI_Tools\Codex\tmp\etf-perf-20261129-01`。ChatGPT 项目连接校验失败，未用于执行；GLM Flash 仅作无工具方案审阅，DeepSeek Flash HTTP 401 的失败结果未采用。Hub revision 连接拒绝，未伪造上报成功。正式容器、例程、数据库和计划任务尚未改动。原生 Grok Bot 已找到，ETF Bot 可见三个正式槽和周六检索；编辑只预填聊天草稿，已清空未发送。电脑视图显示连接中，尚未取得原发件源码；18:00 未列于该 Bot 的四项列表，不能据此断言其他平台没有。
+
+## 本轮文档与编译产物整理（历史记录）
+
+- [x] 建立原目录基线，核对归档证据、程序引用、相对链接和生成目录。
+- [x] 归类文档，移除已完成的旧 PR 清单，更新文档地图和提交手册。
+- [x] 复核链接和提交门禁，清理可重建的本机编译产物，记录验证结果。
+
+旧 PR 清单可以用 `git show f60c69b:docs/PR_CHECKLIST.md` 查回。现行文档的 107 个相对链接全部通过，83 个历史断链与整理前一致。Python 编译、JavaScript 语法和 Vue 构建通过。全量初跑碰到仓内临时目录限制和一次子进程超时。修正路径后按四组覆盖同一批 3,123 个用例，单独复验分组中一次未重现的 Bridge 失败。最终覆盖为 3,098 项通过、25 项环境跳过，每次运行的 JUnit 均留存。
+
+本机的 23 个旧缓存或构建目录已从原位置移到项目 `.local/docs-cleanup-checks-bf778c/recoverable/`，可恢复。项目 Hub 读取版本时返回 `WinError 10061`，本轮结果留在这里。
+
+# 2026-10-15 本机优先一期阻断修复（执行中）
+
+Jovi授权修复→测试→网页GPT复审→通过后受控部署；详细验收：[计划](plans/2026-10-15-phase1-blockers.md)。原目录/数据不覆盖，不把许可UNKNOWN升级。当前源码5ece78d，本地2103+23跳过/前端204/浏览器Mock7通过；公网/调度并未通过。集中收据docs/audits/PHASE1_BLOCKER_REPAIR_20261015.md。
+
+- [x] R1/R2 接收激活、code/config、并发与统一预算负例/修复。
+- [x] R3 网页同代读取、缺项/期限及fallback边界。
+- [x] R4 全云研究写入口守卫，私有事务保留。
+- [x] R5/R6/R7 本机身份/准入/partial/对账与调度源码门禁；真实运行和完整job ledger仍待专项验收。
+- [x] 最终源码全量后端、锁定前端/类型/构建与静态检查，固定SHA回传。
+- [ ] 网页端GPT独立源码复审与精确CI；失败继续修复。
+- [ ] 通过后新备份、不可变镜像与回滚部署；公网/正常consumer/资源验收，双交易日观察单列。
+
 # 当前任务
+
+## 2026-10-25 本机与服务器数据占用核账
+
+- [x] 只读核 F 盘研究库与云端 PostgreSQL 的原始行情行数和最近日期，区分当前数据与旧留存。
+- [x] 逐项核服务器展示包、数据库卷、备份、Docker 层及其他顶层目录占用，解释 40 GiB 磁盘去向。
+- [x] 区分磁盘与 RAM，用实测数字说明容量边界和增长风险，不删除任何文件。
+
+Review：F 盘研究库 68,962 条日线至 10-23，云端遗留库 22,327 条至 10-09；服务器 28 GiB 已用由 Docker 约 13 GiB 和非 Docker 约 15 GiB 基本对齐，备份 1.56 GiB 在 `/opt` 内，4 GiB swap 文件在非 Docker 内，未重复相加。无删除或生产数据写入。收据：`docs/audits/STORAGE_LOCATION_AND_DISK_20261025.md`。
+
+## 2026-10-25 本机定时任务静默恢复
+
+- [x] 核原 ETF 任务 XML 备份、动作参数与无控制台解释器，保留回滚路径。
+- [x] 按原触发器恢复 ETF 调度，只替换可见控制台启动方式；17:15 自然运行退出码 0、无新增 Windows Terminal。
+- [x] 药箱通道换为 `wscript.exe` 隐藏启动；隔离验证退出码传递，17:24 自然运行 Node/SSH 与状态文件更新、无新增终端。
+- [x] 复核参数/触发器未变并记录限制：ETF 对账任务下次自然运行待 10-26；药箱转发启动不等于模型健康。
+
+Review：Jovi 明确允许自动执行，但要求不弹窗、不抢聊天输入。原 ETF Live XML 与 Reconcile XML 均备份于 `E:\Claude_allow\Download\ETF-chain-fix-20261023`；Live 曾删除后恢复为 `pythonw.exe`，对账任务仅替换执行器。药箱原 XML 同处备份，GUI 启动器为 `E:\AI_Tools\Codex\data\medbox-model-channel\launch-hidden.vbs`，退出码传递测试与自然运行通过；连接健康未晋升。`agent-browser` 空白 Chrome 自动化实例已定点结束，日常 Chrome 未动；无法凭已复用 PID 追溯到具体聊天任务。未改数据、策略或计算代码。
+
+## 2026-10-25 自选旧报价纠正与线上复验
+
+- [x] 固定 v1.0.8 基线、线上展示包和自选/持仓旧报价根因；保留 Owner、F 盘与生产持仓。
+- [x] 先写失败测试：local_bundle 自选只读已批准展示包报价，未覆盖标的不给云端 10-09 旧价；过期包只显示历史状态。
+- [x] 最小实现并验证受影响 API、前端与完整后端测试；自审并取得固定 SHA/CI。
+- [x] 受控发布、读回线上版本与数据状态；自选仅维护代码清单，份额/成本未知，不自动生成持仓。
+
+Review：PR57 `1c1a500` 合 main `23c20b6`，文件树相同；v1.0.9 三服务同镜像、健康与 Reader 34 条通过。收藏 6 项中 1 项有批准包报价、5 项缺价，旧云端报价不再回退；正常登录/手机、私有报价覆盖与交易日自然调度分别待验。本阶段未改策略、Provider、账户持仓或生产数据库内容。Jovi 暂不提供 CSV/截图，后续自行在页面收藏所持基金。收据：`docs/audits/RELEASE_1_0_9_20261025.md`。
+
+## 2026-10-25 最新代码查收与交接事实对齐
+
+- [x] 核 main `18686f1` 与 PR55 合并 `1e5294d` 的祖先/差异；查 v1.0.7 调度、依赖与版本，聚焦 114 PASS/1 SKIP、npm audit 0、进度视图校验及公网 health `1.0.7`。
+- [x] 仅修 `STATUS.md`、`HANDOFF.md` 当前身份/版本/任务/待验门槛与 PR55 验收文档旧时点文字；保留原发布收据和历史证据。
+- [ ] 自审文档差异，运行进度视图/版本合同与 diff check；独立文档分支提交、GitHub PR/CI 后合入最新 main。
+- [ ] 将 Obsidian 本项目当前进度更新到 v1.0.7，并核镜像文档；不启动 S8、云盘删除或生产变更。
+
+Review：执行中。此批只做文档事实对齐；新业务代码和生产状态均不改。
+
+## 2026-10-25 v1.0.7 收盘结算重试槽 + 依赖安全清零（Jovi 授权"继续完成和修改，然后提交部署"）
+
+- [x] 台账取证：15:15 槽 0/34、16:10 槽 3–6/34 每日 FAILED（数据源收盘后渐进发布）；密集快槽实测 ~125s 无容量冲突——"容量协调"重新定性为"结算重试缺失"。
+- [x] RED→GREEN：新增 16:40/17:40 全量结算重试槽（schedule/dispatch/stability 三模块 + 守卫测试显式更新 + SETTLEMENT_SLOTS 导出）。
+- [x] vitest 4.1.12 / esbuild 0.28.2 官方最小修复，npm audit 0 漏洞；前端 228/类型/构建全绿、产物哈希不变。
+- [x] 修复 test_audit_release_20260913 硬编码 '1.0.5'（v1.0.6 时潜伏，全量测试抓出）→ 从 pyproject 派生。
+- [x] 全量 pytest 于 dcffa8e 退出码 0；v1.0.7 版本联动 + CHANGELOG；提交推送。
+- [x] 受控发布：DB 备份恢复校验 → 镜像 d85d40cd（冒烟 SLOTS_OK/1.0.7）→ candidate 三容器统一 → 公网/本机 health=1.0.7。
+- [x] 本机任务迁移 etf-v1-0-7-dcffa8e 工作树 + Trigger1 窗口 3h→4.5h（其余字段不动）；手动运行 LastResult=0。
+- [x] 清理 76 条远端 + 18 条本地已合并分支；收据/台账/STATUS 更新。
+- [ ] 周一（10-26）验证 16:40/17:40 首次实跑、当日结算是否当晚落地、两个真实交易日观察。
+- [ ] Jovi 手机实测结论回收；S8 数据资格、云盘保留策略另排。
+
+Review：本轮无策略公式/阈值改动；资格保持 UNKNOWN/actionable=false/not_calibrated。回滚：服务器 `release-v1-0-7-dcffa8e-20261025/rollback.sh`（回 v1.0.6）。
+
+## 2026-10-25 v1.0.6 受控发布与本机任务对齐（Jovi 授权"提交安装到手机测试"）
+
+- [x] 发现 PR55 已由 Jovi 合 main（`1e5294d`）；本地对齐 origin/main 并把 PR53/54/55 验收收据与远端交接文档入册（`2ae17a6`），代码与已测 1e5294d 逐字节一致。
+- [x] v1.0.6 版本四处联动（pyproject/config/package.json/lock）+ 根目录 `CHANGELOG.md` 版本记录入口；`test_release_version.py` 2/2、compileall、node check 通过（`6a4aa10`）。
+- [x] 部署前实测更正生产身份：切换前 api=`1a4b665`、worker/scheduler=`freshness-825767c`（旧记载 9fe 已过期）。
+- [x] 受控发布：DB 备份恢复校验通过 → 分层镜像 `sha256:69e60fef…` → candidate.yml 三服务统一 → compose 渲染验证后切换 → 公网/本机 health=1.0.6、JS 一致、匿名 401、容器稳定 0 重启。
+- [x] 本机两任务仅迁移 Action 至 `E:\worktrees\etf-v1-0-6-6a4aa10`（--expected-sha=6a4aa10…）；手动运行 LastResult=0；view-sync 与新接收端 `already_accepted` 往返。
+- [x] 收据 `docs/audits/RELEASE_1_0_6_20261025.md`、PROJECT_PROGRESS 台账更新并 --check 通过、STATUS/HANDOFF 刷新。
+- [ ] 10-26（周一）起自然定时触发与两个真实交易日观察；Jovi 手机实测（https://etf.joviluma.com）。
+- [ ] Hub Win10061 修复补报；调度容量协调；子 agent 通道（GLM-5.3-Flash 供应商不可用）恢复后再用。
+
+Review：本轮无策略/阈值改动；资格保持 UNKNOWN/actionable=false/not_calibrated。回滚：服务器 `release-v1-0-6-6a4aa10-20261025/rollback.sh` + 旧工作树 + DB 备份。
+
+## 2026-10-24 PR55 上下文 availability P2 接手
+
+- [x] 完整读取另一 Agent 接手文件并核 PR51/52/54 最新 SHA、祖先关系、旧完整测试收据与 Owner 脏文件。
+- [x] 独立分支先 RED 后修复签名接收、已有坏包读取及两个 GET；新候选 `4476858` Windows 全量 2640 PASS/24 SKIP，Vue228、受控认证浏览器1、静态与高危安全门通过。
+- [x] Draft PR55 的两组完整 ci、两组 workspace 合同和跨平台检查在同一 SHA 全 SUCCESS；未部署。
+- [x] 网页 GPT 的最终回复不可加载后，经 Jovi 授权在私有 PR55 发布一条复审评论并从 GitHub 读回：SOURCE/CI/MAIN 三项 PASS，无可执行 P0/P1/P2；评论专用项目指令例外已撤销。
+- [x] 复审 PASS 后由 Jovi 本人于 10-24 在 GitHub 合 main（`1e5294d`）；部署于 10-25 经 Jovi 新授权完成（见 2026-10-25 小节）。
+
+Review：PR55 固定 head `447685865ced4f7f5a05337b7652d5f4052c04e9`、tree `bab9d33d0055a69149add8a0f758dcf38be943bf`；10-24 合并提交 `1e5294d` 同 tree。10-25 文档更正基线 main@`18686f1` 另含后续 v1.0.6/v1.0.7 发布与文档提交；PR55 收据见 `docs/audits/PR55_LOCAL_ACCEPTANCE_20261024.md`，生产以版本收据为准。Hub 当轮 revision WinError10061，未发送事件。
+
+## 2026-10-24 PR53 后继远端整合阶段（Jovi 已授权）
+
+- [x] 对账 PR53 `fdaf542`、PR51 `f6d0d33`、PR52 `9aa1f49` 与 `main`，形成完整大阶段接力输入。
+- [x] 核官方安全公告、PR51 Vite 7.3.7 精确补丁及认证浏览器失败位置；写 `docs/handoffs/REMOTE_INTEGRATION_STAGE_20261024.md` 并镜像 Obsidian。
+- [x] 在同一“基金决策”项目聊天交远端完整整合合同，要求独立新分支、失败测试、修复、CI、自审和固定 SHA/tree（Jovi 批准仅本次 GitHub-only 路线；`c2c_6b31` 已发送并显示在同一聊天）。
+- [x] 接收远端最终提交，独立核合并关系、完整 CI、受控浏览器与本地专项：PR54 `b98d683`/tree `9f533cf`，两组完整 ci、两组 workspace 合同、跨平台检查全 SUCCESS；本地 Windows 全量 2614 PASS/24 SKIP、Vue228、受控认证浏览器1 PASS。
+- [x] 更新本地审计和 Obsidian 进度，核对两份镜像文档哈希；移除“基金决策”项目指令中的一次性 `c2c_6b31` GitHub-only 例外并读回验证。Hub 此前 revision 因 Win10061 未发送，按其失败契约未自动重试；不合并或部署。
+
+Review：Jovi 授权的整合已在独立 Draft PR54 完成，原 PR51/52/53 与 `main` 未改写、未合并或部署。固定 SHA 的本地全量和 GitHub 当前检查均通过；PR 正文顶部已补最终 SHA/测试收据并读回，C2C 本地任务状态记为 DONE 且清除过时 checkpoint。受控 Mock/认证浏览器不替代生产账号、真实收盘/自然两个交易日、实体手机或数据许可/PIT/OOS/校准。C2C named tunnel 仍未在本阶段修复，本次按 Jovi 的单次 GitHub 插件授权完成；未变更代理/防火墙。完整收据见 `docs/audits/PR54_LOCAL_ACCEPTANCE_20261024.md`。
+
+“基金决策”项目指令的一次性 `c2c_6b31` GitHub-only 例外已移除并重开设置验证，长期远端主责/限仓库 GitHub 规则和“仅限项目”记忆保留。原长聊天目前无法加载，不影响已在 GitHub 核实的提交和 CI。主 checkout 的文档和任务记录保留未提交，生产与私有数据未触碰。
+
+## 2026-10-23 远端大阶段接力准备
+
+- [x] 核对旧会话、当前 main、运行与验收边界，形成五项精简接力信息。
+- [x] 阅读并归纳 Obsidian 本项目文章，按当前证据更新知识库。
+- [x] 写远端交接文档：审核旧阶段、修复真实缺陷、自主选择并完成下一阶段、测试复审、GitHub 固定 SHA 接收合同。
+- [x] 修复本项目 Codex with ChatGPT 连接并核对绑定项目；发送一次完整阶段任务（`c2c_a7f2`）。
+- [x] 收到远端方案后核对变更范围，代码改动前向 Jovi 征询授权；两次完整阶段均获授权，最终在独立 Draft PR54 固定 SHA `b98d683` 接收，完成本地 Windows 全量、前端与浏览器验证。
+
+### PR53 本地固定 SHA 接收
+
+- [x] 核 GitHub PR53 Draft、head `bdf3dd0caa07b37c9bdda3ddc02c5bda1e9a2f02`、tree `a00e620cd0ccb8578853795f3eb42a5033c97b94` 和 CI 最新状态（当前为候选，待新 SHA）。
+- [x] 在隔离 E 盘工作树检出精确 head，保护根目录及旧接收树的现有文件。
+- [x] 独立审查历史接收证明、固定代读取、API/网页状态与测试边界；两项 P2 已回传同一远端聊天待修复。
+- [x] 运行受影响后端、前端单测/类型/构建、静态与受控认证浏览器检查；本地全量两次中断，按 INTERRUPTED 记录，同 SHA GitHub 完整 ci 成功。
+- [x] 形成按固定 SHA 的本地接收结论 **CHANGES_REQUIRED**，复审发现已回传并经远端修复；依赖安全门仍未通过，不合并或部署。
+
+### Review
+
+当前 `main`/GitHub main 为 `1a4b6652f49c412145d12812fa02820ba0a80991`；接力文档 `docs/handoffs/REMOTE_LONG_STAGE_20261023.md`。Obsidian 五篇主笔记按逐篇 DryRun/checkpoint 更新，交接文档已镜像。远端 `c2c_a7f2` 已核对工作区并给出“精确包接收与有界消费闭环”的文件级方案，见交接文档第五节；Jovi 已授权本轮范围和限仓库 GitHub 插件。网页项目指令保存后已重新打开核对；远端 PR53 固定候选 SHA 已收到。根目录 `git diff --check` 通过；本地未改业务代码或部署。Hub revision 查询 WinError 10061，未生成事件或冒报成功。
+
+PR53 首轮候选 `bdf3dd0` 已在 `E:\project\ETF-Fund-Analysis\.local\c2c-a7f2-acceptance-20261023` 精确检出，tree `a00e620...`。本地五个后端相关测试文件 exit 0、Vue 210/210、类型、构建、compileall、静态 JS 和 diff check PASS。独立审查找到固定代大序列和主动 reload 复用旧 GET 两项 P2，已送远端同一任务继续修复。远端 CI：audit-platforms/postdeploy-ci PASS；workspace-ci 的依赖安全门 FAIL，后续前端/浏览器 SKIPPED；全量 ci 已 FAIL，两项容量滚动测试本地独立复现。详细收据：`docs/audits/PR53_LOCAL_ACCEPTANCE_20261024.md`。
+
+远端后继 `850c007` 先补两项 P2 回归，再以 `f89b3826b637df95e0310a5fdb2a36e21912f9b8` 修复；隔离树曾检出此 SHA/tree `309bb523b5c8d793e8f15b05a51bdae66d707e6d`。本地相关后端测试 exit0、`query.test.ts` 8/8、类型检查与增量 diff check PASS；当时容量滚动两例仍失败，随后由 `fdaf542` 修复。未合并或部署。
+
+最新远端 `fdaf5426585d64800dbff60656797cd75306f19e`/tree `6c2450558b2f862e4fc5fbd6929a1999c6ae7d33` 已将容量合成夹具与明确回收断言补齐。隔离树同 SHA 本地八后端模块149/149、Vue218/218、typecheck/build、受控认证 Playwright1/1、compileall/静态JS/diff检查通过；完整本地 pytest 两次执行中断，不记 PASS。GitHub 同 SHA 完整 ci、audit-platforms、postdeploy-ci 成功；workspace-ci 因既有依赖安全门 FAIL，前端/浏览器 CI 跳过。PR53仍 Draft，未合并或部署，正式结论和界限见 `docs/audits/PR53_LOCAL_ACCEPTANCE_20261024.md`。
+
+## 2026-10-14 主分支整理（Jovi授权）
+
+- [x] 分支与脏工作树盘点；隔离整合树接收a2adee5，原Owner保留。
+- [x] 整合有效源码/未推修复与接收端候选，审查旧分支重复/替代关系；Owner市场上下文追加亦已纳入。
+- [x] 全量与针对性验证，更新真实当前卡点与状态。
+- [x] PR46合main，根目录已快进对齐；19份缓存改可回滚归档（删除被自动审批拦截）。
+
+结果：docs/audits/MAIN_CONSOLIDATION_20261014.md。源码整合不表示部署/许可/PIT/OOS/手机或所有云端写入退休完成。
+
+执行计划：tasks/plans/2026-10-14-main-consolidation.md；生产部署、数据和算法资格不随整合晋升。
 
 最终目标与全部阶段任务保留在[总路线](../docs/PROJECT_MASTER_ROADMAP.md)和[进度台账](../docs/PROJECT_PROGRESS.json)；本文件只列当前交付及尚未完成的关键门槛。
 
@@ -23,3 +237,586 @@
 - [ ] 方向形成后按总路线安排S4补缺与S5–S7价值顺序，不因一次修复扩大范围。
 
 资格保持UNKNOWN、actionable=false、calibration_status=not_calibrated；自动交易和运行时激活保持关闭。未修改业务数据或历史Git提交。
+# Owner-authorized local execution with remote review —2026-10-11
+Jovi explicitly authorizes local code implementation/tests; webGPT reviews actual fixed GitHub source and decides next stages. Previous receive-only rule replaced for this stage. Root/other AI work preserved; independent codex/local-execution-20261011 from e722ad5. No live providers, private data, production deployment or automatic trading here.
+- [x] Isolate source and clarify single writer to remote Chat.
+- [x] Failure-first sector evidence cutoff/mock/unit/source/freshness contract repair; old core/sector contract summary blocking.
+- [x] Disabled shadow local compute/export + bounded content-addressed atomic sync + scoped HMAC auth + expiry/replay/order gates + Windows scheduling implementation.
+- [x] Primary-source open-source assessment and existing-code reuse mapping; preserve licenses.
+- [x] Independent review and affected regression/static/frontend checks; inspect aggregate diff. Final fullf514 backend1851 PASS/23 SKIP/0 FAIL;198 Vue and exact PR-event CI workflows PASS.
+- [x] Commit phased actual source; GitHub PR45 delivery; webpage review accepts disabled1d boundary, no deploy recommendation.
+- [x] Publish final consolidated test receipt and fixed-SHA receiver instructions after final full test result.
+- [ ] Separately qualify long-lived scheduled jobs, public staging HTTPS and real provider/data rights before production cutover.
+Current tests frome722 baseline are55backend+197frontend PASS, not reused as new candidate result. Source transport6908544 is docs-only and not merged here.
+
+Review: fixed implementationf514a6e/treeba18dbfe, owner state preserved; one-time Windows offline task and actual local TLS/restart replay proof passed. Full120 affected backend and198 Vue passed, full1595 backend1825/23 recorded by exact identity. Detailed result boundaries and preserved failures: docs/audits/LOCAL_COMPUTE_IMPLEMENTATION_20261011.md. New architecture remains default disabled, Mock-only,1d-only; no production claim.
+
+## 2026-10-15 一期发布继续执行（本地决策）
+
+Jovi已明确暂不使用不可用网页GPT，由本地独立复审和执行。保护原目录、F盘原库、生产账户持仓与回滚资产；不伪造网页批准或资格。
+
+- [x] 固定1d6739a中间源码：后端2134通过/23跳过、Vue205/类型/构建、真实Chrome隔离Mock7通过；旧失败保留。
+- [x] 独立只读交叉复审未发现新增P0/P1；34只实际展示投影低于16MiB，原数据不搬云端。
+- [x] 真实全量抓取复现新阻断：34/34日线成功，但夜间报价全部仅因20分钟实时窗partial；未导出/上传，退出1证据保留。
+- [ ] 失败优先补closed-session-input-v1：显式private闭市研究、verified交易日和本次完整同日收盘数据；不把报价标实时，不放行任意required partial。
+- [ ] 最终完整/专项/精确CI通过，重新冻结SHA/tree，独立复审并ff-only合main。
+- [ ] 新一致备份完成CRC/hash、精确源码层镜像验证、独立store预装并受控切换，失败回滚原16链。
+- [ ] 真本地计算→HMAC公网回执→同代消费核验，迁移原有任务到固定源码/单写者，正常登录与两真实交易日观察独立记录。
+
+## 2026-10-16 无损展示数字编码
+
+- [x] RED：15项安全整数/负零/布尔/非整数边界、字段与K线保留、规范化后哈希及预算回归先失败。
+- [x] 最小parts编码与显式版本；15项专项、104项组合、compileall/Node/diff检查通过，独立只读复审PASS，冻结提交。
+- [ ] 仅从ab84真实输入与9dd派生结果导出新SHA包，校验34覆盖、16MiB、integrity、隐私空态；不上传。
+
+Review: 仅展示JSON数字编码变化，负零、布尔及非整数保留；数据字段/图层/公式/预算不变。真实包另行验收，尚未上传/激活；Hub revision查询因WinError10061失败，未冒报成功或自动重试。
+
+## 2026-10-16 本机优先一期实际发布
+
+- [x] R1–R11修复/负例/回归；PR48合main并快进根目录，固定运行9fe/tree7f321。
+- [x] 最终全量2241通过/23跳过、104聚焦、Vue205/类型/构建及7组精确CI绿。
+- [x] Jovi免本轮网页GPT复审，本地工程复审通过。
+- [x] 新一致备份校验、398发布哈希及不可变镜像；v4切换9fe/image93d/schemaf0，原配置绑定核对通过。
+- [x] 已有自有任务仅迁移Action，原Principal/8triggers/Settings保留；手动真实执行LastResult0，canonical F新采集→派生→导出均9fe→签名HTTPS accepted新代1792087932590。
+- [x] API容器内只读Reader验证进程同代/时点/hash、同步域预算、健康/资源、匿名登录边界通过；本地真实34包浏览器QA证据独立保留。
+- [x] 14研究表短窗exact/INSERT/UPDATE/DELETE/heap/total bytes差分全零；只记短窗，不冒两交易日。
+- [ ] 首要：约6分38秒运行与最密5分钟slots协调、job ledger/漏slot恢复；自然触发及两个真实交易日验收。
+- [ ] 正常认证用户/私有持仓人工验收，手机/DPR2/标签叠字/不等价价格专项，7–14日soak。
+- [ ] 云盘约1.13GB（十进制）且旧原始数据保留：另行审计容量/保留规划，不能称容量已解决。
+- [ ] 权限/许可/PIT/OOS/校准独立补证，持续UNKNOWN/actionable=false/not_calibrated。
+- [ ] Hub NOT_SENT（Win10061）恢复后按原契约处理，不能伪造已发送。
+
+评审：实际本机到签名公网接收及运行Reader链路已跑通；普通认证网页、自然调度、多日及数据/策略资格分别待验收。旧v3失败回滚和首次本地因配置计划暂停的失败均保留，不能改成PASS。完整收据docs/audits/PHASE1_RELEASE_20261016.md。
+
+# 2026-10-16 cadence recovery
+
+- [x] Verify current source, clean Owner tree, real Windows action and runtime baseline.
+- [x] Define scoped execution/acceptance contract in docs/plans/2026-10-16-cadence-recovery.md.
+- [x] Deliver persistent slot/job ledger, latest-slot recovery and same-package upload replay.
+- [x] Deliver verified settled-base fast updates without changing numerical or qualification contracts.
+- [x] Test dispatcher and preview owned Windows migration/rollback; native disabled probe restored from saved XML, actual task unchanged.
+- [ ] Complete exact-source tests, independent review and webpage GPT review.
+- [ ] Controlled deployment and actual local task verification.
+- [ ] Arrange two verified trading-day slot/latency/cloud-zero-growth observation; report pending until observed.
+
+
+## 2026-10-26 定时数据—决策—网站—邮件只读排障
+
+范围：先检查与报告，不修改业务代码、调度、数据或发送邮件；基线 E 根 7b3a575，固定生产者 dcffa8e，网站 v1.0.12。
+
+- [x] 核当前版本、实际 Windows 触发器与今天退出码。
+- [x] 对账本机 slots/attempts/jobs、原始行情与决策时点。
+- [x] 读回服务器默认批次与接收/请求证据，定位上传失败边界。
+- [x] 查明 AI/邮件实现及可得投递证据；邮件来自 mail.grokbot.com，外部任务当前启停尚未取得。
+- [x] 输出原因、修复优先级和端到端验收合同，独立复核。
+
+Review：只读排查及独立复核完成，证据交叉检查与 git diff --check 通过；未运行新代码测试。网站停盘中批次、日终报价合同/快槽时效/AI邮件归属缺口详见 docs/audits/DAILY_PIPELINE_GAP_20261026.md。Windows Result=0 不能代表全链路成功。Hub revision 查询本次 WinError10061，未发送，不自动重试；未改代码/任务/生产数据，未发送邮件。
+
+
+## 2026-10-26 每日完整链路修复计划
+
+计划：`tasks/plans/2026-10-26-daily-pipeline-repair.md`。仅计划，尚未授权本轮新代码/运行切换。
+
+- [x] 现场证据、当前源码与既有能力映射。
+- [x] 独立复核full/base复用、下游报价污染风险、邮件唯一owner及故障隔离。
+- [x] 冻结P0–P4范围、失败优先测试、同SHA验收与无损回滚合同。
+- [ ] P0 持久错误/分项耗时/全天状态。
+- [ ] P1 完整同日结算研究依据、输入选择与网站发布。
+- [ ] P2 快槽性能、有效窗与同包恢复。
+- [ ] P3 唯一邮件任务、同批AI解释、投递与缺席状态。
+- [ ] P4 精确CI/独立及网页复审、受控发布、同批收件与两交易日自然验收。
+
+Review：本轮只写计划与任务记录；命令均为未来验收要求，无新代码测试/发布/发信声明。保留上一轮报告与其他Agent工作。Hub连接拒绝未上报。
+
+Review：Jovi 已授权本次检查、按价值整合与指定临时快照清理；运行代码的独立缺口不随此项整理宣布修复。子 Agent 使用 gpt-6.1-terra / max，父 Agent 负责最终复核与变更。
+
+Review：审计结论及隔离复现见 `docs/audits/SETTLED_TEST_CLOCK_REVIEW_20261028.md`。原 `6442c7e` 有内部输入信任及历史背景截止边界缺口，未合入本分支；尚无其外部 HTTP 可利用或生产污染的证据。
+
+## 2026-10-29 审计收尾：诊断耗时可见性 + 沪深300 占比研究设计（Jovi 要求新分支完成）
+
+- [x] 从 origin/main `f7993b4` 新建隔离工作树 `E:\worktrees\etf-audit-completion-20261028`（分支 `codex/audit-completion-20261028`），不改动其他 Agent 的工作树与分支。
+- [x] 稳定性报告每个槽位新增 `diagnostic_phases`（阶段、状态、耗时、观测数、首失败分类），只做测量，不参与 PASS/FAIL 判定。
+- [x] 失败优先测试：外来源、负耗时、NaN、未知状态的行被忽略；已恢复的失败仍可见但不改变交付状态。
+- [x] 聚焦测试 `test_local_stability.py` 50 项通过。
+- [x] 沪深300 头部基金市值/流通市值比例：实测现有 Provider 无指数自由流通市值分母，只提交研究设计与数据准入门槛，不实现伪计算。
+- [x] 数据源选型：Jovi 决定不付费，首期走零凭证前瞻采集（中证官方成分 + 东财全市场快照 + 场内基金净值快照），Tushare 2000 积分仅作为将来免费攒够后的回填升级；“头部”= 全部跟踪沪深300 的 ETF，分子两种口径都做。见 `tasks/plans/2026-10-29-hs300-ratio-data-source-selection.md`。
+- [x] 全量 pytest（退出码 0，进度 100%，含跳过项）、compileall 与 node --check 通过。
+- [ ] 本地提交后推送分支，PR/复审通过后再合并。
+
+Review：本轮只改本地稳定性报告的测量字段并新增研究设计文档，不改指标公式、信号权重、仓位阈值、Provider 或生产数据库；资格保持 UNKNOWN、actionable=false、not_calibrated。设计文档见 `tasks/plans/2026-10-28-hs300-passive-ratio-research.md`。
+
+## 2026-10-29 沪深300 占比 Phase 1（零凭证前瞻快照，Jovi 批准“执行吧”）
+
+- [x] 白名单新增 `index_stock_cons_csindex`、`fund_etf_fund_daily_em`。
+- [x] Provider 新能力：`fetch_index_constituents`、`fetch_stock_float_market_caps`、`fetch_etf_nav_snapshot`、`fetch_etf_catalog`；AKShare 实现、Composite 转调、其余默认 `CapabilityUnavailable`。
+- [x] 表 `hs300_passive_ratio_snapshots` + 迁移 `b7c8d9e0f1a2`（down_revision `f0e1d2c3b4a5`）；临时库 upgrade → downgrade → upgrade 通过，列/索引核对一致。
+- [x] `Hs300RatioService`：研究写守卫、Mock 拒绝、冻结清单只读、两种分子口径、收盘后且当日快照校验、成分 100% 覆盖、比例越界拒绝、质量哈希幂等 upsert；恒 `actionable=false`、`changes_grade=false`、`qualification=UNKNOWN`、`not_calibrated`。
+- [x] 任务注册 `refresh_hs300_ratio`（不并入 `full_pipeline`）。
+- [x] `config/hs300_etf_universe.json` 以 `status=provisional` 占位；`scripts/derive_hs300_etf_universe.py` 供 Jovi 本机派生并 `--confirm --owner` 冻结。
+- [x] 新增 `backend/tests/test_hs300_passive_ratio.py` 19 项通过；聚焦回归 67 项通过；compileall、node --check 通过。
+- [x] 新增只读研究 API `GET /api/workspace/hs300-ratio` 与测试 `test_hs300_ratio_api.py`。
+- [x] 前端市场总览增加研究卡片与测试 `overview-context.test.ts`；保持 `research_only=true`、`actionable=false`。
+- [x] 全量 `pytest -q` 通过（2026-10-29，两次基线对照后确认 green，`PYTEST_EXIT=0`）；`compileall`、`node --check`、ruff 通过。
+- [x] 全量首轮暴露 `test_multi_user_ownership` 两项红测：基线 `f7993b4` 全量 green，本分支新增的 1 条 TaskRun 把 bootstrap 的 20 条窗口顶满，而这两项用 `datetime.now(UTC)` 建行、SQLite 丢偏移量后按墙钟排序落后 8 小时。已改为按应用时钟（`settings.timezone`）打戳，断言不变。
+- [x] 独立评审补强：单位净值逐只拒绝 `nav_date > as_of`（`fund_nav_future`）、成分名单日期晚于估值日拒绝（`constituent_date_after_as_of`）、收盘价复用 `data_contract.row_units_verified` 并要求质量哈希（`fund_close_unqualified`）、结果补 `observation_kind`/`observed_at`。先写 7 项失败测试再实现，现 25 项全过。
+- [ ] 仍待决策：本轮是否补一个只读 API/页面入口（当前表只写不读）。
+- [ ] Jovi 在本机（可访问东财）运行派生脚本，逐只核对后冻结清单。
+- [ ] 推送分支后开 PR，复审通过再合并（未获 PR 授权前不自动开）。
+
+Review：新增均为只读取数能力与独立研究快照表，不改指标公式、信号权重、仓位阈值和市场门控；不写生产数据库，不启用自动交易；资格保持 UNKNOWN、actionable=false、not_calibrated。
+- [x] 网页复审反馈补强（2026-10-30）：actions_api 校验 computed_at 时间必须为当日盘后（>=15:00）才标记 same_day_post_close_snapshot，否则标记 research_snapshot；补齐空表 no_snapshot、local_bundle 未发布、零网络/零写库断言；前端补测两项不可用状态展示。
+- [x] 网页复审二次补强（2026-10-30）：统一盘后收盘时间判定至 SETTLEMENT_CUTOFF (15:15)；test_hs300_ratio_api 引入 SQLAlchemy before_execute 拦截器验证零写库并对比行状态全字段、拦截外部网络与 Provider refresh 调用；测试 15:14:59/15:15:00 临界点。
+
+## 2026-10-30 生产切换前核验
+
+- [x] 核对目标 main、现有服务健康、定时生产者身份及数据库备份完整性。
+- [x] 找到六份旧配置候选并校验复制；组合配置哈希未匹配运行容器记录，隔离容器已验证哈希比对方法。
+- [x] 备份容器记录中仍存在的 16 份 Compose 文件并逐份核对 SHA-256；未复制环境文件。
+- [x] 在隔离空 PostgreSQL 16 复现：目标迁移完成后，旧镜像的原 Alembic 启动命令因未知 revision 失败；没有接触生产数据库。
+- [x] 在隔离空库确认新表为空时 downgrade 后旧镜像可启动；降级删除新表，不能推断真实数据可安全回退。
+- [ ] 恢复或在隔离环境验证可回滚的完整 Compose 配置和镜像。
+- [ ] 将固定 CI 镜像产物保存到允许目录并验证镜像身份。
+- [ ] 在隔离数据库上验证迁移和旧版回退；处理上次输出到工具记录中的同步凭据。
+- [ ] 完成生产切换并验证 API、worker、scheduler、身份和展示包。
+
+Review：生产尚未切换。上次清理已删除部分回滚配置与旧镜像；本轮发现并保留证据。详细记录见 `E:\Claude_allow\Download\ETF-deploy-recovery-20261030\DEPLOY_PREFLIGHT.md`。
+
+## 2026-10-30 继续恢复生产回滚和部署（Jovi 授权）
+
+- [x] 复核线上服务、目标提交及已有备份，保留当前容器和镜像。
+- [x] 隔离复现：保留目标迁移文件时，旧版可在含合成持仓和新表数据的数据库启动；确认旧版启动仍有清理副作用。
+- [x] 找到两份历史配置候选并隔离暂存，保持对来源和生产等价性的区分。
+- [ ] 找回可验证的配置链，或验证保留原容器的完整替代回滚路径。
+- [ ] 取得并核验目标 CI 镜像；如不可用，评估固定源码离线构建及镜像专属测试的证据与限制。
+- [x] 在无网络隔离 PostgreSQL 中恢复真实备份，核验恢复流哈希、目标迁移及旧 API 启动和重启；仅比较选定表的行数，不声称所有字段未变。
+- [x] 在合成库验证只读旧容器的条件降级路径，以及非空、序列、权限、注释、失败和并发负例；确认实验脚本存在并发序列配置竞态，尚非生产回滚工具。
+- [ ] 继续核实真实展示包、worker 和 scheduler 的迁移及回退兼容性，并处理上次工具记录中的同步凭据暴露。
+- [ ] 满足回滚和部署门槛后，切换并验收 API、worker、scheduler、展示包与身份。
+
+Review：隔离试验不等同生产回滚；未删除现有容器、数据库、归档或其他项目资产。目标 CI 镜像仍未落地，四份历史配置与旧启动脚本仍缺；生产仍为旧版本。GitHub 元数据显示仓库公开，与先前记录不一致，未修改可见性。
+
+## 2026-10-30 继续自主恢复与部署（Jovi 授权）
+
+- [x] 复核当前 main、线上健康及已有备份/隔离演练证据。
+- [ ] 自主取得固定 CI 镜像到允许的 E 盘目录，校验压缩包、内部归档、源码身份及镜像身份。
+- [ ] 找回或重建可核验的生产配置，保留旧容器、挂载、数据及凭据。
+- [ ] 修复并在隔离环境验证完整的回滚入口、失败保护和目标迁移兼容性。
+- [ ] 满足生产门槛后备份并部署，核对镜像、API、worker、scheduler、展示包及回滚，失败立即回退。
+
+Review：部署仅在凭据不暴露、配置与回滚可证实、目标镜像验证通过后执行；禁止清理受保护资产。
+
+## 2026-10-31 生产切换完成（Jovi 授权"验证通过后部署上线"）
+
+- [x] 按运行容器观测规格重建独立 Compose 项目，逐项核对命令/用户/挂载/安全选项/健康检查/端口一致，应用环境变量摘要一致。
+- [x] 修复 .env 与线上实际值漂移（APP_VERSION、MARKET_PROVIDER、REGISTRATION_ENABLED、SCHEDULER_ENABLED），生成器改为取线上真值并拒绝密钥同类偏差。
+- [x] 建立并验证只读挂载目标迁移文件的旧镜像回滚路径（真实备份副本上 b7 库健康启动，45 表与新表数据保留）。
+- [x] 以同一 Dockerfile 与同一源码树重建镜像，复跑 CI 镜像检查（迁移、health、workspace_image_smoke、alembic check、只读研究接口契约），并固定 akshare==1.20.2 复跑数据源测试。
+- [x] 切换前新备份发布并独立校验；服务器 8 份历史备份与 11:48 备份保留；旧容器仅停止。
+- [x] 生产切到 8cceba1 镜像，数据库升到 b7c8d9e0f1a2，API/worker 健康，未认证 401，账户/收藏/持仓行数不变。
+- [ ] 待处理：仓库公开可见性与既往记录不一致；同步凭据轮换；SMTP 配置与真实投递；.env 漂移修正；pyproject 依赖固定决策；HS300 清单冻结与占比任务排期。
+
+Review：收据见 docs/handoffs/PRODUCTION_DEPLOYMENT_20261031.md。演练期间在 1.8 GiB 内存服务器上并行副本恢复与两套栈触发系统 OOM，波及同机 star-photo 容器（已自愈 healthy），是本机处置失误，后续禁止此类并行。
+
+## 2026-11-06 深度项目审计与策略落地评估
+
+- [x] 完成 STATUS/HANDOFF/路线图/验证清单/策略代码/相关测试与两次指定聊天深读。
+- [x] 结论：发布链路已基本闭环，生产自然运行和科学策略资格仍未闭环。
+- [x] 结论：八族策略已接入运行链，但回测口径不一致，不能称为已封版买卖策略。
+- [x] 针对性测试 39 项通过；compileall 与 Node 语法检查通过；全量 pytest 未运行。
+
+Review：当前应优先完成真实 PIT 14:30 数据与供应商/许可确认、同口径策略回放、purged walk-forward + pristine holdout、事件驱动约束回测、至少 20 个交易日 shadow run、人工批准，以及生产自然链路/登录/手机/SMTP验收。保持 UNKNOWN/actionable=false/not_calibrated。
+
+## 2026-11-15 ZCode 会话：B 档切换完成 + 伪影修复 + 清理（待周一自然交付）
+
+**已完成：**
+- 身份链第 6 条已登记（df340e3/9efe8845，approved 2026-11-15）；ECS env 三件套与生产任务 pin 同步切到 df340e3；门禁 approved。
+- integrate 分支新增 df340e3：冻结公式哈希平台无关化（CRLF 归一）、structure_decision 重冻结（us-markets 合并遗漏）、replay 原子写 Windows 兼容、archive symlink Windows skip —— Windows 全量两处伪影清零（61 passed + 1 skip）。
+- ECS 清理完成：85%→77%，保留现行栈+上一代栈+最近 2 备份。
+- 6442c7e（时钟解耦）审阅结论：编排层已由 research_input.base 驱动，服务层下沉改动当前不显化（槽全在 16:00 后）；基于旧 main 有冲突风险 → 建议原状保留，未来若加"09:00 前上一 session"槽再吸收。
+
+**待办（周一 11-16 优先）：**
+1. 周一自然槽（14:55–17:40）应交付首个 df340e3 包（34/34 + US 卡片真数据）——若未交付，检查 api 日志与 attempts 表。
+2. 交付成功后：integrate 分支补登记表 append 提交 → 合并 integrate/us-markets-20261114 到 main（owner 已批"B 后一次合并"）。
+3. 方案 A（周末空窗改合同：非交易日映射上一交易日）= 新会话新阶段，合同版本升级 + 失败测试先行。
+4. 登录态浏览器验收：结构三列有值 + 美股卡片数据（owner）。
+
+**回滚（B 档）：** ECS env 三件套指回 98ba055/9efe8845 + 重启（登记表 append-only，旧条目仍在）；任务 pin 指回 etf-live-98ba055 工作树 + --expected-sha 98ba055（XML 备份在 F:\ETF_Data\ETF-Fund-Analysis\state\）。
+
+## 2026-11-15 Antigravity 阶段：首个 df340e3 生产展示包闭环验收
+
+**已完成：**
+1. **快照就位与验证**：解压并核验权威快照数据至 `F:\ETF_Data\ETF-Fund-Analysis\state\us-markets-snapshot\`，包含完整 3 组 6 系列美股研究快照（`us_markets_research_snapshot.json`）、历史 CSV（`us_markets_research_history.csv`）及来源审计（`us_markets_research_source_audit.json`）。
+2. **本地全量计算与导出**：以已登记生产者身份 `df340e3fbbc64dac7b5d9429dadeb1108ebf3604` / 配置 hash `9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b` 成功生成本地展示包 `bundle_1794722204253.json`。
+3. **服务端接收回执**：成功向 ECS 生产服务器（`https://etf.joviluma.com/api/shadow/sync`）投递该包，取得 accepted 回执：
+   - `bundle_id`: `b90469607b54b757363b8188f83f760127015e50b9a46b9b6ec2edc16cda1bda`
+   - `sequence`: 1794722204253
+   - 生产环境 `latest.json` 已实时切至该包。
+4. **服务器 Reader 消费验证**：在生产容器 `etf-deploy-129840e-api-1` 内调用 `_local_reader` 实测：
+   - 34 只 A 股 ETF 行情与威科夫、道氏、ATR 结构三列完整输出。
+   - 美股研究 3 组（美股 CPO/光模块、美股存储、美股指数）及全部 6 个序列完整可用，`available: true`，数据截止日 `as_of: 2026-11-13`。
+   - 前端代码包已内含对应组件（`UsMarkets-BcDLofKZ.js`、`UsMarketsResearchCard-BTNS1upd.js`）。
+5. **合规边界锁定**：严格维持 `research_only=true`、`actionable=false`、`calibration_status=not_calibrated`，零自动交易、无券商连接；策略邮件槽（11:40/14:30/14:45）不受研究模块影响。
+6. **Hub 报告记录**：通过 `bound_report.py` 向 Codex Project Hub 提交事件 `3734d805-210a-4230-82d4-0970ead46dc9`（revision 34 接收）。
+
+**待办（周一 11-16 观察）：**
+1. 用户在浏览器端登录后即可正常查看美股研究页及总览卡片。
+2. 周一首个交易日自然槽启动时，观察 Windows 自然定时任务自动化调度。
+3. 待周一自然调度首包稳定后，在适当节点合并 `integrate/us-markets-20261114` 至 `main`。
+
+## 2026-11-15 生产变更：模型 API 通道受控启用（用户明确授权）
+- **背景**：用户在网站前端管理页核验时发现模型 API 通道提示管理员尚未启用。
+- **操作**：
+  1. 在 ECS 宿主机私有目录 /opt/china-fund-decision/ai-key/ 创建合规主密钥 master.key（权限 0700/0600，属主 10001:10001 ppuser）。
+  2. 备份生产 Compose 配置为 
+ew.yml.bak_20261115_ai_enable。
+  3. 更新 
+ew.yml：挂载 /opt/china-fund-decision/ai-key:/var/lib/etf-private/ai:ro，注入 WORKSPACE_AI_API_ENABLED=true 与 WORKSPACE_AI_KEY_FILE=/var/lib/etf-private/ai/master.key。
+  4. 重启生产容器并通过健康检查：pi-1 (healthy), worker-1 (healthy), scheduler-1 (Up)。
+  5. 实测 i_profiles.capabilities() 返回 vailable: true、locked_reason: null，允许域名 pi.deepseek.com 与 pi.openai.com。
+  6. 宿主机同机其他容器（jourvolt, medbox, star-photo 等）运行正常未受波及。
+
+## 2026-11-19 生产部署 main（e542273）
+- `deploy-e542273` 切流成功：api/worker healthy、公网 200、页面读取 34 只、线上 index-CC4X85TY.js 与本地 main 构建一致。
+- 切流前备份 `fund_pre_e542273_cutover_20261118_233617.dump`（TOC 463 校验通过）；旧项目 `etf-deploy-eb259ee` 容器停止保留可回滚。
+- 收据：`docs/audits/PRODUCTION_DEPLOYMENT_RECEIPT_20261119.md`。
+
+## 2026-11-18 ETF 分支合并（业主拍板后执行）
+- 决策：研究标注合入 main；显示修复用 1827e79（两条 diff 相同只合其一）；structure-v1 Phase B1 暂不进 main；已含 main 的 5 条分支暂不删除。
+- 合并：1578e1a（trade-signal + 收据）→ 5575395（UI 显示修复 1827e79），已推送 origin/main（5964c22..5575395）。
+- 验证：vitest 33 文件/270 用例、vue-tsc、vite build、pytest 全量 exit 0。
+- 生产：仍运行 deploy-eb259ee（研究标注版本）；显示修复尚未部署生产，待业主确认。ETF 群公告 #26；hub revision 37。
+
+## 2026-11-17 规划：B 加权买卖因子引擎（B-c 软约束 + B-III 演进）【规划待执行，未开工】
+
+> 经 /grill-me 与 Jovi 逐点确认的完整规划。A 部分已实现，B 部分待执行。数据/链路现状见本 section 的「链路核账」。
+
+### 目标
+用现成的六类指标（MACD/KDJ/RSI/威科夫结构/道氏趋势/ATR 波动）在窄区间内随历史 IC 缓慢加权更新，合成 0-100 综合买卖强度分 `trade_score`，映射成「可加/观望/可减」买卖档位并叠加到 K 线；全程 `research_only=true / actionable=false / not_calibrated`，达标才允许「转正」。
+
+### 已确认决策（Jovi 拍板）
+- **B-c 更新哲学**：软约束自适应——权重仅在窄区间（默认基线 ±20%）内随历史 IC 缓慢摆动，总权归一，全程不标 calibrated；自动累积 IC 记录，达到样本+walk-forward 门槛才可转正。
+- **B-III 产物流向**：先做前端研究标注买卖点（B-I，今天就有）+ 每天累积历史信号事件（B-II，为转正攒证据）。
+- **B-X 权重存储**：版本化 JSON 配置（新权重+版本号+IC 证据哈希，幂等写盘，可审计可回滚）。
+- **B-P 落地顺序**：先前端读现有 bundle 数据现算画买卖点；B-Q（bundle 携带 trade_score、服务器也展示）作后续演进。
+- **不用 GPU**：34 只×百根K线的因子加权+IC 是 CPU 秒级纯数学，4070S 不参与初始阶段。
+
+### 已有基础（代码核实，勿重复造）
+- 35 因子值已算好：`backend/app/utils/feature_store.build_feature_frame`（含 macd_norm/kdj_j/rsi14/atr_pct/volume_ratio/obv_slope/mfi14/cmf20/adx14/cci20/wr14/roc12/rsrs_zscore/rps20/60/120/chip_concentration）
+- IC 评估引擎已存在：`backend/app/services/factor_analysis_service.py` 的 `factor_metric()`（IC/rank_IC/ICIR/spread/turnover），定位已是「diagnostic_only_not_strategy_promotion / UNKNOWN / walk-forward required」
+- 前端结构因子标签已有：`frontend/src/lib/format.ts` 的 `wyckoffLabel/dowLabel/atrRiskLabel`
+- 固定启发式权重已有：`signal_center_service.py` 的 sector_weights / heat(0.5/0.3/0.2) / coefficient
+- **缺口（B 要新建的）**：1) 六类指标→trade_score 综合因子与窄区间加权；2) 权重随 IC 软约束更新的闭环（评估结果→更新版本化 JSON）；3) 买卖档位映射+阈值；4) 历史信号事件累积序列；5) 与现有 19:07 计算链的每日调度捆绑。
+
+### 链路核账（2026-11-17 实测）
+- 本地 19:07 生成 34 只决策 bundle（含五期限预测），当日 19:11 已 accepted 并落盘服务器 `/app/.local/display-v113-a0d52e4/`。
+- 服务器生产配置 `workspace_research_source=local_bundle`，页面读该磁盘 bundle；`LocalDisplayReader.read_overview()` 实测返回 34 只、`generated_at=2026-11-17T11:07:57Z`。
+- 结论：数据→决策→服务器→页面链路通；`decision_board_snapshots` 等 PostgreSQL 老表停在 10 月与本页面无关（非本链路数据源）。34/34 标记 `stale/unverified/research_only/actionable=false` 是公开源的诚实设计，非故障。
+- 邮件推送仍缺 SMTP 配置（CONFIG_REQUIRED），按 Jovi 指示搁置。
+
+### 待执行任务（开工时逐条勾选）
+- [x] **(B 前奏 A)** 前端历史买卖点标注（P2-3 折衷）：历史段读 bars[].indicators 的 MACD/KDJ/RSI/ATR_pct 逐K线画买卖箭头；当前最新一根叠加威科夫/道氏/ATR 结构的 trade_score 锚点（structure_v1 作为 prop 传入 EtfChart）；结构因子自 B-II 起逐日累积。纯展示不动 bundle 契约。
+- [x] (A-1) 基线触发规则 v0：买点(超卖金叉/超卖) + 卖点(超买见顶/死叉/TD9) + ATR p95 警示，research_only
+- [x] (A-2) `frontend/src/lib/tradeSignal.ts`：signalSeries/classifyBar/tradeScore（六因子加权 0-100）
+- [x] (A-3) chartAdapter 注册 tradeSignalPoint + tradeAnchorText overlay，历史 K 线买卖箭头 + 当前端锚点
+- [x] (A-4) EtfChart 默认叠加 signalSeries；Detail.vue 传 structure_v1 算 tradeScore 锚点
+- [x] (A-5) 验证：258 全量测试过 + vue-tsc 干净 + vite build 成功 + 真实 bundle 数据信号量合理（~7买/15卖/34只）
+- [x] (A-6) 生产验证：公网 200；新容器 api/worker healthy；页面读取 34 只；线上 chunk 含 tradeSignalPoint（浏览器目检待 Jovi 自行登录确认）
+- [x] (A-7) 提交/受控部署：分支 feature/trade-signal-annotations-20261118（eb259ee）；镜像 deploy-eb259ee；cutover 成功，旧容器保留可回滚；收据 docs/audits/PRODUCTION_DEPLOYMENT_RECEIPT_20261118.md
+- [ ] (B-1) 设计 trade_score 合成与归一化（六类子分→0-100）【A 已完成基线 v0，B-c 演进遗留】
+- [ ] (B-2) 版本化权重 JSON 方案 + 幂等写盘 + 审计哈希
+- [ ] (B-3) 软约束自适应：权重在 ±20%/总权归一内随 IC 更新（B-c）
+- [ ] (B-4) 买卖档位（可加/观望/可减）映射 + 阈值
+- [ ] (B-5) 历史信号事件每日累积序列（B-II 证据，含 walk-forward 门槛判定）
+- [ ] (B-6) 每日调度与现有 19:07 计算链捆绑
+- [ ] (B 门禁) 全程 research_only/not_calibrated 标注；任何转正需双审查+人工批准 + walk-forward 报告
+- [ ] (B-Q 后续) bundle 携带 trade_score，服务器页面同步展示
+
+## 2026-11-26 ETF 故障恢复
+
+- [x] 对账正式档位、必需任务、产包与网站受理回执。
+- [x] 用合成时钟复验生产者候选及结算边界。
+- [x] 复现邮件 slim 遗漏，恢复结构字段，核对渲染入口并拒绝异日 sidecar。
+- [x] 分别记录 17:40 结算、18:00 通知、部署身份和证据缺口。
+- [x] 收齐候选全量离线回归结果。
+- [ ] 全量门禁通过后提交并走独立评审。
+- [ ] 恢复目标日行情覆盖，绑定生产者、接收端和发件器版本。
+- [ ] 验收同档正式产包、网站受理与读回、PNG/CID、发送前 MIME 和邮箱回执。
+
+### 复核
+
+- 11 月 26 日账本共 12 档、21 次尝试，运行版本均为 `e5e2df0`。15 次基底校验失败，6 次必需的 `refresh_bars` 失败或部分完成。当天零导出、零网站受理回执。最新留存受理为 11 月 25 日 11:40，序列 `1795578389889`。
+- 产包用同一个合成时钟在 `e5e2df0` 复现失败，在 `29fe6e3` 验证通过。跨 15:15 或清单交易日错配会拒绝写入。邮件修复已写回项目，三列渲染和异日 sidecar 阻断已通过回归。测试与候选差异在项目内的 `.delivery-validation/etf-incident-20261126-29fe6e3/`。
+- 候选 83 项通过，主项目邮件回归 8 项通过，Python 编译和 JS 语法检查通过。合成邮件实际渲染 4 张 PNG，与 4 个 HTML CID 和 4 个本地 MIME 图片一一对应。正式发件器的预发送 MIME 和 Gmail 原件仍缺。
+- 候选全量回归 3098 通过、25 跳过、1 失败，退出码 1。硬超时测试在全量耗时 5.47 秒，超过 5 秒断言，候选和未改动的 `29fe6e3` 单跑均通过。全量门禁待通过。Hub 读取 revision 被拒绝连接，未取得上报版本。
+- 17:40 两次尝试的 bars 均完成 34/34，随后基底校验失败。18:00 预览验证只接同日 17:40 的完整受理包，错槽和错日只生成未就绪状态，重复触发无新通知。正式通知启用和投递仍缺回执。Grok Bot 会话状态缺正式基线。
+- 本地运行目录检出 `29fe6e3`。正式计划任务、接收端容器和 Grok 发件器的已加载版本待核。尚缺 `39e9370` 提交对象。生产恢复验收待签发。
+- 邮件变更记录见 [ETF-20261126-01](../docs/变更记录/ETF-20261126-01.md)。
+
+### 后续发布与正式验收
+
+- [x] Jovi 已授权按同版全量通过、具备回滚和下一自然档验收的条件部署。
+- [x] 核 Windows 排程与网站接收端当前绑定。排程及生产者目录均为 `29fe6e3`，网站接收容器配置的生产者版本同为 `29fe6e3`，接收镜像为 `deploy-e542273`。
+- [ ] 取 jjdot 的原始 Git 对象 `39e9370fdc34bc368df8f91d732b6d150f3eff90`，在项目内复核父提交和全量测试。
+- [x] 查既有备用行情入口及目标日样本，复验缺数据时拒绝发布。
+- [ ] 复验各自然档全部标的的当日覆盖。东财样本请求失败，腾讯两个公开样本盘后有目标日日线和量额，FTShare 探测限流。
+- [x] 备份并校验排程、账本、研究库和网站数据库。现用接收镜像保留。
+- [ ] 切换并核生产者与接收端版本一致。
+- [ ] 核下一自然 11:40 同批行情、产包、网站受理和邮件；独立验收 17:40 结算和 18:00 通知。
+
+### 发布准备复核
+
+- Windows 排程仍为 Ready，下一触发为北京时间 2026-11-27 11:38:38。网站健康接口实测 200，三个运行容器接收版本一致。jjdot 已读私聊，当前仓库和网站宿主 Git 均尚无该提交对象。
+- 行情覆盖和重试回归 39 项通过。现场样本确认腾讯的目标日数据后来可取，正式全量覆盖和时点须按自然档复核。
+- 本机备份见 `.delivery-validation/release-20261126-20261126-221308/`，排程 XML 已读回核对，两份 SQLite 已通过 quick_check 和 SHA-256。网站 PostgreSQL 备份位于 `/opt/china-fund-decision/backups/etf-release-20261126-HUKksX/pre-cutover.dump`，约 444 MB，TOC 463 项，SHA-256 校验通过。
+- 生产部署待原始对象及同版全量门禁。本轮 Hub 仍拒绝连接，未上报。
+
+### 本轮修复和复验范围
+
+- [x] 复现并修复邮件闸门缺项和类型错误，正式策略档需要 G1–G7 明确通过。
+- [x] 把行情 SDK 子进程启动计入超时预算，真实 Windows 进程回收断言保持并通过专项测试。
+- [ ] 合并已验证的邮件、行情 SDK 和产包修复，固定候选来源后执行同版全量门禁。
+- [ ] 对齐发布的生产者、网站接收版本和发件器，再按自然档独立验收。
+
+现候选树为 `dce5eee5ea0e50e3f7c6c4e33438a2cf33357ac8`，基底 `29fe6e3`。第一次全量因独立审阅发现收盘复核的损坏闸门文件可能被误判通过而中断。复审确认后，专项 113 项通过，Python 编译和 JS 语法检查通过。新候选全量退出 0，3113 通过、25 跳过，超时回收用例在全量耗时 0.281 秒。源文件哈希、差异和全量收据在 `.delivery-validation/etf-release-20261126-rc2/`。
+
+独立审阅发现腾讯调用的另一种位置参数兼容风险。正式排程对应 Python 环境中已安装的 AKShare 使用 `params=` 关键字，走现有目标日缓存刷新和有界重试路径。目标日日线和完整量额仍需当档验证，覆盖门槛保留。
+
+已按完整 SHA 向官方 Git 仓取 `39e9370`，返回无该对象。jjdot 已读两次请求，当前未见交接回复。待原件或替代基底授权。Hub 新阶段读取 revision 仍拒绝连接。
+
+### 正式发布候选
+
+- [x] Jovi 已授权使用基于现行生产 `29fe6e3` 的独立修复。
+- [x] 固定独立 Git 提交并复验精确提交的全量、编译、语法与邮件合成链。
+- [x] 推送短期分支并创建 PR。
+- [ ] 收齐 GitHub CI 与独立 PR 审阅，确认正式邮件运行目录的更新和回滚入口。
+- [ ] 核对回滚文件和现有配置，按已授权窗口切换。
+- [ ] 核对下一自然档的行情、网站受理、同批邮件，并分别核 17:40 和 18:00。
+
+发布提交 `a9c0abe0425dece1bc8eeeffcf3b00b3c1612e30` 已推送，使用 [PR #72](https://github.com/Jovifei/ETF-Fund-Analysis/pull/72) 审阅。精确提交验证为 3113 项通过、25 项跳过、零失败和退出码 0。专项 113 项通过，Python 编译、JS 语法、4 张 PNG/CID/本地 MIME、两份邮件脚本的提交绑定及打包校验均通过。正式 Box 运行目录更新与回滚入口待确认。发送任务不做手工补寄。网站 Compose 的现行服务配置哈希与三只容器一致。当前身份登记须等新提交在自然档产生合格批次。本轮 Hub 仍拒绝连接。
+
+### 浏览器门禁复验
+
+- [x] 在 PR 的合并基线上复现旧界面定位，修正浏览器测试实际入口，保留原业务断言。
+- [x] Vite 构建、类型检查、前端单测 270 项、浏览器冒烟 44 项、登录 6 项和响应式 18 项均通过。
+- [x] 按独立复核意见恢复个人中心的原验证入口，登录全套 6 项通过。
+- [x] 预览 Windows 排程切换，候选路径和提交替换可逆，其余动作参数逐字还原。实机排程仍为 Ready，现场保持两条触发器。
+- [ ] 收齐 GitHub 对 PR 新头及主干合并结果的检查与独立评审。
+
+浏览器修复提交为 `bae21328ef36b613dff289b7a7df2cc7c6da7d9f`，基于合并提交 `85e25fe`。登录测试复核提交 `0f4bbb2fd519f5e8e6e379c6798a7c498c8d7dc9` 已推送到同一 PR。Windows 生产者候选仍用已独立复验的 `a9c0abe`，邮件采用同一候选的两份脚本打包。当前正式 11:40 首档计划于北京时间 2026-11-27 11:38:38 触发。验收须分别登记当日 34/34 行情与同批包、网站受理和读回、PNG/CID/正式 MIME 与 Gmail 送达，并单列 17:40 结算和 18:00 通知。
+
+### 按 Obsidian 指南补验发布前门禁
+
+- [x] 核 PR `0f4bbb2` 四组 CI 全绿。构建取 GitHub 合并提交 `f128f9e`，与 PR 头的源文件树一致。
+- [x] 现网只读验证 HTTP 跳转、TLS 和关键安全响应头。Edge 44 项，Firefox 和 WebKit 引擎各 12 项通过。
+- [x] 隔离弱网复现首屏超标。总览约 39.77 秒，详情约 4.36 秒。总览接口返回约 7 MB，含两份整行数据和详情专用 K 线及支撑压力证据。
+- [x] 为矩阵轻量读取和静态压缩先写失败回归。修复后专项验证普通接口、历史收盘和 Range。
+- [x] 本地使用实际网络限速与 4 倍 CPU 降速复验 LCP、CLS 和交互，总览与详情均达到指南阈值。
+- [x] 性能候选通过类型检查和构建、Vitest 270 项、Chrome 全套 68 项，Edge、Firefox、WebKit 各通过 16 项核心流程。
+- [x] 性能候选后端全量退出 0，3115 项通过、27 项跳过、零失败。
+- [x] 性能候选新一轮远端四组检查均通过，包含生产镜像构建、隔离冒烟和产物导出。
+- [ ] 确认正式发件器入口、同批合格自然行情和回滚条件后安装。
+
+gzip 后合成矩阵传输约 42 KB。默认完整响应和按批详情仍提供原字段。一次实际施加弱网和 4 倍 CPU 降速的本地复验中，总览及详情 LCP 都约 1.45 秒，CLS 分别为 0.084 和 0。该次详情交互样本为 208 毫秒，超过指南 200 毫秒门槛。优化图表重复尺寸计算后继续复验。
+
+移除图表进入／退出大窗的重复尺寸计算后，同样施加 150 毫秒延迟、1.6 Mbps 下载与 4 倍 CPU 降速。总览 LCP 1.51 秒、CLS 0、最长交互 32 毫秒，详情 LCP 1.30 秒、CLS 0.039、最长交互 144 毫秒。收据在 `.delivery-validation/etf-release-20261126-ci/web-performance-0f4bbb2-r9/`。本地全量 `web-release-verification/backend-full.xml`，同目录保留受测差异及退出码。
+
+本地性能提交 `63a5d1761e7071108ffd5114e0fe99f23a6dc2a9` 已推送到 [PR #72](https://github.com/Jovifei/ETF-Fund-Analysis/pull/72)，源码树 `71e21905330c5792f4d1303845b7f41a39ca730a`。提交前已核受测差异字节一致。新头的 `ci`、`workspace-ci`、`audit-platforms`、`postdeploy-ci` 已触发。生产排程最近读回仍是 `29fe6e3`、Ready，回滚 XML 校验一致。
+
+干净提交 `63a5d17` 用相同的实际弱网配置复测，LCP 为总览 1.73 秒、详情 1.41 秒。两页 CLS 为 0，交互样本分别为 32 和 192 毫秒。收据在 `.delivery-validation/etf-release-20261126-ci/web-performance-0f4bbb2-commit-63a5d17/`。
+
+GitHub 四组检查对 `63a5d17` 全部通过。CI 实际检出 GitHub 合并提交 `5e11caf5e1ff35c8f4067f995dfb476c11fcc2c9`，其源码树与本地一致。[镜像构建、冒烟和产物](https://github.com/Jovifei/ETF-Fund-Analysis/actions/runs/45870220741) 均通过，产物 ZIP 的 SHA-256 为 `1e661c28ebf234adbd7381dcc5d5f1b00ea0a3d4ef62a5d6e890064f8465ff96`。
+
+生产待放行。正式 Box 发件器的更新和回滚入口仍待确认，下一自然档要核同交易日新候选的合格行情并按流程登记生产者身份。11:40 同批产包、网站受理和读回、正式 MIME 和邮箱原件均待验。17:40 结算与 18:00 通知分别验收。Safari 及微信内置浏览器仅有相邻引擎覆盖，真机流程待核。
+
+## 2026-11-27 自然档与正式发件器验收
+
+- [x] 只读核对正式 Windows 计划、当前产包引用和网站接收容器。
+- [x] 对照签字 Word 原件和交接记录，确认 ETF Bot 父例程发送、Box 渲染。验证 Gmail 只读查询。
+- [x] 在项目内以两个固定源码版本演练两份渲染脚本的更新、校验失败时拒绝切换、回滚。
+- [ ] 核对正式 11:40 例程与 Box 实例的绑定、现场脚本校验值、升级和回滚入口。
+- [ ] 11:40 自然首档，以同一批次核实 34/34 合格行情、产包、网站受理和读回、G1–G7、PNG/CID、实际发送前 MIME、Gmail 原件。
+- [ ] 17:40 结算，以当日 settled 会话核实 34/34、结算包和网站受理。
+- [ ] 18:00 通知，分别核实正式机制是否启用，以及是否从当天 17:40 同批实际送达。
+- [ ] 对照发布测试、生产者登记和回滚证据，确定安装是否满足条件。
+
+本轮仅观测自然运行。11:40 首档的 Windows 预定触发为北京时间 11:38:38。Gmail 例程观察包含自然延迟，使用当日日期及正式槽，并以批次身份关联。部署实机的计算入口与网站接收器当前绑定生产者 `29fe6e3520d83cbd9a2b33e71cd86e21c16ef550`。签字 Word 原件 `06 ETF.docx` 的 SHA-256 为 `091aa25c779a6294e31393f67163c3e1cec858571360decd3104d04d332233e6`。当前 Box 管理绑定待补，计划内不补发、不使用旧包、不改自然调度。
+
+08:52 预检。网站接收容器运行中，读回的默认指针仍生成于 11 月 25 日 11:45:55，今天交易档尚未触发。离线升级和回滚逐字校验了来自两个固定提交的两份渲染脚本，缺文件和文件哈希偏差都阻断了切换，回滚读回与基线一致。证据在 `.delivery-validation/etf-natural-20261127/mail-rehearsal/receipt.json`。账本观察器以 SQLite `mode=ro` 和 `query_only` 运行，按指定交易日和档位关联。Gmail 原件 CID 检查的合成用例覆盖匹配、缺图、空图、重复 Content-ID 和错误批次序号。待从正式 Bot 例程确认 Box 实例绑定、现场文件哈希和管理入口后，才有现场更新与回滚证据。
+
+Jovi 已授权自行选择管理者。本轮由 Codex 管版本和回滚，沿用同一正式发信入口。Grok Bot 官方管理路径为 Bot 详情 → Routines → 对应例程。该产品的 Bot 共用账号下的持久云电脑。本机当前没有可打开的 Grok Bot 窗口或应用项，项目历史记录与官方管理路径可用于定位，正式例程的当前实例、文件版本和连接器类型仍待读取。现场回滚须先保存现行脚本及例程引用，再使用已验证的两个文件校验值切换版本，失败恢复保存的引用和文件。保留旧链路的停用与新链路启用证据，才能进行单发件器切换。参考 [Grok Bot 例程管理](https://docs.x.ai/grok-bot/skills-routines-and-automations) 和 [云电脑说明](https://docs.x.ai/grok-bot/computer-and-apps)。
+
+### 11:40 首档
+
+- 11:40:03 认领 attempt `a1f5feea40484839b7f9c166e8975187`，运行 `29fe6e3`。快速基底校验失败后同一 attempt 转全量。检查时基底仍为 11 月 25 日、旧生产者身份，无法作为当前快速基底。
+- 同一次自然运行中，当日午间行情 run `22a44632301846d1a1f0e600a7433b9a` 实取、入库及覆盖均为 34/34。包内 34 条来源同日、时间戳核验且非 mock，详情诚实标注午休时段的非实时观察。34/34 日线阶段使用已结算的 11 月 26 日作为日线基底。
+- 包序列 `1795751203341`、bundle ID `074634bd0288e7d2cefd6e7813e21f183c65b5ab651a46c57d412a4bb5f70a89`。本机 outbox 与导出清单匹配。网站 11:51:18 返回同批 `accepted`，默认读回 34 条、未过期、无 mock。收件包规范化字节的 SHA-256 与本机按同规则计算一致。
+- 11:52 在 Gmail 的同档窗口尚无邮件。正式例程发送前的 G1–G7、PNG/CID 清单、MIME 和 Gmail 原件待核。
+
+11:58:52 Gmail 实际收到了 11:40 的「数据未就绪」通知。已核原始 RFC MIME，类型为 multipart/alternative，1 个 HTML、0 个 CID、0 个内嵌 PNG，邮件无当批 bundle ID 或序列。通知报告 G7 的 Windows 桌面连接断开，未取得所需输入。在网站 11:51:18 已受理的前提下，故障区间收敛至发件方获取与核验输入。实际 Box 的 G1–G7 记录、渲染产物与正式发送前 MIME 仍未取得，现有通知不足以判断正式正文在封装阶段是否会丢图。
+
+进一步查到已安装的 Grok Bot 由 Windows 的 grokbot 协议注册，二进制存在、当前未运行。计划在午间窗口结束后打开原有客户端，核该设备和正式例程的只读状态。只使用现有登录与权限，不运行例程 Test、不恢复旧批发送。
+
+### 正式邮件运行位置和 G7 恢复
+
+- 用 Windows 现有已签名 Grok Bot 客户端进入 ETF Bot。11:40、14:30、14:45 三条正式例程均启用。其「Bot 的电脑」在查看时处于运行中。交接记录中的 Box 是该链的持久云电脑，渲染路径为 `/workspace/etf_slot/email_render/`，用户连接的 Gmail 由正式父例程发信。当前两份脚本的现场校验值及运行时挂载仍待读回。
+- 正式 11:40 报告记录 11:41:19–11:58:13 做了 9 次只读连接探测，均未连上 Jovi，因此 G1–G6、午间 G4 和网站受理也未被例程核验。11:58 的 Gmail 未就绪通知与报告匹配。
+- 午间窗口结束后启动既有桌面应用，设备管理读回「Jovi · 当前在线」。未更改本地执行权限、例程指令或发送开关。下一次用 14:30 自然档核验桌面恢复后是否能完成实际取包、渲染和投递。
+- 管理端入口已实见 ETF Bot → 对话详情 → 动态 → 对应例程的「编辑」和「暂停」。更新脚本须先在同一云电脑读回现行文件并校验备份，更新两份文件后复核运行引用和校验值。回滚恢复已备份文件及原例程引用。此现场备份及切换仍未实施。
+- 12:26 本机未注册项目通知脚本对应的计划任务；已展开核对 ETF Bot 与主 Grok Bot 的例程。界面有 18:00 左右板块观察和 17:30 研究摘要，未发现与 17:40 结算批次绑定的正式 18:00 通知例程。晚上另核实实际送达。
+
+## 2026-11-28 第三段补验与只读取证
+
+- [x] 已读取 NEXT-PROMPT.md 与第一、第二段回执，核对当前生产源码仍为 29fe6e3。
+- [x] 已核原始 C 提交 39e9370fdc34bc368df8f91d732b6d150f3eff90 的本机及远端可用性。本机对象缺失，GitHub 返回 422，旧下载 bare 仓库为 0 对象。
+- [x] B 版隔离测试已执行并保留 stdout、退出码 -1。基础 Python 标准库缺失后测试受污染，停在 92%，没有完整 JUnit，不记为源码测试结论。临时产物位于 `E:\AI_Tools\Codex\tmp\etf-stage3-20261128-1039`。
+- [x] 原始 C 对象补验由 Jovi 明确取消，改以当前最新版修复，不再等待或手抄该提交。
+- [x] 只读核对 18:00 通知的设计、发送方、启用条件和本机留存：源码支持同日 17:40，未查到本机通知任务绑定，启用及真实送达未知。
+- [x] 只读核对 11 月 27 日 14:30 上传：自然 attempt 为 DELIVERED，同批 receipt accepted；现存 16:23 TimeoutError 属于另一序列。HMAC／nonce 均缺事发请求证据，未改鉴权算法。
+- [x] 第三段回执已整理为待提交交付物；追加时校验原前两段，提交后在原回执补实际提交与树身份。
+
+Orca CLI 按本机技能入口解析为 orca，当前命令不可用。既有回执与实时仓库继续作为本轮证据来源。
+
+### 11 月 28 日业主调整为修复当前最新版
+
+Jovi 已明确取消等待 39e9370，改以当前仓库最新版修复。基线为本机最新候选 63a5d1761e7071108ffd5114e0fe99f23a6dc2a9。B 版隔离全量继续作为对照；截图中的 Box 试发仍为待批准状态。
+
+- [x] 核现有最新版、当前主目录差异及生产工作树身份。
+- [x] 逐字备份主目录 9 个未提交文件，在 `修复/ETF-20261128-仓库修复` 吸收最新版 27 个干净路径，保留文档分类。
+- [x] 核 837 个业务源码／测试文件与项目内隔离副本字节一致；修复通知槽透传／消费范围及过期／损坏积压阻断。新增反例先失败，修复后专项 60 项通过，独立静态审阅无阻断项。
+- [x] 主项目后端完整 3127 通过、25 跳过；项目内同字节副本前端完整 273、六组浏览器 122 通过，编译／语法／类型／构建通过。
+- [x] 完成共享虚拟环境授权修复，python/pythonw 及原生入口额外 73 项通过；测试后安装本机前端 43 个文件，首页 568 字节及 SHA 与构建一致。
+- [x] 18:00／401 证据、变更编号 ETF-20261128-01、错误记录、源码校验和回退均已准备为本地提交交付物；实际提交身份记入第三段回执。
+- [ ] Muse 独立复核、Box 正式发件器的缺图工单及已核验交易日自然档仍须另行验收；17:40 与 18:00 分开，不补发或使用旧包。
+
+11 月 28 日运行环境故障：项目 `.venv` 指向的基础 Python 缺少 `encodings`，新进程无法启动。完整测试通过后按 Jovi 单独授权重绑定到工具目录 Python 3.13.13，原配置已字节备份；正式任务下次启动将使用该运行时，本轮未触发任务。原生入口 73 项及 python/pythonw 检查通过。导航修复后前端重新完整验证 273 项，六组浏览器 122 项通过；当前业务清单 837 文件，后端源码与完整测试时保持一致。
+
+本轮复核：实际执行、合成验证、本机安装与现场采用分别记录。B 对照没有完整 JUnit，C 获取被业主取消；不作 B/C 同对象对比。Box 邮件原件和自然档未核，不能将本机通过写成正式邮件已修复。项目 Hub 首次 revision 读取返回 WinError 10061，已停止自动重试，尚未上报。
+
+## 2026-11-28 正式图文邮件与 18:00 通知续修
+
+Jovi 已批准把上一轮修复、测试证据和待验事项更新到 ETF 项目知识库，并继续修复 Box 缺图及 18:00 通知，验收通过后再部署。不补发、不使用旧包。起点为 `5434c35`，所有本机工作仍在主项目目录；保留单一正式发件入口。
+
+- [x] 核准现有 ETF 知识库目录／页面及三类目标，追加上一轮实测与明确未核项，读回验证。
+- [ ] 核正式 Box 实例、三档例程、实际发送实现和缺图工单当前执行状态，先排除同项并行写入。
+- [ ] 核 17:40→18:00 的正式归属及部署／启用绑定，区分 Box 图文邮件与可选本机纯文本 SMTP。
+- [x] 本地通知 status 生成前去重已做最小修复、回退及独立审阅；两个不可变批次、拒绝重试、盘中正反边界合成回归通过。
+- [ ] 固定实际 Box 候选及回退，补齐同批 PNG／CID／MIME、缺图阻断、唯一意图及结算隔离回归。
+- [ ] 必需验证通过后部署相同候选，保留实际采用身份；真实试信仅在取得适用的明确发信授权后执行。
+- [ ] 回读实际邮件原件并记录结果，已核验交易日自然档另验，不以合成或本机安装替代现场结果。
+
+本阶段继续使用 ponytail：触达范围先核发件调用者、渲染与封装、例程／通知绑定、测试夹具、配置和回滚入口；不改策略公式或扩大收件范围。Orca CLI 当前不可用，未重装或切换账号。
+
+阶段内复核：正式例程“编辑”实际预填 Bot 聊天草稿，尚未发送；已请求针对只读导出的外发消息授权。ETF Bot／主 Bot 完整例程列表未见 18:00 结算，尚不能排除其他执行方。打开 Box 屏幕使 UI 自动唤醒，未取得控制权或运行访客命令。Bot 历史去附件自述仅作线索，实际文件与发件器仍待取证。
+
+本机独立缺陷：status 与 eod／late 的 kind 去重分离会让晚到包另建通知；三个反例先失败后做一行业务修复。独立审阅后补强为两个不可变批次、逐批摘要资格、明确拒绝原载荷重试及盘中正反边界，专项 64 项通过；最终完整后端 3133 项通过、25 项跳过、0 失败／错误，退出码 0，三个修改源码／测试文件前后字节一致。此前主动中断的全量不作通过。正式待验集中于 docs/handoffs/ETF_MAIL_ACCEPTANCE_20261128.md；本轮未修改生产源码、例程、计划或真实邮件。
+
+阶段复核：本地候选可提交留存；Box 正式发件入口和 18:00 启用绑定未闭环，不部署。测试平台／可选依赖的 25 项跳过明示，前端没有改动，沿用父提交的已固定证据。安装前隔离验收与安装后自然档分开，不能以未来收件形成循环门槛。Hub 当前 revision 再次因 WinError 10061 失败，保留 hub-pending-facts.json，未伪造上报；外部桥未使用。本轮剩余风险是实际 Box 实现／并行执行者／回退未知、发送前原件能力未核、真实收件和自然档尚未验收。
+
+## 2026-11-28 本机运行与上线准备核验
+
+Jovi 明确取消向 ETF Bot 发送消息，要求确保项目正常运行并确认全面测试及上线准备。停止此前待授权的 Bot 导出路线，不再催该授权。现有部署授权及不补发、不使用旧包的约束保留；本地发布准备不依赖发送 Bot 消息，实际未核功能仍如实列出。
+
+- [x] 当前 `5850470`、干净工作区、最终 JUnit／退出码／源码校验值已现场读回：3133 通过、25 跳过、0 失败。
+- [x] 隔离测试配置与 SQLite，真实 Uvicorn／ASGI 生命周期及现有 HTTP 冒烟通过；所有数据、缓存和日志在获准工具目录，不读取 dotenv，不启动任务或外部取数。
+- [x] 检查本机镜像工具、实际部署入口和回退门禁；源码打包预检 906 文件、前端 43 文件与此前通过构建相同，发布清单及自校验生成器已准备。
+- [x] 留存运行证据、源文件校验及上线未核项；本轮文档提交后按实际 HEAD 生成归档与清单，成功状态及实际哈希在工具目录 package-receipt.json，不把本地通过写成生产已经恢复。
+
+ponytail 范围：读取应用启动调用、配置与数据库生命周期、现有 HTTP 冒烟和发布清单；仅在工具目录写隔离验证／打包辅助文件，项目内只更新计划、教训、操作记录与交接。业务代码保持 `5850470` 的已测试字节；发现启动失败再补针对性反例与最小修复。
+
+复核：第一次启动的页面断言失败来自测试未开现有 UI 开关，补齐后通过；没有改应用默认值。Docker 两个本地命名管道均不可达，未构建或验证镜像；实际生产身份、main CI、备份回退、Box 及 18:00 正式投递均保留未验，不切生产、不补发或使用旧包。Hub 本轮 revision 返回 10061，记录原始错误并停止自动重试。发布准备产物在工具目录生成，与文档提交绑定并核业务路径与 `5850470` 一致；不重复全量测试，也不把 25 项跳过说成通过。
+
+归档生成器已实跑通过：906 源文件逐项 Git blob／CRC 校验、43 前端文件逐项既有验收哈希／CRC 校验。工具的 Windows 归档换行、清单路径分隔符两项错误已修，未放宽内容断言，细节记入 OPERATIONS。发布清单仍缺镜像运行依赖及 digest。最终文档提交后按新 HEAD 再固定当前准备包，旧原型及失败证据保留。
+
+## 2026-11-28 按知识库网页指南验收
+
+Jovi 要求按知识库 `软件发布前测试指南` 测试网站，判断是否达到合并、部署和安装条件。已完整读取 00 通用总纲及 02 PC+H5 指南；以 `3983186` 为起点，不向 ETF Bot 发消息、不补发、不用旧包。指南是验收依据，示例的安装、证书、线上压测命令不是额外操作授权。
+
+- [x] 固定源码、指南版本及已有测试身份，完整读指南并建立适用范围；内部只读审阅账号安全覆盖与合并门禁。
+- [x] 按页面闭环／异常输入／账号隔离／上传边界复验现有网站测试，对缺失的高风险场景补最少必要检查并修复真实缺陷。
+- [x] 串行执行 Chrome、Edge、Firefox、WebKit 及断点／触控检查；区分浏览器仿真和 Safari／微信真机。
+- [x] 完成受限条件下的本地性能与并发测试、安全头／缓存／SourceMap 检查；有权威公网来源时只做少量匿名只读核验。
+- [x] 对每个指南清单项标通过、失败、未验或不适用，明确 P0/P1、CI／生产差距；修复后回归，更新证据、维护记录与交接再给合并／部署结论。
+
+ponytail 范围：现有 frontend 单元／E2E、登录及账户 API、上传与错误处理、Web 中间件、构建及响应式样式；优先复用。仅在测试发现可复现缺陷时修改相关 callers／tests／fixtures／config，不改策略或生产；构建、报告、浏览器配置、临时数据库与辅助脚本只写本轮工具目录。正式站不压测、不登入、不读取凭据，不安装系统抓包根证书。
+
+### 11 月 29 日并发失败后的最小修复重规划
+
+完整后端首轮最终 3141 通过／25 跳过；前端 273、四引擎矩阵 280、最终指南正控 8 通过。性能实验核心 LCP／CLS／INP 达标，但 30 VU 出现 50.19% 失败与约 10 秒 P95，服务日志定位 QueuePool 在 async 鉴权依赖中的同步等待；不是生产故障定责。暂停原放行判定，先固定证据，缩小到这个阻断项，不同时重构 UI。TBT 797–1125ms 是额外实验目标未过（指南未规定 TBT 数字），无障碍和 favicon 404 另记待修，不冒充核心 INP 失败。
+
+- [x] 新增稳定活性反例：阻塞同步鉴权时，独立 heartbeat 必须在释放前返回；原实现稳定失败，保留红证据。
+- [x] 圈定 callers／配置／测试：require_private_access 的引用均为 Depends，无手动 await；改同步依赖让 FastAPI 在线程池执行，原身份／CSRF／会员检查不变，不增加连接池。
+- [x] 独立只读审阅、鉴权／越权专项、修复后完整后端回归与源码身份固定。
+- [x] 四引擎正式账号工作流复验、同一修复候选的移动指标及 30 VU 实验复验。
+- [x] 更新本阶段指南矩阵、操作教训、知识库与回退；验收未全绿，候选和证据留存，未提交／合并／安装／部署。
+
+### 2026-11-29 继续修复性能与无障碍
+
+Jovi 明确要求完成剩余修复后再全面测试，通过后提交、合并部署。沿用主目录与未提交候选；15 项既有改动已字节备份，7 项已测源码哈希现场匹配。临时数据、输出和缓存限于 `E:\AI_Tools\Codex\tmp\etf-perf-20261129-01`，不补发、不使用正式旧包。规划使用可核实的 Codex with ChatGPT；当前连接校验失败不阻塞本地工作，Magpie Flash 仅接收必要材料，候选及结果由本地复核。
+
+- [ ] 固定基底、旧候选和验收数据，定位接口调用／SQL／CPU／序列化耗时及首屏长任务，先建立失败基准。
+- [ ] 最小修复接口瓶颈，保留用户隔离、generation／as_of、字段和指标口径；补对应反例与等价性检查。
+- [ ] 修复首屏 TBT、ARIA 语义／名称与颜色对比度，处理缺失图标；补与真实页面相关的检查。
+- [ ] 固定最终源码及产物，运行后端完整、前端完整、四引擎、移动指标和相同 30 VU 验收；记录失败及跳过项，全部复核后才提交。
+- [ ] 完成实际 CI／部署身份／镜像／PostgreSQL／回退和正式投递必要验收，符合门禁后合并部署；自然档按同批独立核对，17:40 和 18:00 分开。
+
+ponytail 范围：workspace API／read_model／candle_periods／chart 与调用者；Overview／决策矩阵／卡片及样式；pytest、Vue 单元、Playwright 和性能夹具。无关策略、发布阈值、生产配置和真实数据不改。CodeGraph 本仓未初始化，使用针对性源码检索补足；不为索引扫描全仓或触碰凭据。
+
+### 2026-11-29 性能与无障碍修复中间复核
+
+- 已完成首轮剖析：SQL 执行很短，旧图表逐格提取指标及热读取重复计算占主要 CPU；完整公开快照每请求解码约 7.7MB，30 VU 尚待最终复验。
+- 已先红后绿：21 字段逐值等价及嵌套缓存隔离、历史／配置修订失效；SR 身份读取不再重算指标，谱系校验保留；纯图表研究缓存完整输入键及周期隔离。
+- 已先红后绿：公开 overview 仅缓存不可变 JSON bytes，每请求重读最新完整 JSON／元数据，原读取合同复用；同 ID 修订、未来阻断、策略变化、theme／horizon 和调用者改写隔离通过。持仓、自选、会话不入缓存，鉴权和功能校验仍逐请求执行。
+- 前端筛选 pressed 状态、可访问名称／Space、页脚颜色与 favicon 已修改；2 份相关单测 19 项通过。图表原因／自选键盘不会误导航；离屏布局优化正在真实浏览器测量。
+- 证据根：`E:\AI_Tools\Codex\tmp\etf-perf-20261129-01`；所有当前结果为未提交源码候选，不替代最终同版全套、CI、镜像／回退与正式自然档验收。GLM Flash 只作无工具方案审阅；DeepSeek Flash 调用 HTTP 401，未采用其结果；ChatGPT 项目连接校验失败，未向其发送项目内容。
+
+### 验收未放行后的接续项
+
+- [ ] 定位并改善同一 30 VU 实验的响应延迟：当前 908 次全部 200，但总 P95 3161.08ms，图表端点 P95 3553.63ms；先做调用／SQL／CPU 剖析，保留用户隔离、generation／as_of 同批与真实显示内容，不以旧批次或改实验门槛凑结果。
+- [ ] 处理额外 TBT 668.52–1114.47ms 及筛选组 ARIA、卡片可见标签／名称、页脚对比度和 favicon 404，按实际修改补最少必要反例，再固定候选复验。
+- [ ] 补实际 Safari／微信、账号政策适用边界与公网压缩验收；仍需相同提交 CI、镜像／PostgreSQL 沙盘、正式部署身份／备份回退／监控，正式 Box 缺图与 18:00 绑定另验。全部达到放行条件后再提交／发布，不补发、不使用旧包。
+
+阶段复核：按知识库 00／02 指南验收并修复同步鉴权阻塞事件循环。最终原生后端 3140 通过／27 跳过，鉴权专项 88 通过／1 跳过、修复后四引擎账号 24 及刷新／离线／搜索 12 通过；前端 273 与本阶段完整浏览器矩阵 280 保留对应版本边界。同条件 30 VU 错误率 0.00%、P95 3161.08ms，超过本轮 500ms 目标；额外 TBT／无障碍及生产门禁仍未完成，本轮未提交、合并或部署。详见 [ETF-20261128-04](../docs/变更记录/ETF-20261128-04.md)。检查完成不代表所有放行项通过；正式测试／备份恢复／部署身份和 Box 投递仍欠证，额外 TBT、无障碍及共享夹具逆序隔离列待修。
+
+## 2026-12-05 ETF 研究结果阅读顺序
+
+- [x] 固定主干 705002a，读取独立审核 c2c_e5a7，确认首页、手机、详情与既有 tests 的契约。
+- [x] 先复现展示缺口，再实现同批筛选、可见原因和详情摘要。
+- [x] 运行前端完整单测、类型检查、构建和隔离无头浏览器，归档未验证的实际生产项。
+- [x] 交付网页候选。生产者、自然任务与部署按知识库交接。
+
+复核记录见 [ETF-20261205-01](../docs/变更记录/ETF-20261205-01.md)。
+# 阶段 1 开工单 ETF-20261206-02
+
+- [x] Jovi 批准 SIG-01 至 SIG-05 的处置和阶段 1 的三个修复与既有回归。权限负例用隔离账号，普通账号及常用手机留阶段 3。首次合格受理、17:50:00 算超时，留阶段 2 落地。
+- [x] 本机根为 `E:/project/ETF-Fund-Analysis`。远端主干 `705002a`。网页 `c26ab25 / 4cc9b6797d2bd95fbff9f4d82e2ca0e9e939d02c`，后端 `53ef606 / d1cdc409c75ddb326a0ea8a694b2aaf66a528495`。四个重叠文件选后端，组合基线树 `6583f7b66fd0e371b73aebb4987456d622c2a084`。独立候选以共同主干为父，原始候选保留审阅沿革。
+- [x] B-01。在 `scripts/inspect_accepted_factors.py` 及其专项，先复现类目存在而数值缺失，再验无字段、null、布尔、字符串、非有限、零与负值。逐只诊断与原包评级/理由/完整性对照；错/缩短生产者、错配置/范围/日期/代次、Mock、篡改拒绝。
+- [x] B-02。在 `indicator_state.py`、`signal_grade_service.py` 和评级测试，先验缺全部或任一前值，再验相等后下穿、真实下穿、持续低于、MACD 共触发、结构调整和历史读回。同一冻结输入双跑，档位与判定漂移为零。
+- [x] W-01。在 `decisionSummary.ts` 与相关单测、受控浏览器，先复现默认窄屏缺过期标识。验新包旧行、跨日、同日结算证据、历史、未知时间、缺数和 Mock。标的及研究入口沿用原路由。
+- [x] S1-05。回归原搜索、详情、同批及价口径、自选、本人持仓、匿名和错账号、登录登出及迟到响应、重复写入。完整验证留存 JUnit、前端报告和记录。
+- [ ] S1-06。冻结候选、从原「基金决策」收书面复审。Jovi 接收候选及阶段 1 核验。阶段 3 真机签收单独登记。
+
+### 阶段 1 本机复核
+
+后端红测 13 项失败，前端红测 2 项失败。定向后端 214 项、权限及图表和结构复验 75 项、前端全量 359 项通过。120,960 组评级与 362,880 次结构调整的结果完全一致。隔离浏览器认证 7 项、响应布局 18 项、常规全套 50 项已通过。全量后端和原会话复审使用候选的固定收据。
+
+## 2026-12-06 阶段 2 本机任务稳定
+
+- [x] S2-01 冻结 12 槽、15 次尝试及来源摘要，缺证据的原受理、库存和自然触发保留未知。
+- [x] S2-04 修正首次合格受理及结算严格边界，兼容读回旧版。
+- [x] S2-02 区分来源和库内覆盖，复验已知缺口合成负例及事务护栏。
+- [x] S2-03 定位且修复公开详情中的重复持仓读取，记录投影子阶段。
+- [x] S2-05 完成 21 组隔离用例索引，核对事件夹具与重试状态。
+- [ ] 固定候选的成对性能、完整后端测试、同提交 CI 和独立复审回执随交付登记。
+- [ ] 后续阶段有单独授权后验证正式任务采用和自然触发。普通账号与实体手机由 Jovi 签收。
+
+复核记录见 [ETF-20261206-03](../docs/变更记录/ETF-20261206-03.md)。历史结算已见迟到 162.060141 秒。同期约 123 秒间隔缺原始分段归因，按未知保留。
+
+## 2026-12-07 S3-01A 组合工程候选
+
+- [x] Jovi 确认 S3-01A，只组合并验收候选。
+- [x] 核共同基线、两个精确父提交及三个文档冲突，联合作业不切换业主工作树。
+- [x] 后端、前端、浏览器、21 组与 9 对回放的联合回归已完成，固定候选及验证证据。
+- [ ] 同 SHA CI 和原会话独立复审回执随交付登记。
+- [ ] 正式采用、两个真实交易日、普通账号和实体手机留待 Jovi 确认。
+
+阶段 3 组合验收见 [ETF-20261207-01](../docs/变更记录/ETF-20261207-01.md)。

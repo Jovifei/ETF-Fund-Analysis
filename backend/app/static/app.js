@@ -104,8 +104,39 @@ const DECISION_GROUPS = Object.freeze(['可加仓', '可入场', '可试探', '�
 const DECISION_COLUMNS = Object.freeze([
   ['instrument', '标的'], ['theme', '分类'], ['today', '今日'], ['previous_day_delta', '较昨日'], ['week_1', '近1周'],
   ['volume', '量能'], ['ma', '均线'], ['macd', 'MACD'], ['kdj', 'KDJ'], ['td', '九转'], ['rsi', 'RSI'], ['chan', '缠论'],
-  ['sector', '板块'], ['forecast', '预测'], ['grade', '分级'], ['health', '数据状态'], ['reason', '理由 / 风险'],
+  ['sector', '板块'], ['forecast', '预测'],
+  ['wyckoff', '威科夫结构'], ['dow', '道氏趋势'], ['atr_bucket', 'ATR 波动风险'], ['structure_shadow', '结构影子'],
+  ['grade', '分级'], ['health', '数据状态'], ['reason', '理由 / 风险'],
 ]);
+const STRUCTURE_WYCKOFF_ZH = Object.freeze({unknown:'未知',accumulation:'吸筹',markup:'拉升',distribution:'派发',markdown:'下跌',reaccumulation:'再吸筹',redistribution:'再派发',range:'震荡'});
+const STRUCTURE_DOW_ZH = Object.freeze({unknown:'未知',uptrend:'上升趋势',downtrend:'下降趋势',correction_in_uptrend:'升势回调',rally_in_downtrend:'跌势反弹',sideways:'横盘'});
+const STRUCTURE_ATR_ZH = Object.freeze({unknown:'未知',low:'低波',mid:'中波',high:'高波',extreme:'极端'});
+function structureV1(row) { return (row && row.structure_v1 && typeof row.structure_v1 === 'object') ? row.structure_v1 : null; }
+function structureLabel(row, kind) {
+  const sv = structureV1(row);
+  if (!sv) return '—';
+  if (kind === 'wyckoff') { const raw = sv.wyckoff_phase; return raw ? (STRUCTURE_WYCKOFF_ZH[raw] || '—') : '—'; }
+  if (kind === 'dow') { const raw = sv.dow_phase; return raw ? (STRUCTURE_DOW_ZH[raw] || '—') : '—'; }
+  if (kind === 'atr') { const raw = sv.atr_risk_bucket; return raw ? (STRUCTURE_ATR_ZH[raw] || '—') : '—'; }
+  return '—';
+}
+function structureAtrHtml(row) {
+  const sv = structureV1(row);
+  const label = structureLabel(row, 'atr');
+  if (!sv) return decisionMetricHtml(label);
+  const lines = [];
+  const atr14 = Number(sv.atr14), atrPct = Number(sv.atr_pct);
+  if (Number.isFinite(atr14)) lines.push(`ATR14 ${atr14.toFixed(3)}`);
+  if (Number.isFinite(atrPct)) lines.push(`ATR ${(atrPct * 100).toFixed(2)}%`);
+  return decisionMetricHtml(label, lines);
+}
+function structureShadowLabel(row) {
+  // Phase B1 bypass: frozen soft_c shadow signal; display only, never the live grade.
+  const sh = (row && row.structure_shadow && typeof row.structure_shadow === 'object') ? row.structure_shadow : null;
+  if (!sh || !sh.signal) return '—';
+  const score = Number(sh.score);
+  return Number.isFinite(score) ? `${sh.signal} ${score >= 0 ? '+' : ''}${score.toFixed(2)}` : String(sh.signal);
+}
 const DECISION_SORTABLE = Object.freeze(new Set(['today', 'previous_day_delta', 'week_1', 'volume', 'ma', 'macd', 'kdj', 'td', 'rsi', 'chan', 'forecast', 'grade']));
 const DECISION_SORT_KEY = Object.freeze({grade: 'grade_health'});
 
@@ -234,6 +265,10 @@ function decisionRowHtml(row, index, horizon = 1) {
     <td class="${escapeHtml(colorClass(returns.week_1))}">${escapeHtml(decisionPercent(returns.week_1))}</td>
     <td>${decisionVolumeHtml(row?.volume, row?.provisional)}</td><td>${decisionMaHtml(row?.ma)}</td><td>${decisionMacdHtml(row?.macd)}</td><td>${decisionKdjHtml(row?.kdj)}</td><td>${decisionTdHtml(row?.td)}</td><td>${decisionRsiHtml(row?.rsi)}</td><td>${decisionChanHtml(row?.chan)}</td><td>${decisionSectorHtml(row?.sector)}</td>
     <td class="${escapeHtml(colorClass(forecast))}"><div>${escapeHtml(decisionPercent(forecast))}</div><div class="forecast-flag">${horizon} 日 · 研究情景</div></td>
+    <td>${decisionMetricHtml(structureLabel(row, 'wyckoff'))}</td>
+    <td>${decisionMetricHtml(structureLabel(row, 'dow'))}</td>
+    <td>${structureAtrHtml(row)}</td>
+    <td>${decisionMetricHtml(structureShadowLabel(row))}</td>
     <td><span class="badge ${escapeHtml(stateClass(row?.grade))}">${escapeHtml(row?.grade || '—')}</span>${blocked ? '<div class="decision-block-note">已阻断</div>' : ''}</td>
     <td><span class="health-badge ${healthClass}">${escapeHtml(health)}</span></td>
     <td class="decision-sticky-last"><div class="decision-reason">${escapeHtml(row?.grade_reason || '—')}</div><span class="risk-badge">${blocked ? '不可操作' : '研究提示'}</span></td>
@@ -358,7 +393,7 @@ async function loadDecisionBoard(silent = false) {
     const payload = await api(`/api/decision-board?horizon=${encodeURIComponent(horizon)}`, {signal: controller.signal});
     if (controller.signal.aborted) return;
     const selectedHorizon = Number(payload.selected_horizon ?? payload.selected_forecast_horizon ?? horizon);
-    if ([1, 3, 5, 10].includes(selectedHorizon)) state.decisionUi.horizon = selectedHorizon;
+    if ([1, 3, 7, 20, 60].includes(selectedHorizon)) state.decisionUi.horizon = selectedHorizon;
     const changed = !state.decisionBoard || payload.snapshot_id !== state.decisionBoard.snapshot_id;
     state.decisionBoard = payload;
     const pending = state.decisionRefreshTask;
@@ -397,16 +432,17 @@ function decisionDetailHtml(detail) {
   const history = Array.isArray(detail?.history) ? detail.history : [];
   const scenario = Array.isArray(detail?.forecast_scenario) ? detail.forecast_scenario : [];
   const metric = (label, value) => `<div class="detail-metric" aria-label="${escapeHtml(`${label} ${value}`)}"><span>${escapeHtml(label)}</span><b>${escapeHtml(value)}</b></div>`;
-  const selectedHorizon = [1, 3, 5, 10].includes(Number(detail?.selected_horizon)) ? Number(detail.selected_horizon) : 1;
+  const HORIZON_NAMES = {1: '明日', 3: '3日', 7: '7日', 20: '一个月', 60: '3个月'};
+  const selectedHorizon = [1, 3, 7, 20, 60].includes(Number(detail?.selected_horizon)) ? Number(detail.selected_horizon) : 1;
   const forecasts = detail?.forecasts && typeof detail.forecasts === 'object' ? detail.forecasts : {};
   const selectedForecast = detail?.forecast && typeof detail.forecast === 'object' ? detail.forecast : {};
-  const forecastCards = [1, 3, 5, 10].map(horizon => {
+  const forecastCards = [1, 3, 7, 20, 60].map(horizon => {
     const forecast = forecasts[String(horizon)] || forecasts[horizon] || (horizon === selectedHorizon ? selectedForecast : {});
     const selectedClass = horizon === selectedHorizon ? ' detail-forecast-card--selected' : '';
-    return `<article class="detail-forecast-card${selectedClass}" aria-label="${escapeHtml(`${horizon} 日预测`)}">
-      <div class="forecast-label">FORECAST · 非实际结果 · 仅供研究</div><h4>${escapeHtml(`${horizon} 日预测`)}</h4>
+    return `<article class="detail-forecast-card${selectedClass}" aria-label="${escapeHtml(`${HORIZON_NAMES[horizon]}预测`)}">
+      <div class="forecast-label">FORECAST · 非实际结果 · 仅供研究</div><h4>${escapeHtml(`${HORIZON_NAMES[horizon]}预测`)}</h4>
       <div class="detail-forecast-card-grid">${[
-        ['期望收益', decisionPercent(forecast?.expected_return)], ['上涨概率', decisionPercent(forecast?.p_up)], ['q10/q50/q90', `${decisionPercent(forecast?.q10)} / ${decisionPercent(forecast?.q50)} / ${decisionPercent(forecast?.q90)}`], ['置信度', fmt(forecast?.confidence, 0)], ['校准状态', decisionCellText(forecast?.calibration_status)],
+        ['预测涨幅', forecast?.expected_return == null ? '当前未提供' : decisionPercent(forecast?.expected_return)], ['上涨概率', forecast?.p_up == null ? '当前未提供' : decisionPercent(forecast?.p_up)], ['q10/q50/q90', `${decisionPercent(forecast?.q10)} / ${decisionPercent(forecast?.q50)} / ${decisionPercent(forecast?.q90)}`], ['置信度', fmt(forecast?.confidence, 0)], ['校准状态', decisionCellText(forecast?.calibration_status)],
       ].map(([label, value]) => metric(label, value)).join('')}</div>
       <div class="forecast-card-disclaimer">研究情景 · 非实际结果 · 不构成投资建议</div></article>`;
   }).join('');
@@ -428,7 +464,7 @@ function decisionDetailHtml(detail) {
       ['指标版本', decisionCellText(indicator?.version)], ['指标日期', decisionCellText(indicator?.as_of_date)],
       ['来源时间', timeText(quote?.source_time)], ['临时观测', decisionCellText(provisional?.status)], ['临时观测时间', timeText(provisional?.observed_at || provisional?.source_time)],
     ].map(([label, value]) => metric(label, value)).join('')}</div>
-    <section class="detail-forecast forecast-surface"><div class="forecast-label">FORECAST · 非实际结果 · 仅供研究</div><h3>1 / 3 / 5 / 10 日预测 · 当前 ${escapeHtml(String(selectedHorizon))} 日</h3>
+    <section class="detail-forecast forecast-surface"><div class="forecast-label">FORECAST · 非实际结果 · 仅供研究</div><h3>明日 / 3日 / 7日 / 一个月 / 3个月 预测 · 当前 ${escapeHtml(HORIZON_NAMES[selectedHorizon])}</h3>
       <div class="detail-forecast-grid detail-forecast-cards">${forecastCards}</div></section>
     <div class="detail-chart-note">历史K线 ${history.length} 根 → 预测情景 ${scenario.length} 根 · 边界后的紫色虚线蜡烛均为非实际结果。</div>
     <section class="reason-box"><strong>支撑 / 压力 / 缠论近似</strong><br>支撑 ${escapeHtml(decisionDetailLevel(levels?.nearest_support))} · 压力 ${escapeHtml(decisionDetailLevel(levels?.nearest_resistance))} · ${escapeHtml(decisionChanRange(chan?.zone || levels?.chan_zone_approx))}<br>支撑层级 ${escapeHtml(levelText(levels?.support_levels))}<br>压力层级 ${escapeHtml(levelText(levels?.resistance_levels))}<br>${escapeHtml(decisionCellText(chan?.label))} · ${escapeHtml(decisionCellText(chan?.detail))}</section>
@@ -1260,7 +1296,7 @@ function instrumentRow(row) {
     <td><div class="metric-main">${escapeHtml(fmt(v.rsi14,1))}</div><div class="metric-sub">6:${escapeHtml(fmt(v.rsi6,1))} / 12:${escapeHtml(fmt(v.rsi12,1))}</div></td>
     <td><div class="metric-main">${escapeHtml(v.td_buy_setup ?? '—')} / ${escapeHtml(v.td_sell_setup ?? '—')}</div><div class="metric-sub">买 / 卖设置</div></td>
     <td><div class="metric-main ${escapeHtml(colorClass(v.return_20d))}">${escapeHtml(pct(v.return_20d,2,true))}</div><div class="metric-sub">60日 ${escapeHtml(pct(v.return_60d,2,true))}</div></td>
-    <td>${forecastCell(f['1'])}</td><td>${forecastCell(f['5'])}</td><td>${forecastCell(f['20'])}</td>
+    <td>${forecastCell(f['1'])}</td><td>${forecastCell(f['7'])}</td><td>${forecastCell(f['20'])}</td>
     <td><span class="badge ${escapeHtml(stateClass(s.state))}">${escapeHtml(s.state || '待计算')}</span><div class="metric-sub">分 ${escapeHtml(fmt(s.score,1))} · conf ${escapeHtml(fmt(s.confidence,1))}</div></td>
   </tr>`;
 }
@@ -1305,7 +1341,7 @@ function renderHoldings() {
     ['现金 / 未分配', '未录入', '本版不推断现金余额'],
   ];
   qs('#holdingSummary').innerHTML = items.map(([l,v,s]) => `<div class="summary-card"><div class="label">${escapeHtml(l)}</div><div class="value">${escapeHtml(v)}</div><div class="sub">${escapeHtml(s)}</div></div>`).join('');
-  qs('#holdingTable tbody').innerHTML = holdings.length ? holdings.map(h => `<tr><td><a class="instrument-name" href="/etf/${encodeURIComponent(h.ts_code)}">${displayIdentity(h.ts_code, h.name)}</a><div class="instrument-meta">${escapeHtml(h.theme_l1 || '未分类')}/${escapeHtml(h.theme_l2 || '-')}</div></td><td>${escapeHtml(fmt(h.shares,4))}</td><td>${escapeHtml(fmt(h.cost_price,4))}</td><td>${escapeHtml(fmt(h.latest_price,4))}</td><td>${escapeHtml(amountText(h.market_value))}</td><td class="${escapeHtml(colorClass(h.pnl))}">${escapeHtml(fmt(h.pnl,2))} / ${escapeHtml(holdingPnlPercent(h))}</td><td>${escapeHtml(fmt(h.current_weight*100,1))}%</td><td>${h.target_weight==null?'—':escapeHtml(fmt(h.target_weight*100,1))+'%'}</td><td>${escapeHtml(h.current_action||'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['1']?h.forecasts['1'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['1']?pct(h.forecasts['1'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['3']?h.forecasts['3'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['3']?pct(h.forecasts['3'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['5']?h.forecasts['5'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['5']?pct(h.forecasts['5'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['10']?h.forecasts['10'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['10']?pct(h.forecasts['10'].expected_return,2,true):'—')}</td><td>${escapeHtml(fmt(h.nearest_support,3))}</td><td>${escapeHtml(fmt(h.nearest_resistance,3))}</td><td><button class="small-button edit-holding" data-code="${escapeHtml(h.ts_code)}">修改</button> <button class="small-button danger delete-holding" data-code="${escapeHtml(h.ts_code)}">删除</button></td></tr>`).join('') : '<tr class="loading-row"><td colspan="16">尚未录入持仓</td></tr>';
+  qs('#holdingTable tbody').innerHTML = holdings.length ? holdings.map(h => `<tr><td><a class="instrument-name" href="/etf/${encodeURIComponent(h.ts_code)}">${displayIdentity(h.ts_code, h.name)}</a><div class="instrument-meta">${escapeHtml(h.theme_l1 || '未分类')}/${escapeHtml(h.theme_l2 || '-')}</div></td><td>${escapeHtml(fmt(h.shares,4))}</td><td>${escapeHtml(fmt(h.cost_price,4))}</td><td>${escapeHtml(fmt(h.latest_price,4))}</td><td>${escapeHtml(amountText(h.market_value))}</td><td class="${escapeHtml(colorClass(h.pnl))}">${escapeHtml(fmt(h.pnl,2))} / ${escapeHtml(holdingPnlPercent(h))}</td><td>${escapeHtml(fmt(h.current_weight*100,1))}%</td><td>${h.target_weight==null?'—':escapeHtml(fmt(h.target_weight*100,1))+'%'}</td><td>${escapeHtml(h.current_action||'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['1']?h.forecasts['1'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['1']?pct(h.forecasts['1'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['3']?h.forecasts['3'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['3']?pct(h.forecasts['3'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['7']?h.forecasts['7'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['7']?pct(h.forecasts['7'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['20']?h.forecasts['20'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['20']?pct(h.forecasts['20'].expected_return,2,true):'—')}</td><td class="${escapeHtml(colorClass(h.forecasts&&h.forecasts['60']?h.forecasts['60'].expected_return:null))}">${escapeHtml(h.forecasts&&h.forecasts['60']?pct(h.forecasts['60'].expected_return,2,true):'—')}</td><td>${escapeHtml(fmt(h.nearest_support,3))}</td><td>${escapeHtml(fmt(h.nearest_resistance,3))}</td><td><button class="small-button edit-holding" data-code="${escapeHtml(h.ts_code)}">修改</button> <button class="small-button danger delete-holding" data-code="${escapeHtml(h.ts_code)}">删除</button></td></tr>`).join('') : '<tr class="loading-row"><td colspan="17">尚未录入持仓</td></tr>';
   qsa('.edit-holding').forEach(b => b.addEventListener('click', () => openHolding(b.dataset.code)));
   qsa('.delete-holding').forEach(b => b.addEventListener('click', () => deleteHolding(b.dataset.code)));
   syncHoldingOptions();
@@ -2336,6 +2372,109 @@ async function connectEvents() {
   }
 }
 
+
+async function openUserSettingsModal() {
+  const overlay = qs('#userSettingsOverlay');
+  if (!overlay) return;
+  overlay.classList.remove('hidden');
+  const emailStatus = qs('#userEmailStatus');
+  const aiStatus = qs('#userAiStatus');
+  const pushStatus = qs('#testPushStatus');
+  if (emailStatus) emailStatus.textContent = '正在加载个人设置…';
+  if (aiStatus) aiStatus.textContent = '';
+  if (pushStatus) pushStatus.textContent = '';
+  try {
+    const acct = await api('/api/workspace/account');
+    if (acct && acct.email && emailStatus) {
+      emailStatus.textContent = acct.email.masked ? ('当前绑定：' + acct.email.masked) : '尚未绑定邮箱';
+    }
+    const profiles = await api('/api/workspace/ai/profiles');
+    if (Array.isArray(profiles) && profiles.length > 0 && aiStatus) {
+      const active = profiles.find(p => p.is_default) || profiles[0];
+      if (qs('#userAiBaseUrl')) qs('#userAiBaseUrl').value = active.base_url || 'https://api.openai.com';
+      if (qs('#userAiModel')) qs('#userAiModel').value = active.model || 'gpt-4o-mini';
+      aiStatus.textContent = '已配置模型：' + active.name + ' (' + active.model + ')';
+    }
+  } catch (err) {
+    if (emailStatus) emailStatus.textContent = '加载设置失败：' + err.message;
+  }
+}
+
+function closeUserSettingsModal() {
+  const overlay = qs('#userSettingsOverlay');
+  if (overlay) overlay.classList.add('hidden');
+}
+
+async function saveUserEmail() {
+  const input = qs('#userEmailInput');
+  const status = qs('#userEmailStatus');
+  const email = (input ? input.value : '').trim();
+  if (!email || !email.includes('@')) {
+    if (status) status.textContent = '请输入有效的邮箱地址（如 977191131@qq.com）';
+    return;
+  }
+  if (status) status.textContent = '正在保存绑定…';
+  try {
+    const res = await api('/api/workspace/account/email', {
+      method: 'PUT',
+      body: JSON.stringify({ email: email })
+    });
+    const masked = res.email && res.email.masked ? res.email.masked : email;
+    if (status) status.textContent = '✅ 邮箱绑定成功！已更新为 ' + masked;
+    if (input) input.value = '';
+    toast('推送邮箱绑定成功');
+  } catch (err) {
+    if (status) status.textContent = '❌ 保存失败：' + err.message;
+  }
+}
+
+async function saveUserAiConfig() {
+  const baseUrlInput = qs('#userAiBaseUrl');
+  const modelInput = qs('#userAiModel');
+  const keyInput = qs('#userAiKey');
+  const status = qs('#userAiStatus');
+  const baseUrl = (baseUrlInput ? baseUrlInput.value : '').trim() || 'https://api.openai.com';
+  const model = (modelInput ? modelInput.value : '').trim() || 'gpt-4o-mini';
+  const apiKey = (keyInput ? keyInput.value : '').trim();
+  if (!apiKey) {
+    if (status) status.textContent = '请输入 API Key';
+    return;
+  }
+  if (status) status.textContent = '正在加密保存 API Key…';
+  try {
+    const res = await api('/api/workspace/ai/profiles', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'openai-' + model,
+        base_url: baseUrl,
+        model: model,
+        api_key: apiKey,
+        max_tokens: 1800
+      })
+    });
+    if (res && res.profile_id) {
+      await api('/api/workspace/ai/profiles/' + res.profile_id + '/default', { method: 'POST' });
+    }
+    if (status) status.textContent = '✅ AI 配置已加密保存并设为默认 (模型: ' + model + ')';
+    if (keyInput) keyInput.value = '';
+    toast('OpenAI 配置保存成功');
+  } catch (err) {
+    if (status) status.textContent = '❌ 保存失败：' + err.message;
+  }
+}
+
+async function triggerTestPush() {
+  const status = qs('#testPushStatus');
+  if (status) status.textContent = '正在向绑定邮箱发送测试决策…';
+  try {
+    const res = await api('/api/workspace/account/notification/test-send', { method: 'POST' });
+    if (status) status.textContent = '✅ ' + (res.note || '已提交发送，请查收邮箱');
+    toast('测试决策邮件已触发');
+  } catch (err) {
+    if (status) status.textContent = '提示：' + err.message;
+  }
+}
+
 function bindEvents() {
   qs('#authForm').addEventListener('submit', async event => {
     event.preventDefault();
@@ -2404,6 +2543,11 @@ function bindEvents() {
   qs('#portfolioConfirmButton').addEventListener('click', requestPortfolioConfirm);
   qs('#portfolioConfirmYes').addEventListener('click', confirmPortfolioImport);
   qs('#portfolioConfirmNo').addEventListener('click', () => closeModal('portfolioConfirmOverlay'));
+  qs('#userSettingsButton')?.addEventListener('click', openUserSettingsModal);
+  qs('#closeUserSettingsButton')?.addEventListener('click', closeUserSettingsModal);
+  qs('#saveUserEmailButton')?.addEventListener('click', saveUserEmail);
+  qs('#saveUserAiButton')?.addEventListener('click', saveUserAiConfig);
+  qs('#testPushNotificationButton')?.addEventListener('click', triggerTestPush);
   qs('#newsRefreshButton').addEventListener('click',event=>runTask('refresh_news',event.currentTarget));
   qs('#generateReportButton').addEventListener('click',event=>runTask('generate_report',event.currentTarget));
   qs('#settingsForm').addEventListener('submit',async event=>{event.preventDefault();if(blockFormalMutation('刷新频率设置保存'))return;const form=new FormData(event.currentTarget),payload={};for(const [k,v] of form.entries())payload[k]=Number(v);try{state.settings=await api('/api/settings',{method:'PUT',body:JSON.stringify(payload)});toast('刷新频率已保存');scheduleBrowserRefresh();}catch(error){toast(`保存失败：${error.message}`);}});

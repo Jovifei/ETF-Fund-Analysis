@@ -1,0 +1,111 @@
+{
+  "contract": "A3.3-shadow-signal-grade-comparison-v1",
+  "total_evaluated_bars": 32533,
+  "grade_counts": {
+    "可入场": 9995,
+    "减仓": 9769,
+    "观望": 7146,
+    "可试探": 5101,
+    "可加仓": 522
+  },
+  "grade_percentages": {
+    "可入场": 30.72,
+    "减仓": 30.03,
+    "观望": 21.97,
+    "可试探": 15.68,
+    "可加仓": 1.6
+  },
+  "c1_long_grade_breakdown_pct": {
+    "减仓": 29.43,
+    "可入场": 27.21,
+    "观望": 26.06,
+    "可试探": 15.09,
+    "可加仓": 2.21
+  },
+  "c1_cash_grade_breakdown_pct": {
+    "可入场": 31.58,
+    "减仓": 30.17,
+    "观望": 20.97,
+    "可试探": 15.82,
+    "可加仓": 1.46
+  },
+  "performance_by_signal_grade": {
+    "减仓": {
+      "count": 9769,
+      "mean_fwd_7": 0.255,
+      "win_rate_7": 29.26,
+      "mean_fwd_20": 0.409,
+      "win_rate_20": 29.18
+    },
+    "可入场": {
+      "count": 9995,
+      "mean_fwd_7": 0.093,
+      "win_rate_7": 27.79,
+      "mean_fwd_20": 0.416,
+      "win_rate_20": 28.38
+    },
+    "可加仓": {
+      "count": 522,
+      "mean_fwd_7": 0.059,
+      "win_rate_7": 28.93,
+      "mean_fwd_20": 0.582,
+      "win_rate_20": 29.04
+    },
+    "可试探": {
+      "count": 5101,
+      "mean_fwd_7": -0.044,
+      "win_rate_7": 25.83,
+      "mean_fwd_20": 0.12,
+      "win_rate_20": 26.41
+    },
+    "观望": {
+      "count": 7146,
+      "mean_fwd_7": 0.211,
+      "win_rate_7": 29.85,
+      "mean_fwd_20": 0.623,
+      "win_rate_20": 30.54
+    }
+  },
+  "performance_by_c1_state": {
+    "c1_long": {
+      "count": 6381,
+      "mean_fwd_7": 0.237,
+      "win_rate_7": 30.31
+    },
+    "c1_cash": {
+      "count": 26152,
+      "mean_fwd_7": 0.123,
+      "win_rate_7": 27.93
+    }
+  },
+  "divergence_and_false_alarm_analysis": {
+    "sg_bullish_c1_approved": {
+      "reason": "Top-4 cross-sectional momentum AND positive 12m trend",
+      "count": 2840,
+      "mean_fwd_7": 0.245,
+      "win_rate_7": 29.2
+    },
+    "sg_bullish_top4_trend_vetoed": {
+      "reason": "In Top-4 cross-sectional momentum BUT rejected by 12m trend gate (pure trend filter)",
+      "count": 1169,
+      "mean_fwd_7": 0.131,
+      "win_rate_7": 30.58,
+      "pure_trend_gate_filtering_diff": 0.114
+    },
+    "sg_bullish_not_in_top4": {
+      "reason": "Not selected into Top-4 cross-sectional momentum",
+      "count": 11609,
+      "mean_fwd_7": -0.01,
+      "win_rate_7": 26.35
+    },
+    "sg_bullish_c1_filtered_out": {
+      "reason": "All bullish signals where c1_weight == 0 (union of not in top4 and trend vetoed)",
+      "count": 12778,
+      "mean_fwd_7": 0.003,
+      "win_rate_7": 26.74,
+      "filtering_alpha": 0.241,
+      "overall_filtering_diff": 0.241
+    },
+    "methodology_disclaimer": "The forward return differences reported here represent unadjusted empirical subgroup averages across signal states; they do NOT constitute fee-deducted tradable strategy alpha."
+  }
+}

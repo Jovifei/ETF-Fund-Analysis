@@ -1,7 +1,7 @@
 """Overwrite-latest display snapshot mirrors for local→remote sync.
 
 Revision ID: i1b2c3d4e5f6
-Revises: f0e1d2c3b4a5
+Revises: b7c8d9e0f1a2
 Create Date: 2026-10-11
 """
 
@@ -11,7 +11,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision: str = "i1b2c3d4e5f6"
-down_revision: str | None = "f0e1d2c3b4a5"
+down_revision: str | None = "b7c8d9e0f1a2"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

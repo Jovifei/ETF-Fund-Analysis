@@ -61,9 +61,29 @@ class Settings(BaseSettings):
         populate_by_name=True,
     )
 
+    # SHADOW & LOCAL_DISPLAY only: never changes canonical providers, routes, users or DB.
+    shadow_sync_enabled: bool = False
+    shadow_sync_root: str = str(PROJECT_ROOT / '.local' / 'shadow-store')
+    shadow_sync_code_sha: str = ''
+    shadow_sync_config_hash: str = ''
+    shadow_sync_producer_token: SecretStr = SecretStr('')
+    shadow_sync_active_key_id: str = ''
+    shadow_sync_signing_secret: SecretStr = SecretStr('')
+    shadow_sync_max_bytes: int = Field(default=335544320, ge=1048576, le=536870912)
+    shadow_sync_max_request_bytes: int = Field(default=16777216, ge=1024, le=33554432)
+    shadow_sync_max_generations: int = Field(default=20, ge=2, le=100)
+
+    # Local compute display v2 switch
+    workspace_research_source: Literal["database", "local_bundle"] = "database"
+    # Audited maintenance exceptions in local_bundle mode; only refresh_decision_board is honoured.
+    display_only_allowed_tasks: list[str] = Field(default_factory=list)
+    local_display_v2_store_root: str = str(PROJECT_ROOT / '.local' / 'local-display-v2')
+    local_display_v2_max_bytes: int = Field(default=335544320, ge=1024, le=536870912)  # ~20 x 16MiB bundles
+    local_display_v2_max_decompressed_bytes: int = Field(default=67108864, ge=1024, le=67108864)
+
     app_name: str = "中国 ETF/LOF 私有决策看板"
     app_env: Literal["development", "test", "production"] = "development"
-    app_version: str = "1.0.5"
+    app_version: str = "1.0.17"
     timezone_name: str = Field(default="Asia/Shanghai", alias="TZ")
 
     database_url: str = "sqlite:///./fund_decision.sqlite3"
@@ -110,7 +130,7 @@ class Settings(BaseSettings):
     registration_invite_code: str = Field(default="", validation_alias="REGISTRATION_INVITE_CODE")
     trusted_proxy_headers: bool = False
 
-    market_provider: Literal["mock", "tushare", "akshare", "ftshare", "public_composite", "composite"] = "mock"
+    market_provider: Literal["mock", "tushare", "akshare", "ftshare", "public_composite", "composite", "yfinance"] = "mock"
     allow_mock_fallback: bool = False
     tushare_token: str = Field(default="", repr=False, exclude=True)
     tushare_timeout_seconds: float = Field(default=20.0, gt=0, le=120)
@@ -159,6 +179,9 @@ class Settings(BaseSettings):
     taxonomy_path: Path = PROJECT_ROOT / "config" / "sector_taxonomy.json"
     market_context_path: Path = PROJECT_ROOT / "config" / "market_context.json"
     board_catalog_path: Path = PROJECT_ROOT / "config" / "board_catalog.json"
+    # Frozen HS300-tracking ETF list for the research-only passive ratio.
+    # Runtime only reads it; the service refuses anything not marked confirmed.
+    hs300_universe_path: Path = PROJECT_ROOT / "config" / "hs300_etf_universe.json"
     reports_dir: Path = PROJECT_ROOT / "reports"
 
     # Portfolio screenshot OCR is local-only by default.  The transient root

@@ -3,27 +3,41 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { popupLayout } from '../lib/popupLayout'
 import { acquireDialogScrollLock, releaseDialogScrollLock } from '../lib/dialogScrollLock'
 import { serverStudies, studyAvailable, volumeAvailable } from '../lib/chartStudies'
-import { ChartAdapter, chanOverlay, groupsForLevel } from '../lib/chartAdapter'
+import { ChartAdapter, chanOverlay, chartPriceLevels, nearestLevelGroup, supportResistanceGroups } from '../lib/chartAdapter'
 import { num, levelDirection, levelDirectionLabel, levelPrice } from '../lib/format'
-import type { ChartBar, ChartData } from '../lib/types'
+import { signalSeries, tradeScore, type TradeSignal } from '../lib/tradeSignal'
+import type { ChartBar, ChartData, StructureV1 } from '../lib/types'
 import ChanEvidenceCard from './ChanEvidenceCard.vue'
-const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean}>()
-const emit=defineEmits<{period:[value:string]}>()
+const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null;focusNearestLevels?:boolean}>()
+const emit=defineEmits<{period:[value:string];basis:[value:'raw'|'research']}>()
 const root=ref<HTMLElement|null>(null),host=ref<HTMLElement|null>(null),cursor=ref<ChartBar>(),failed=ref(''),range=ref(100),expanded=ref(false),expandButton=ref<HTMLButtonElement|null>(null)
-const priceBasis=ref<'raw'|'research'>('raw')
 const basisTransition=computed(()=>props.data.basis_transition===true&&!!props.data.research_bars?.length)
+const chosenBasis = ref<'raw' | 'research' | null>(null)
+const priceBasis = computed<'raw' | 'research'>({
+ get() {
+   if (!basisTransition.value) return 'raw'
+   if (chosenBasis.value) return chosenBasis.value
+   const data = props.data
+   if (!props.focusNearestLevels || data.raw_overlay_allowed === true ||
+       !data.research_sr_overlay_allowed || !data.research_bars?.length) return 'raw'
+   const research = { ...data, bars: data.research_bars, sr_overlay_allowed: true,
+     support_resistance: data.research_support_resistance }
+   return chartPriceLevels(research, [nearestLevelGroup]).length ? 'research' : 'raw'
+ },
+ set(basis) { chosenBasis.value = basis },
+})
+watch(priceBasis, basis => emit('basis', basis), { immediate: true })
 const displayData=computed<ChartData>(()=>{
  if(priceBasis.value==='research'&&props.data.research_bars)return {...props.data,bars:props.data.research_bars,support_resistance:props.data.research_support_resistance??null,price_structures:props.data.research_price_structures,sr_overlay_allowed:props.data.research_sr_overlay_allowed??false,cost_overlay_allowed:props.data.research_cost_overlay_allowed??false}
  // Studies use research prices; remove their geometry only from a mismatched raw projection.
- if(props.data.raw_overlay_allowed===false)return {...props.data,bars:props.data.bars.map(bar=>({...bar,indicators:{}})),studies:props.data.studies?{...props.data.studies,trend_lines:undefined,chan_structure:undefined}:undefined,chan_observation:props.data.chan_observation?{...props.data.chan_observation,drawable:false,fallback_allowed:false,disclaimer:'原始行情与研究价格口径不同，缠论结构已隐藏。'}:undefined,support_resistance:null,price_structures:{qualified:false,reason:'price_basis_mismatch',interval:props.data.interval,actionable:false,boxes:[]},sr_overlay_allowed:false}
+ if(props.data.raw_overlay_allowed===false||(props.data.basis_transition===true&&props.data.raw_overlay_allowed!==true))return {...props.data,bars:props.data.bars.map(bar=>({...bar,indicators:{}})),studies:props.data.studies?{...props.data.studies,trend_lines:undefined,chan_structure:undefined}:undefined,chan_observation:props.data.chan_observation?{...props.data.chan_observation,drawable:false,fallback_allowed:false,disclaimer:'原始行情与研究价格口径不同，缠论结构已隐藏。'}:undefined,support_resistance:null,price_structures:{qualified:false,reason:'price_basis_mismatch',interval:props.data.interval,actionable:false,boxes:[]},sr_overlay_allowed:false}
  return props.data
 })
 const data=displayData
 const periods=computed(()=>[...['1d','1w','1mo'],...(props.allowMinutes?['30m','60m']:[])])
 const periodNames:Record<string,string>={'1d':'日 K','1w':'周 K','1mo':'月 K','30m':'30 分钟','60m':'小时 K'}
 const groups=['BOX','PIVOT','MA','BOLL','ATR','FIB','DERIVED','MACD','KDJ','RSI','CHAN']
-const supportResistanceGroups=new Set(['BOX','PIVOT','MA','BOLL','ATR','FIB','DERIVED','MACD','KDJ','RSI'])
-const defaultSupportResistanceGroups=['BOX','PIVOT']
+const defaultSupportResistanceGroups=props.focusNearestLevels ? [nearestLevelGroup] : ['BOX','PIVOT']
 const names:Record<string,string>={BOX:'日线箱体',PIVOT:'结构支撑压力',MA:'均线参考',BOLL:'布林带参考',ATR:'波幅参考',FIB:'斐波那契',DERIVED:'其他派生价位',MACD:'MACD',KDJ:'KDJ',RSI:'RSI',CHAN:'缠论笔段中枢'}
 const selected=ref([...defaultSupportResistanceGroups])
 const supportResistanceVisible=computed(()=>selected.value.some(item=>supportResistanceGroups.has(item)))
@@ -64,11 +78,7 @@ function openCompactChart(){
  if(compactPointerDragged){resetCompactPointer();return}
  resetCompactPointer();void toggleExpanded()
 }
-const levels=computed(()=>{
- if(!displayData.value.sr_overlay_allowed)return []
- const current=displayData.value.bars.at(-1)?.close??0
- return [...(displayData.value.support_resistance?.levels??[])].filter(x=>levelPrice(x)!=null&&groupsForLevel(x).some(g=>selected.value.includes(g))).sort((a,b)=>Math.abs(levelPrice(a)!-current)-Math.abs(levelPrice(b)!-current)).slice(0,12)
-})
+const levels = computed(() => chartPriceLevels(displayData.value, selected.value))
 const structureReason:Record<string,string>={snapshot_missing_requires_task:'尚无结构快照，需由受审计刷新任务生成。',history_qualification_blocked:'历史价格口径或连续性未通过检查。',snapshot_after_as_of:'快照晚于当前图表读取时点，已隐藏。',price_basis_mismatch:'价格口径不匹配，结构线已隐藏。',trading_day_gap:'存在未解释的交易日缺口。',calendar_unavailable:'交易日历不可用。',atr_unavailable:'有效历史不足以计算 ATR。',history_too_short:'已结算日线不足。',no_confirmed_pivots:'没有已确认的价格拐点。',insufficient_independent_touches:'独立触碰不足，未形成箱体。',box_width_out_of_range:'区间宽度不符合当前研究条件。',box_duration_too_short:'持续时间不足。',box_inside_ratio_too_low:'区间内收盘比例不足。',box_trend_drift_too_high:'区间趋势位移过大。',interval_unsupported:'本批仅支持日线结构。'}
 const structureText=computed(()=>{
  const value=displayData.value.price_structures
@@ -96,7 +106,22 @@ const boxState:Record<string,string>={candidate:'候选',confirmed:'已确认',b
 const intradaySide:Record<string,string>={upper:'上沿',lower:'下沿',both:'上下沿'}
 let adapter:ChartAdapter|null=null,mountRevision=0,returnFocus:HTMLElement|null=null,scrollLockToken:symbol|null=null
 let compactPointerOrigin:{x:number;y:number}|null=null,compactPointerDragged=false
-async function mount(){const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return;adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1);if(!host.value||!displayData.value.available)return;try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value);adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}}
+async function mount(){
+ const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return
+ adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1)
+ if(!host.value||!displayData.value.available)return
+ const research=priceBasis.value==='research'&&basisTransition.value
+ const allowed=research||(props.data.raw_overlay_allowed!==false&&(props.data.basis_transition!==true||props.data.raw_overlay_allowed===true))
+ const signals=allowed?(research?signalSeries(displayData.value.bars):props.tradeSignals??signalSeries(displayData.value.bars)):[]
+ const last=displayData.value.bars.at(-1)
+ const day=last?.date??''
+ const dayUtc=/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(`${day}T00:00:00Z`):NaN
+ const matched=Number.isFinite(dayUtc)&&new Date(dayUtc).toISOString().slice(0,10)===day&&dayUtc-8*60*60*1000<=Date.now()
+  &&displayData.value.interval==='1d'&&/^\d{6}\.(SH|SZ|BJ)$/.test(displayData.value.ts_code)
+  &&props.tradeStructure?.ts_code===displayData.value.ts_code&&props.tradeStructure.as_of===day
+ const score=allowed&&last&&matched?tradeScore(last,props.tradeStructure):null
+ try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value,signals);adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value);if(score)adapter.tradeAnchor(score)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}
+}
 function reset(){range.value=100;adapter?.reset()}
 function dialogFocusable(){
  if(!root.value)return [] as HTMLElement[]
@@ -116,7 +141,6 @@ async function closeExpanded(){
  expanded.value=false
  releaseDialogScrollLock(scrollLockToken);scrollLockToken=null
  await nextTick()
- adapter?.chart.resize()
  returnFocus?.focus()
  returnFocus=null
 }
@@ -126,7 +150,6 @@ async function toggleExpanded(){
  expanded.value=true
  scrollLockToken??=acquireDialogScrollLock()
  await nextTick()
- adapter?.chart.resize()
  expandButton.value?.focus()
 }
 function key(event:KeyboardEvent){
@@ -145,7 +168,7 @@ function key(event:KeyboardEvent){
  else if(!event.shiftKey&&active===last){event.preventDefault();first.focus()}
 }
 onMounted(()=>{void mount();document.addEventListener('keydown',key);document.addEventListener('pointerdown',outside);window.addEventListener('resize',positionIndicators);window.addEventListener('scroll',positionIndicators,true);window.visualViewport?.addEventListener('resize',positionIndicators);window.visualViewport?.addEventListener('scroll',positionIndicators)})
-watch(()=>[props.data,props.cost,priceBasis.value],mount)
+watch(()=>[props.data,props.cost,priceBasis.value,props.tradeSignals,props.tradeStructure],mount)
 watch(()=>selected.value.join(','),()=>adapter?.setStudySelection(selected.value))
 watch(()=>[activeIndicators.value.join(','),showVolume.value],()=>adapter?.setIndicatorSelection(activeIndicators.value,showVolume.value))
 onBeforeUnmount(()=>{++mountRevision;adapter?.destroy();adapter=null;releaseDialogScrollLock(scrollLockToken);scrollLockToken=null;document.removeEventListener('keydown',key);document.removeEventListener('pointerdown',outside);window.removeEventListener('resize',positionIndicators);window.removeEventListener('scroll',positionIndicators,true);window.visualViewport?.removeEventListener('resize',positionIndicators);window.visualViewport?.removeEventListener('scroll',positionIndicators)})

@@ -16,6 +16,7 @@ from app.models import Instrument, ProviderAudit, TaskRun
 from app.providers.factory import create_provider
 from app.research.integrations import capability_matrix
 from app.services.backtest_v05_service import RotationBacktestV05Service
+from app.services.strategy_family_replay_backtest_service import StrategyFamilyReplayBacktestService
 from app.services.calibration_service import CalibrationService
 from app.services.crosscheck_engine import crosscheck_main
 from app.services.decision_board_service import DecisionBoardService
@@ -30,6 +31,9 @@ from app.services.market_service import MarketService
 from app.services.news_service import NewsService
 from app.services.portfolio_optimization_service import PortfolioOptimizationService
 from app.services.report_service import ReportService
+from app.services.research_write_guard import (
+    DISPLAY_ONLY_EXCEPTION_TASKS, DisplayOnlyTaskRejected, board_maintenance_scope, require_task_write,
+)
 from app.services.runtime_service import RuntimeService
 from app.services.shadow_run_audit_service import ShadowRunAuditService
 from app.services.signal_v05_service import SignalV05Service
@@ -44,6 +48,21 @@ class UnknownTaskError(ValueError):
 
 class TaskBusyError(RuntimeError):
     pass
+
+
+def _audit_display_only_exception(db, task_name: str, kwargs: dict) -> None:
+    """Every display-only exception run leaves a log line and a durable event."""
+    logger.warning(
+        "display_only_exception task=%s source=local_bundle kwargs=%s",
+        task_name,
+        sorted(k for k in kwargs if k != "run_id"),
+    )
+    if db is not None:
+        try:
+            emit_event(db, "task.display_only_exception", {"task_name": task_name, "workspace_research_source": "local_bundle"})
+        except Exception:
+            logger.error("display_only_exception audit event could not be written for %s", task_name)
+            raise  # An unaudited maintenance exception must not perform research writes.
 
 
 class TaskExecutionError(RuntimeError):
@@ -75,6 +94,7 @@ def _provider_failure_audits(provider) -> list[dict]:
     allowed_statuses = {
         "unsupported", "failed", "partial", "fallback_partial", "fallback_used",
         "quality_fallback", "superseded", "empty", "ok",
+        "skipped",
     }
     for trace in traces:
         provider_name = str(getattr(trace, "provider", ""))
@@ -183,6 +203,7 @@ class TaskService:
         self.portfolio = PortfolioOptimizationService(self.settings)
         self.shadow_audit = ShadowRunAuditService(self.settings)
         self.backtest = RotationBacktestV05Service(self.settings)
+        self.strategy_replay_backtest = StrategyFamilyReplayBacktestService(self.settings)
         self.decision_board = DecisionBoardService(self.settings)
 
     def close(self) -> None:
@@ -206,6 +227,7 @@ class TaskService:
             "refresh_minute_bars",
             "refresh_quotes",
             "refresh_share_scales",
+            "refresh_hs300_ratio",
             "refresh_indicators",
             "refresh_forecasts",
             "refresh_news",
@@ -218,6 +240,7 @@ class TaskService:
             "calibrate_forecasts",
             "optimize_portfolio",
             "backtest_rotation",
+            "backtest_strategy_replay",
             "backtest_ablation",
             "backtest_crosscheck",
             "shadow_run_audit",
@@ -232,6 +255,8 @@ class TaskService:
         settings = getattr(self, "settings", None)
         runtime = getattr(self, "runtime", None)
         if settings is None or runtime is None or settings.market_provider == "mock":
+            return
+        if not self.execution_policy.resolve_runtime_provider:
             return
         resolved = self.runtime.resolve_settings(db)
         if (
@@ -294,6 +319,8 @@ class TaskService:
 
     def _execute(self, db: Session, task_name: str, run_id: str, **kwargs) -> dict:
         self._bind_runtime_provider(db)
+        scope_kwargs = {"codes": kwargs["codes"]} if kwargs.get("codes") is not None else {}
+        research_kwargs = {"research_input": kwargs["research_input"]} if kwargs.get("research_input") is not None else {}
         if task_name in {"validate_forecasts", "calibrate_forecasts", "backtest_rotation", "backtest_ablation"}:
             from app.providers.data_contract import require_current_history
             require_current_history(db, self.settings)
@@ -314,6 +341,8 @@ class TaskService:
                 lookback_days=int(kwargs.get("lookback_days", 120)),
                 codes=kwargs.get("codes"),
                 run_id=run_id,
+                **({"mock_settled_date": kwargs["mock_settled_date"]} if "mock_settled_date" in kwargs else {}),
+                **({"retry_history_once": True} if kwargs.get("retry_history_once") is True else {}),
             )
         if task_name == "certify_units":
             from app.services.unit_evidence_service import collect_unit_evidence
@@ -337,10 +366,15 @@ class TaskService:
                 lookback_days=kwargs.get("lookback_days"),
                 run_id=run_id,
             )
+        if task_name == "refresh_hs300_ratio":
+            from app.services.hs300_ratio_service import Hs300RatioService
+            # Research snapshot only: no grade, no position, no actionable flag.
+            # The service refuses any as_of it did not observe after the close.
+            return Hs300RatioService(self.provider, self.settings).refresh(db, run_id=run_id)
         if task_name == "refresh_indicators":
-            return self.indicators.refresh_all(db, run_id=run_id)
+            return self.indicators.refresh_all(db, run_id=run_id, **scope_kwargs)
         if task_name == "refresh_forecasts":
-            return self.forecasts.refresh_all(db, run_id=run_id)
+            return self.forecasts.refresh_all(db, run_id=run_id, **scope_kwargs)
         if task_name == "refresh_news":
             return self.news.refresh(db, since_hours=int(kwargs.get("since_hours", 72)), run_id=run_id)
         if task_name == "analyze_news":
@@ -351,7 +385,7 @@ class TaskService:
                 run_id=run_id,
             )
         if task_name == "refresh_signals":
-            return self.signals.refresh_all(db, run_id=run_id)
+            return self.signals.refresh_all(db, run_id=run_id, **scope_kwargs, **research_kwargs)
         if task_name == "refresh_sector_snapshots":
             return self.market.refresh_sector_snapshots(db, run_id=run_id)
         if task_name == "refresh_decision_board":
@@ -360,7 +394,7 @@ class TaskService:
                 input_result = self.market.refresh_quotes(db, run_id=run_id)
                 captured = self.decision_board.capture_latest_quotes(db)
                 input_result = {**input_result, "provisional_captured": captured}
-            built = self.decision_board.refresh(db)
+            built = self.decision_board.refresh(db, **scope_kwargs, **research_kwargs)
             emit_event(
                 db,
                 "decision_board.updated",
@@ -375,6 +409,7 @@ class TaskService:
                 "research_only": True,
                 "actionable": False,
                 "input": input_result,
+                **({"execution_scope": built.payload["execution_scope"]} if kwargs.get("codes") is not None else {}),
             }
         if task_name == "generate_report":
             return self.reports.generate(db, run_id=run_id)
@@ -386,6 +421,8 @@ class TaskService:
             return self.portfolio.run(db, run_id=run_id, user_id=kwargs.get("user_id"))
         if task_name == "backtest_rotation":
             return self.backtest.run(db, run_id=run_id)
+        if task_name == "backtest_strategy_replay":
+            return self.strategy_replay_backtest.run(db, run_id=run_id)
         if task_name == "backtest_ablation":
             return self.backtest.run_ablation(db, run_id=run_id)
         if task_name == "backtest_crosscheck":
@@ -535,7 +572,16 @@ class TaskService:
     def run(self, db: Session, task_name: str, **kwargs) -> dict:
         if task_name not in self.task_names:
             raise UnknownTaskError(task_name)
-        with _task_lock(db):
+        if task_name in {"bootstrap", "full_pipeline"} and kwargs.get("codes") is not None:
+            raise ValueError("execution_scope_composite_task_unsupported")
+        require_task_write(self.settings, task_name, **kwargs)
+        if getattr(self.settings, "workspace_research_source", "database") == "local_bundle":
+            # Unified display-only guard: no cloud research raw/derived writes.
+            # Single audited maintenance exception (owner-approved 2026-10-15):
+            # refresh_decision_board may rebuild the read model from already
+            # stored rows, never with refresh_input (that would fetch market data).
+            _audit_display_only_exception(db, task_name, kwargs)
+        with board_maintenance_scope(self.settings, task_name), _task_lock(db):
             requested_run_id = kwargs.pop("run_id", None)
             run_id = requested_run_id or uuid4().hex
             started = datetime.now(self.settings.timezone)
@@ -607,7 +653,8 @@ class TaskService:
                 from app.services.task_outcome import normalize_outcome
                 result = normalize_outcome(self._execute(db, task_name, run_id, **kwargs))
                 from app.services.settlement import stamp_output_completion
-                result = stamp_output_completion(db, self.settings, task_name, result, started)
+                result = stamp_output_completion(db, self.settings, task_name, result, started,
+                    **({"codes": kwargs["codes"]} if kwargs.get("codes") is not None else {}))
                 if task is not None:
                     task.status = result["status"]
                     task.result_json = result

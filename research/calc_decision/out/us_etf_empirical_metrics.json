@@ -1,0 +1,762 @@
+{
+  "513100.SH": {
+    "name": "纳斯达克100ETF",
+    "bars": 2327,
+    "date_range": [
+      "2017-03-23",
+      "2026-10-26"
+    ],
+    "sample_limitations": {
+      "is_small_sample": false,
+      "warning": "样本期较为充分，但需考虑跨境交易溢价及海外市场休市影响。"
+    },
+    "factors": {
+      "tsmom_12m": {
+        "factor": "tsmom_12m",
+        "net_sharpe": 0.893,
+        "max_drawdown": -28.57,
+        "trade_stats": {
+          "total_trades": 16,
+          "net_win_rate": 50.0,
+          "profit_factor": 9.434,
+          "net_expectancy_bps": 936.0
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0094,
+            "hit_rate": 53.28,
+            "wilson_ci": [
+              50.98,
+              55.57
+            ]
+          },
+          "h3": {
+            "ic": 0.0189,
+            "hit_rate": 56.82,
+            "wilson_ci": [
+              54.53,
+              59.08
+            ]
+          },
+          "h7": {
+            "ic": 0.038,
+            "hit_rate": 60.15,
+            "wilson_ci": [
+              57.88,
+              62.39
+            ]
+          },
+          "h20": {
+            "ic": 0.0433,
+            "hit_rate": 64.88,
+            "wilson_ci": [
+              62.64,
+              67.06
+            ]
+          },
+          "h60": {
+            "ic": 0.0645,
+            "hit_rate": 72.06,
+            "wilson_ci": [
+              69.92,
+              74.11
+            ]
+          }
+        }
+      },
+      "tsmom_volscaled": {
+        "factor": "tsmom_volscaled",
+        "net_sharpe": 0.893,
+        "max_drawdown": -28.57,
+        "trade_stats": {
+          "total_trades": 16,
+          "net_win_rate": 50.0,
+          "profit_factor": 9.434,
+          "net_expectancy_bps": 936.0
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0234,
+            "hit_rate": 53.28,
+            "wilson_ci": [
+              50.98,
+              55.57
+            ]
+          },
+          "h3": {
+            "ic": 0.0453,
+            "hit_rate": 56.82,
+            "wilson_ci": [
+              54.53,
+              59.08
+            ]
+          },
+          "h7": {
+            "ic": 0.0904,
+            "hit_rate": 60.15,
+            "wilson_ci": [
+              57.88,
+              62.39
+            ]
+          },
+          "h20": {
+            "ic": 0.1304,
+            "hit_rate": 64.88,
+            "wilson_ci": [
+              62.64,
+              67.06
+            ]
+          },
+          "h60": {
+            "ic": 0.1074,
+            "hit_rate": 72.06,
+            "wilson_ci": [
+              69.92,
+              74.11
+            ]
+          }
+        }
+      },
+      "turtle_20_10": {
+        "factor": "turtle_20_10",
+        "net_sharpe": 0.889,
+        "max_drawdown": -21.27,
+        "trade_stats": {
+          "total_trades": 37,
+          "net_win_rate": 56.76,
+          "profit_factor": 3.792,
+          "net_expectancy_bps": 353.5
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0142,
+            "hit_rate": 53.53,
+            "wilson_ci": [
+              50.77,
+              56.27
+            ]
+          },
+          "h3": {
+            "ic": 0.032,
+            "hit_rate": 59.17,
+            "wilson_ci": [
+              56.44,
+              61.86
+            ]
+          },
+          "h7": {
+            "ic": 0.0373,
+            "hit_rate": 62.26,
+            "wilson_ci": [
+              59.55,
+              64.9
+            ]
+          },
+          "h20": {
+            "ic": 0.0041,
+            "hit_rate": 65.33,
+            "wilson_ci": [
+              62.64,
+              67.92
+            ]
+          },
+          "h60": {
+            "ic": -0.059,
+            "hit_rate": 70.29,
+            "wilson_ci": [
+              67.68,
+              72.78
+            ]
+          }
+        }
+      },
+      "dual_ma_20_60": {
+        "factor": "dual_ma_20_60",
+        "net_sharpe": 0.614,
+        "max_drawdown": -33.81,
+        "trade_stats": {
+          "total_trades": 21,
+          "net_win_rate": 57.14,
+          "profit_factor": 3.223,
+          "net_expectancy_bps": 459.1
+        },
+        "horizons": {
+          "h1": {
+            "ic": -0.004,
+            "hit_rate": 53.1,
+            "wilson_ci": [
+              50.6,
+              55.59
+            ]
+          },
+          "h3": {
+            "ic": -0.0283,
+            "hit_rate": 55.98,
+            "wilson_ci": [
+              53.48,
+              58.45
+            ]
+          },
+          "h7": {
+            "ic": -0.0436,
+            "hit_rate": 59.21,
+            "wilson_ci": [
+              56.73,
+              61.65
+            ]
+          },
+          "h20": {
+            "ic": -0.0559,
+            "hit_rate": 64.22,
+            "wilson_ci": [
+              61.77,
+              66.6
+            ]
+          },
+          "h60": {
+            "ic": -0.1077,
+            "hit_rate": 68.5,
+            "wilson_ci": [
+              66.1,
+              70.81
+            ]
+          }
+        }
+      },
+      "macd": {
+        "factor": "macd",
+        "net_sharpe": 0.358,
+        "max_drawdown": -34.86,
+        "trade_stats": {
+          "total_trades": 94,
+          "net_win_rate": 50.0,
+          "profit_factor": 1.376,
+          "net_expectancy_bps": 55.0
+        },
+        "horizons": {
+          "h1": {
+            "ic": -0.013,
+            "hit_rate": 52.09,
+            "wilson_ci": [
+              49.26,
+              54.91
+            ]
+          },
+          "h3": {
+            "ic": 0.0006,
+            "hit_rate": 56.77,
+            "wilson_ci": [
+              53.95,
+              59.55
+            ]
+          },
+          "h7": {
+            "ic": 0.0326,
+            "hit_rate": 60.75,
+            "wilson_ci": [
+              57.95,
+              63.48
+            ]
+          },
+          "h20": {
+            "ic": 0.0853,
+            "hit_rate": 66.92,
+            "wilson_ci": [
+              64.19,
+              69.54
+            ]
+          },
+          "h60": {
+            "ic": 0.0016,
+            "hit_rate": 73.29,
+            "wilson_ci": [
+              70.68,
+              75.75
+            ]
+          }
+        }
+      },
+      "z_mr_20": {
+        "factor": "z_mr_20",
+        "net_sharpe": 0.403,
+        "max_drawdown": -21.95,
+        "trade_stats": {
+          "total_trades": 125,
+          "net_win_rate": 60.8,
+          "profit_factor": 1.629,
+          "net_expectancy_bps": 46.0
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0158,
+            "hit_rate": 48.63,
+            "wilson_ci": [
+              46.6,
+              50.67
+            ]
+          },
+          "h3": {
+            "ic": -0.0078,
+            "hit_rate": 47.03,
+            "wilson_ci": [
+              45.0,
+              49.07
+            ]
+          },
+          "h7": {
+            "ic": -0.0228,
+            "hit_rate": 45.07,
+            "wilson_ci": [
+              43.04,
+              47.11
+            ]
+          },
+          "h20": {
+            "ic": -0.0398,
+            "hit_rate": 43.27,
+            "wilson_ci": [
+              41.25,
+              45.31
+            ]
+          },
+          "h60": {
+            "ic": 0.0543,
+            "hit_rate": 44.22,
+            "wilson_ci": [
+              42.18,
+              46.28
+            ]
+          }
+        }
+      },
+      "td9_setup": {
+        "factor": "td9_setup",
+        "net_sharpe": 0.577,
+        "max_drawdown": -3.55,
+        "trade_stats": {
+          "total_trades": 21,
+          "net_win_rate": 61.9,
+          "profit_factor": 3.364,
+          "net_expectancy_bps": 65.4
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0382,
+            "hit_rate": 66.67,
+            "wilson_ci": [
+              45.37,
+              82.81
+            ]
+          },
+          "h3": {
+            "ic": 0.0463,
+            "hit_rate": 71.43,
+            "wilson_ci": [
+              50.04,
+              86.19
+            ]
+          },
+          "h7": {
+            "ic": 0.0518,
+            "hit_rate": 71.43,
+            "wilson_ci": [
+              50.04,
+              86.19
+            ]
+          },
+          "h20": {
+            "ic": 0.0158,
+            "hit_rate": 61.9,
+            "wilson_ci": [
+              40.88,
+              79.25
+            ]
+          },
+          "h60": {
+            "ic": 0.0313,
+            "hit_rate": 76.19,
+            "wilson_ci": [
+              54.91,
+              89.37
+            ]
+          }
+        }
+      }
+    }
+  },
+  "513500.SH": {
+    "name": "标普500ETF",
+    "bars": 278,
+    "date_range": [
+      "2025-08-18",
+      "2026-10-14"
+    ],
+    "sample_limitations": {
+      "is_small_sample": true,
+      "warning": "样本量较小（少于500根日线或闭合交易极少），结果仅供探索性参考，不可据此形成强烈推荐。"
+    },
+    "factors": {
+      "tsmom_12m": {
+        "factor": "tsmom_12m",
+        "net_sharpe": 0.582,
+        "max_drawdown": -2.15,
+        "trade_stats": {},
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              13.32
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              14.31
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              16.82
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              39.03
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              0.0
+            ]
+          }
+        }
+      },
+      "tsmom_volscaled": {
+        "factor": "tsmom_volscaled",
+        "net_sharpe": 0.582,
+        "max_drawdown": -2.15,
+        "trade_stats": {},
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              13.32
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              14.31
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              16.82
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              39.03
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              0.0
+            ]
+          }
+        }
+      },
+      "turtle_20_10": {
+        "factor": "turtle_20_10",
+        "net_sharpe": 1.037,
+        "max_drawdown": -5.6,
+        "trade_stats": {
+          "total_trades": 3,
+          "net_win_rate": 100.0,
+          "profit_factor": null,
+          "net_expectancy_bps": 483.9
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.05
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.05
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.05
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.09
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.58
+            ]
+          }
+        }
+      },
+      "dual_ma_20_60": {
+        "factor": "dual_ma_20_60",
+        "net_sharpe": 0.449,
+        "max_drawdown": -5.7,
+        "trade_stats": {
+          "total_trades": 2,
+          "net_win_rate": 50.0,
+          "profit_factor": 0.687,
+          "net_expectancy_bps": -57.7
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.33
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.36
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.42
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              2.63
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              3.56
+            ]
+          }
+        }
+      },
+      "macd": {
+        "factor": "macd",
+        "net_sharpe": 0.555,
+        "max_drawdown": -8.78,
+        "trade_stats": {
+          "total_trades": 12,
+          "net_win_rate": 41.67,
+          "profit_factor": 1.717,
+          "net_expectancy_bps": 49.1
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              3.43
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              3.5
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              3.53
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              3.6
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              4.18
+            ]
+          }
+        }
+      },
+      "z_mr_20": {
+        "factor": "z_mr_20",
+        "net_sharpe": 0.91,
+        "max_drawdown": -11.89,
+        "trade_stats": {
+          "total_trades": 18,
+          "net_win_rate": 66.67,
+          "profit_factor": 2.254,
+          "net_expectancy_bps": 60.5
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              1.47
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              1.48
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              1.51
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              1.59
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              1.9
+            ]
+          }
+        }
+      },
+      "td9_setup": {
+        "factor": "td9_setup",
+        "net_sharpe": -0.314,
+        "max_drawdown": -1.19,
+        "trade_stats": {
+          "total_trades": 2,
+          "net_win_rate": 50.0,
+          "profit_factor": 0.655,
+          "net_expectancy_bps": -20.6
+        },
+        "horizons": {
+          "h1": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              65.76
+            ]
+          },
+          "h3": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              65.76
+            ]
+          },
+          "h7": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              65.76
+            ]
+          },
+          "h20": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              65.76
+            ]
+          },
+          "h60": {
+            "ic": 0.0,
+            "hit_rate": 0.0,
+            "wilson_ci": [
+              0.0,
+              65.76
+            ]
+          }
+        }
+      }
+    }
+  }
+}

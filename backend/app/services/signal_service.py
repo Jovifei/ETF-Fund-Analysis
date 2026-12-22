@@ -31,6 +31,7 @@ from app.services.snapshot_contract import (
 )
 from app.services.trading_calendar_service import TradingCalendarService
 from app.utils.hashing import stable_hash
+from app.services.settled_daily_input import SettledDailyInput, require_settled_daily_input
 from app.utils.numbers import clamp
 
 
@@ -57,6 +58,34 @@ class CandidateSignal:
     first_step_target_weight: float = 0.0
     state: str = "观察"
     actionable: bool = False
+
+
+def blended_signal_score(
+    technical: float, risk_score: float, theme_score: float,
+    forecast_score: float, portfolio_fit: float, quality_score: float,
+) -> float:
+    """Single runtime/replay scoring formula; unknown inputs stay explicitly unplayed."""
+    return clamp(
+        technical * 0.35 + (100 - risk_score) * 0.20
+        + theme_score * 0.20 + forecast_score * 0.15
+        + portfolio_fit * 0.05 + quality_score * 0.05,
+        0, 100,
+    )
+
+
+def raw_signal_target(score: float, current_weight: float, cfg: dict) -> float:
+    """Runtime first-pass target, before market, theme and step constraints."""
+    if score >= 78:
+        target = 0.20
+    elif score >= 68:
+        target = 0.14
+    elif score >= 58:
+        target = 0.07
+    elif score >= 48 and current_weight > 0:
+        target = min(current_weight, 0.05)
+    else:
+        target = 0.0
+    return min(target, float(cfg["single_fund_target_cap"]))
 
 
 class SignalService:
@@ -185,6 +214,7 @@ class SignalService:
         holding: object | None,
         current_weight: float,
         now: datetime,
+        *, research_input: SettledDailyInput | None = None,
     ) -> CandidateSignal:
         preflight = self.preflight.check_instrument(db, instrument, now)
         from app.services.qualification_gate import quote_reasons
@@ -200,7 +230,19 @@ class SignalService:
         risk_score = float(indicator.risk_score if indicator else 100)
         data_quality = float(indicator.data_quality if indicator else 0)
         theme_score, news_evidence = self._news_theme_score(db, instrument, now)
-        quality_score, quality_risks = self._fund_quality(quote, indicator)
+        quality_quote = quote
+        if research_input is not None:
+            from types import SimpleNamespace
+            from app.providers.data_contract import history_issues
+            bases = list(db.scalars(select(DailyBar.adjust).where(
+                DailyBar.instrument_id == instrument.id).distinct()))
+            daily = None
+            if len(bases) == 1 and instrument.id not in history_issues(db, self.settings, [instrument.id]):
+                daily = db.scalar(select(DailyBar).where(DailyBar.instrument_id == instrument.id,
+                    DailyBar.trade_date == datetime.fromisoformat(research_input.base["target_trade_date"]).date(),
+                    DailyBar.adjust == bases[0]).order_by(DailyBar.id.desc()))
+            quality_quote = SimpleNamespace(amount=daily.amount, premium_rate=None) if daily else None
+        quality_score, quality_risks = self._fund_quality(quality_quote, indicator)
         risks.extend(quality_risks)
 
         forecast_scores: list[float] = []
@@ -215,36 +257,10 @@ class SignalService:
         forecast_score = sum(forecast_scores) / forecast_weight if forecast_weight else 50.0
 
         portfolio_fit = 60.0 if current_weight == 0 else max(20.0, 70.0 - current_weight * 150)
-        score = (
-            technical * 0.35
-            + (100 - risk_score) * 0.20
-            + theme_score * 0.20
-            + forecast_score * 0.15
-            + portfolio_fit * 0.05
-            + quality_score * 0.05
+        score = blended_signal_score(
+            technical, risk_score, theme_score, forecast_score, portfolio_fit, quality_score
         )
-        if indicator:
-            reasons.extend(indicator.values_json.get("technical_reasons", []))
-        if news_evidence:
-            reasons.append(f"近 72 小时主题新闻 {len(news_evidence)} 条")
-        one_day = forecasts.get(1)
-        if one_day and one_day.p_up is not None:
-            reasons.append(f"1日上涨概率 {one_day.p_up * 100:.1f}%（{one_day.calibration_status}）")
-        if quote and quote.premium_rate is not None:
-            reasons.append(f"场内溢价率 {quote.premium_rate:.2f}%")
-
-        if score >= 78:
-            raw_target = 0.20
-        elif score >= 68:
-            raw_target = 0.14
-        elif score >= 58:
-            raw_target = 0.07
-        elif score >= 48 and current_weight > 0:
-            raw_target = min(current_weight, 0.05)
-        else:
-            raw_target = 0.0
-        max_cap = float(self.strategy["signal"]["single_fund_target_cap"])
-        raw_target = min(raw_target, max_cap)
+        raw_target = raw_signal_target(score, current_weight, self.strategy["signal"])
 
         source_factor = 100.0 if quote and quote.is_realtime and not quote.degraded_reason else 55.0
         forecast_conf = sum(forecast_confidences) / len(forecast_confidences) if forecast_confidences else 25.0
@@ -361,10 +377,18 @@ class SignalService:
             item.reasons.append(f"迟滞过滤：{int(min_minutes)} 分钟内分数变化不足 {score_delta:g}")
             item.reasons = list(dict.fromkeys(item.reasons))[:10]
 
-    def refresh_all(self, db: Session, run_id: str | None = None) -> dict:
+    def refresh_all(self, db: Session, run_id: str | None = None, *, codes: list[str] | None = None,
+                    research_input: SettledDailyInput | None = None) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "SignalService.refresh_all")
         run_id = run_id or uuid4().hex
         now = datetime.now(self.settings.timezone)
+        if research_input is not None:
+            require_settled_daily_input(db, self.settings, research_input, at=now, codes=codes)
         instruments = db.scalars(select(Instrument).where(Instrument.enabled.is_(True))).all()
+        from app.services.execution_scope import target_instruments, scope_metadata
+        targets = target_instruments(instruments, codes)
+        target_ids = {item.id for item in targets}
 
         from app.providers.data_contract import history_issues, qualified_research_history
         blocked = history_issues(db, self.settings, [item.id for item in instruments])
@@ -427,6 +451,7 @@ class SignalService:
             if previous:
                 previous_signals[instrument.id] = previous
 
+        # Preserve regime/portfolio context before limiting persistence targets.
         candidates = [
             self._build_candidate(
                 db,
@@ -437,6 +462,7 @@ class SignalService:
                 None,
                 0.0,
                 now,
+                **({"research_input": research_input} if research_input is not None else {}),
             )
             for instrument in instruments
         ]
@@ -454,6 +480,8 @@ class SignalService:
         created = 0
         state_counts: dict[str, int] = defaultdict(int)
         for item in candidates:
+            if item.instrument.id not in target_ids:
+                continue
             snapshot_inputs = {
                 "contract_version": SIGNAL_INPUT_CONTRACT_VERSION,
                 "formal_forecast_horizons": self._formal_forecast_horizons(),
@@ -461,6 +489,7 @@ class SignalService:
                     str(key): value for key, value in self._forecast_score_weights().items()
                 },
                 "quote_input_hash": item.quote.quality_hash if item.quote else None,
+                **({"research_input": research_input.observation} if research_input is not None else {}),
                 "indicator": (
                     {
                         "input_hash": item.indicator.input_hash,
@@ -487,7 +516,28 @@ class SignalService:
                 "snapshot_inputs": snapshot_inputs,
                 "strategy": self.strategy,
             }
+            from app.services.strategy_replay_contract import build_strategy_replay_contract
+            replay = build_strategy_replay_contract(
+                self.strategy,
+                status="runtime_signal_observation",
+                source=type(self).__name__,
+                feature_basis="current_snapshots",
+                as_of=(item.indicator.as_of_date.isoformat() if item.indicator else None),
+                family_scores=(
+                    (item.indicator.values_json or {}).get("strategy_family_scores")
+                    if item.indicator else None
+                ),
+                composite_score=(
+                    (item.indicator.values_json or {}).get("strategy_composite_score")
+                    if item.indicator else None
+                ),
+                action=item.state,
+                target_weight=item.target_weight,
+                first_step_target_weight=item.first_step_target_weight,
+                market_regime=market_regime,
+            )
             evidence = {
+                "strategy_replay_contract": replay,
                 "snapshot_inputs": snapshot_inputs,
                 "theme_score": item.theme_score,
                 "fund_quality_score": item.fund_quality_score,
@@ -544,10 +594,13 @@ class SignalService:
                 "exposure_cap": exposure_cap,
             },
         )
-        return {
+        result = {
             "run_id": run_id,
             "created": created,
             "state_counts": dict(state_counts),
             "market_regime": market_regime,
             "exposure_cap": exposure_cap,
         }
+        if codes is not None:
+            result.update(requested=len(targets), completed=created, **scope_metadata(instruments, codes))
+        return result

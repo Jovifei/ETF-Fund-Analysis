@@ -7,8 +7,8 @@ import pytest
 from app.workspace.chan_chart_overlay import project_persisted_chan
 
 FIXTURES = Path(__file__).resolve().parents[2] / "frontend" / "tests" / "fixtures"
-BASE = json.loads((FIXTURES / "chan_chart_projection.json").read_text())
-REVISION = json.loads((FIXTURES / "chan_revision_evidence.json").read_text())
+BASE = json.loads((FIXTURES / "chan_chart_projection.json").read_text(encoding="utf-8"))
+REVISION = json.loads((FIXTURES / "chan_revision_evidence.json").read_text(encoding="utf-8"))
 
 
 def test_revision_metadata_is_allowlisted_and_does_not_change_the_existing_projection():

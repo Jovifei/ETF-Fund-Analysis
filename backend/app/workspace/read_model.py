@@ -6,14 +6,20 @@ Private holdings are joined per request and never enter a shared response cache.
 """
 from __future__ import annotations
 
+from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 import json
+from collections import OrderedDict
 from datetime import UTC, datetime, time
 from pathlib import Path
+from threading import Lock
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pandas as pd
-from sqlalchemy import case, func, or_, select
+from fastapi.encoders import jsonable_encoder
+from sqlalchemy import Text, case, cast, func, or_, select
 from sqlalchemy.orm import Session
+from starlette.responses import JSONResponse, Response
 
 from app.core.config import Settings
 from app.models import (
@@ -45,6 +51,7 @@ from app.workspace.config import workspace_settings
 from app.workspace.detail_availability import build_detail_availability, forecast_availability
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+_UNSET = object()
 
 _SEARCH_ALIASES = {
     # Cross-border products are not consistently labeled with the word
@@ -77,6 +84,41 @@ def latest_rows(db: Session, model, ids: list[int], *ordering, partitions=None) 
     if partitions:
         return {(row.instrument_id, row.horizon): row for row in rows}
     return {row.instrument_id: row for row in rows}
+
+
+def local_bundle_pricing(settings: Settings, *, now: datetime | None = None) -> tuple[dict | None, dict[str, dict], int | None]:
+    """Read approved public quotes once; never substitute frozen cloud quotes.
+
+    Freshness comes from the single display-read authority so detail pages and
+    personal views cannot disagree about the same quote.
+    """
+    from app.workspace.local_display_read import (
+        LocalDisplayReader,
+        LocalDisplayStore,
+        bundle_is_stale,
+        quote_display_state,
+    )
+
+    try:
+        store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+        bundle = LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha,
+                                    config_hash=settings.shadow_sync_config_hash).load_bundle(None)
+    except (OSError, ValueError):
+        bundle = None
+    if not bundle:
+        return None, {}, None
+
+    manifest = bundle["manifest"]
+    reference = now or datetime.now(UTC)
+    stale = bundle_is_stale(bundle, now=reference)
+    generation = manifest.get("sequence")
+    quotes = {}
+    for code, detail in bundle.get("parts", {}).get("details", {}).items():
+        raw = detail.get("quote") if isinstance(detail, dict) else None
+        if not isinstance(raw, dict):
+            continue
+        quotes[code] = {**quote_display_state(raw, expired=stale, now=reference), "generation": generation}
+    return bundle, quotes, generation
 
 
 def quote_view(quote, settings: Settings, *, as_of: datetime | None = None) -> dict:
@@ -150,18 +192,20 @@ def search_instruments(db: Session, settings: Settings, q: str, limit: int, user
     query = query.order_by(*priority, Instrument.ts_code).offset(offset).limit(limit)
     instruments = list(db.scalars(query))
     ids = [row.id for row in instruments]
-    quotes = latest_rows(db, QuoteSnapshot, ids, QuoteSnapshot.quote_time.desc())
+    local_only = settings.workspace_research_source == "local_bundle"
+    bundle_quotes = local_bundle_pricing(settings)[1] if local_only else {}
+    quotes = {} if local_only else latest_rows(db, QuoteSnapshot, ids, QuoteSnapshot.quote_time.desc())
     watched = set(db.scalars(select(UserWatchlistEntry.instrument_id).where(UserWatchlistEntry.user_id == user_id, UserWatchlistEntry.instrument_id.in_(ids)))) if ids else set()
     held = set(db.scalars(select(Holding.instrument_id).where(Holding.user_id == user_id, Holding.instrument_id.in_(ids)))) if ids else set()
     return {
         "scope": "synced_catalog", "match_context": match_context, "provider_called": False, "total": total, "offset": offset, "limit": limit, "has_more": offset + len(instruments) < total,
-        "items": [{"ts_code": row.ts_code, "name": row.name, "kind": row.kind, "theme": row.theme_l1, "theme_detail": row.theme_l2, "enabled": row.enabled, "quote": quote_view(quotes.get(row.id), settings), "match_reason": matching_reason(row, terms), "market_cap_cny": (row.metadata_json or {}).get("market_cap_cny"), "turnover_cny": (row.metadata_json or {}).get("turnover_cny"), "metadata_as_of": (row.metadata_json or {}).get("catalog_as_of"), "watched": row.id in watched, "held": row.id in held} for row in instruments],
+        "items": [{"ts_code": row.ts_code, "name": row.name, "kind": row.kind, "theme": row.theme_l1, "theme_detail": row.theme_l2, "enabled": row.enabled, "quote": bundle_quotes.get(row.ts_code) or quote_view(quotes.get(row.id), settings), "match_reason": matching_reason(row, terms), "market_cap_cny": (row.metadata_json or {}).get("market_cap_cny"), "turnover_cny": (row.metadata_json or {}).get("turnover_cny"), "metadata_as_of": (row.metadata_json or {}).get("catalog_as_of"), "watched": row.id in watched, "held": row.id in held} for row in instruments],
         "note": "仅搜索已同步证券目录。新增目录/历史数据由独立任务处理，不阻塞搜索。",
     }
 
 
 def compact_row(row: dict) -> dict:
-    keys = ("ts_code", "name", "kind", "theme_l1", "theme_l2", "grade", "grade_reason", "freshness", "data_status", "return_1d", "return_5d", "returns", "volume", "ma", "macd", "kdj", "rsi", "td", "sector", "chan", "indicator", "indicator_as_of", "provisional", "quote", "forecasts", "research_only", "entry_exit_ref", "theme_relative_strength", "support_resistance")
+    keys = ("ts_code", "name", "kind", "theme_l1", "theme_l2", "grade", "grade_reason", "freshness", "data_status", "return_1d", "return_5d", "returns", "volume", "ma", "macd", "kdj", "rsi", "td", "sector", "chan", "indicator", "indicator_as_of", "provisional", "quote", "forecasts", "structure_v1", "structure_shadow", "research_only", "entry_exit_ref", "theme_relative_strength", "support_resistance")
     result = {key: row.get(key) for key in keys}
     history = row.get("history") or []
     result["price"] = number(history[-1].get("close")) if history else number((row.get("support_resistance") or {}).get("current_price"))
@@ -172,13 +216,72 @@ def compact_row(row: dict) -> dict:
 
 def overview(db: Session, settings: Settings, horizon: int = 1, offset: int = 0, limit: int = 100, theme: str | None = None) -> dict:
     payload = DecisionBoardService(settings).read_latest(db, horizon=horizon) or {}
+    return _overview_projection(payload, settings, horizon, offset, limit, theme)
+
+
+_OVERVIEW_WIRE: OrderedDict[tuple, bytes] = OrderedDict()
+_OVERVIEW_WIRE_LOCK = Lock()
+
+def _overview_bytes(payload: dict) -> bytes:
+    # Reject NaN/Infinity rather than quietly cache them as missing values.
+    return JSONResponse(jsonable_encoder(payload)).body
+
+
+def overview_response(db: Session, settings: Settings, horizon: int = 1, offset: int = 0,
+                      limit: int = 100, theme: str | None = None) -> Response:
+    """Cache only immutable public projection bytes; re-resolve newest data per read.
+
+    Complete stored JSON and metadata are the revision key, including same-ID
+    repairs. Authentication and per-user feature checks stay outside this cache.
+    No holdings, favorites, sessions, or other account data enters it.
+    """
+    service = DecisionBoardService(settings)
+    service._validate_horizon(horizon)
+    row = db.execute(select(
+        DecisionBoardSnapshot.snapshot_id, DecisionBoardSnapshot.generated_at,
+        DecisionBoardSnapshot.next_refresh_at,
+        cast(DecisionBoardSnapshot.payload_json, Text).label('payload_text'),
+    ).order_by(DecisionBoardSnapshot.generated_at.desc(), DecisionBoardSnapshot.id.desc()).limit(1)).first()
+    if row is None:
+        content = _overview_bytes(_overview_projection(service._empty_payload(horizon), settings, horizon, offset, limit, theme))
+        return Response(content, media_type='application/json')
+    reference = datetime.now(settings.timezone)
+    generated = row.generated_at
+    generated = generated.replace(tzinfo=settings.timezone) if generated.tzinfo is None else generated.astimezone(settings.timezone)
+    config_hash = stable_hash(settings.load_strategy())
+    key = (row.snapshot_id, row.generated_at, row.next_refresh_at, row.payload_text,
+           config_hash, settings.market_provider,
+           str(settings.timezone), generated > reference, horizon, offset, limit, theme)
+    # Two complete keys, each at most 8M characters, bound retention. Large
+    # exceptional snapshots still work through the identical uncached projection.
+    cacheable = len(row.payload_text) <= 8 * 1024 * 1024
+    with _OVERVIEW_WIRE_LOCK:
+        content = _OVERVIEW_WIRE.get(key) if cacheable else None
+        if content is not None:
+            _OVERVIEW_WIRE.move_to_end(key)
+    if content is None:
+        snapshot = SimpleNamespace(snapshot_id=row.snapshot_id, generated_at=row.generated_at,
+                                   next_refresh_at=row.next_refresh_at, payload_json=json.loads(row.payload_text))
+        payload = service._read_snapshot(snapshot, horizon=horizon, at=reference, expected_config_hash=config_hash)
+        content = _overview_bytes(_overview_projection(payload, settings, horizon, offset, limit, theme))
+        if cacheable:
+            with _OVERVIEW_WIRE_LOCK:
+                _OVERVIEW_WIRE[key] = content
+                _OVERVIEW_WIRE.move_to_end(key)
+                while len(_OVERVIEW_WIRE) > 2:
+                    _OVERVIEW_WIRE.popitem(last=False)
+    return Response(content, media_type='application/json')
+
+
+def _overview_projection(payload: dict, settings: Settings, horizon: int, offset: int,
+                         limit: int, theme: str | None) -> dict:
     rows = payload.get("rows") or []
     if theme:
         rows = [row for row in rows if theme in (row.get("theme_l1"), row.get("theme_l2"))]
     return {
         "snapshot_id": payload.get("snapshot_id"), "generated_at": payload.get("generated_at"),
         "next_refresh_at": payload.get("next_refresh_at"), "counts": payload.get("counts", {}),
-        "freshness_at_capture": payload.get("freshness", "missing"), "horizons": [1, 3, 5, 10],
+        "freshness_at_capture": payload.get("freshness", "missing"), "horizons": list(DEFAULT_RESEARCH_HORIZONS),
         "rows": [compact_row(row) for row in rows[offset:offset + limit]],
         "total": len(rows), "offset": offset, "limit": limit,
         "themes": sorted({str(row.get("theme_l1")) for row in payload.get("rows", []) if row.get("theme_l1")}),
@@ -189,16 +292,25 @@ def overview(db: Session, settings: Settings, horizon: int = 1, offset: int = 0,
 
 def holdings_view(db: Session, settings: Settings, user_id: int | None) -> dict:
     pairs = db.execute(select(Holding, Instrument).join(Instrument, Holding.instrument_id == Instrument.id).where(Holding.user_id == user_id).order_by(Holding.id).limit(500)).all()
-    quotes = latest_rows(db, QuoteSnapshot, [inst.id for _, inst in pairs], QuoteSnapshot.quote_time.desc())
-    board = DecisionBoardService(settings).read_latest(db) or {}
+    local_only = settings.workspace_research_source == "local_bundle"
+    quotes = {} if local_only else latest_rows(db, QuoteSnapshot, [inst.id for _, inst in pairs], QuoteSnapshot.quote_time.desc())
+
+    bundle, bundle_quotes, generation = local_bundle_pricing(settings) if local_only else (None, {}, None)
+    bundle_board = bundle.get("parts", {}).get("overview", {}) if bundle else None
+    bundle_details = bundle.get("parts", {}).get("details", {}) if bundle else {}
+
+    board = (bundle_board or {}) if local_only else (DecisionBoardService(settings).read_latest(db) or {})
     decisions = {row["ts_code"]: row for row in board.get("rows", [])}
     items = []
     for holding, inst in pairs:
-        quote = quote_view(quotes.get(inst.id), settings)
-        price = quote["price"]
+        det = bundle_details.get(inst.ts_code) or {}
+        quote = (bundle_quotes.get(inst.ts_code) or quote_view(None, settings)) if local_only else quote_view(quotes.get(inst.id), settings)
+        price = quote.get("price") if isinstance(quote, dict) else None
         shares, cost = float(holding.shares), float(holding.cost_price)
         market_value = shares * price if price is not None else None
-        decision = decisions.get(inst.ts_code) or {}
+        decision = decisions.get(inst.ts_code) or det.get("decision") or {}
+        # "数据异常" is a board-wide grade; a code the batch never covered is simply unpublished.
+        grade = decision.get("grade") or ("数据异常" if decision else "无快照")
         items.append({
             "ts_code": inst.ts_code, "name": inst.name, "kind": inst.kind, "theme": inst.theme_l1,
             "shares": shares, "cost_price": cost, "quote": quote,
@@ -206,7 +318,8 @@ def holdings_view(db: Session, settings: Settings, user_id: int | None) -> dict:
             "pnl": round(market_value - shares * cost, 2) if market_value is not None else None,
             "pnl_ratio": price / cost - 1 if price is not None and cost > 0 else None,
             "target_weight": holding.target_weight, "notes": holding.notes, "updated_at": iso(holding.updated_at),
-            "grade": decision.get("grade", "数据异常"), "decision_snapshot_id": board.get("snapshot_id"),
+            "grade": grade, "snapshot_available": bool(decision),
+            "decision_snapshot_id": board.get("snapshot_id"),
             "forecasts": decision.get("forecasts", {}), "support_resistance": decision.get("support_resistance"),
             "actionable": False,
         })
@@ -218,11 +331,14 @@ def holdings_view(db: Session, settings: Settings, user_id: int | None) -> dict:
         "items": items, "priced_subtotal": subtotal, "total_market_value": subtotal if complete else None,
         "pricing_complete": complete, "unpriced_count": sum(item["market_value"] is None for item in items),
         "weight_basis": "recorded_holdings_only_excludes_unrecorded_cash",
+        "generation": generation,
         "data_warning": "金额按最后可用报价估算；缺失报价不使用成本冒充现价。",
     }
 
 
-def instrument_detail(db: Session, settings: Settings, code: str, user_id: int | None, *, as_of: datetime | None = None) -> dict | None:
+def instrument_detail(db: Session, settings: Settings, code: str, user_id: int | None, *,
+                      as_of: datetime | None = None, _display_chart: object = _UNSET,
+                      include_holding: bool = True) -> dict | None:
     read_as_of = market_time(as_of or datetime.now(SHANGHAI)).astimezone(SHANGHAI)
     inst = db.scalar(select(Instrument).where(Instrument.ts_code == code, Instrument.kind.in_(("ETF", "LOF"))))
     if inst is None:
@@ -246,23 +362,41 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
     if indicator is not None and market_time(indicator.generated_at) > read_as_of:
         indicator_issues = [*indicator_issues, "indicator_snapshot_after_read_time"]
     forecast_issues = {str(h): snapshot_issues(forecasts.get((inst.id, h)), settings, expected, kind="forecast")
-                       for h in (1, 3, 5, 10)}
-    for horizon in (1, 3, 5, 10):
+                       for h in DEFAULT_RESEARCH_HORIZONS}
+    for horizon in DEFAULT_RESEARCH_HORIZONS:
         forecast = forecasts.get((inst.id, horizon))
         if forecast is not None and market_time(forecast.generated_at) > read_as_of:
             forecast_issues[str(horizon)] = [*forecast_issues[str(horizon)], "forecast_snapshot_after_read_time"]
     if indicator_issues:
         indicator = None
     forecast_rows = {}
-    for horizon in (1, 3, 5, 10):
+    for horizon in DEFAULT_RESEARCH_HORIZONS:
         item = forecasts.get((inst.id, horizon))
         if item and not forecast_issues[str(horizon)]:
             forecast_rows[str(horizon)] = {name: getattr(item, name) for name in ("p_up", "expected_return", "q10", "q50", "q90", "sample_count", "confidence", "calibration_status", "model_version", "config_hash", "terminal_price_q10", "terminal_price_q50", "terminal_price_q90")}
             forecast_rows[str(horizon)]["as_of_date"] = iso(item.as_of_date)
+            if item.expected_return is None or item.p_up is None:
+                forecast_rows[str(horizon)]["unavailable_reason"] = (item.diagnostics_json or {}).get("reason") or "forecast_value_missing"
     from app.providers.data_contract import history_issues
     issue = history_issues(db, settings, [inst.id]).get(inst.id)
     view_quote = quote_view(quote, settings, as_of=read_as_of)
-    display_chart = chart_data(db, settings, code, "1d", 60, as_of=read_as_of)
+    if _display_chart is _UNSET:
+        display_chart = chart_data(db, settings, code, "1d", 60, as_of=read_as_of)
+    elif _display_chart is None or _display_chart == {}:
+        display_chart = None
+    else:
+        # A caller may share this read transaction's raw daily chart. Retain
+        # every metadata field while preserving the detail's 60-bar window.
+        if not isinstance(_display_chart, dict):
+            raise ValueError("precomputed detail chart must be a daily chart")
+        chart_as_of = _display_chart.get("as_of")
+        normalized_as_of = market_time(chart_as_of) if isinstance(chart_as_of, (str, datetime)) else None
+        if (str(_display_chart.get("ts_code", "")).strip().upper() != code.strip().upper()
+                or _display_chart.get("interval") != "1d"
+                or normalized_as_of is None or normalized_as_of.astimezone(SHANGHAI) != read_as_of):
+            raise ValueError("precomputed detail chart identity does not match read")
+        display_chart = {**_display_chart, "bars": (_display_chart.get("bars") or [])[-60:],
+                         "research_bars": (_display_chart.get("research_bars") or [])[-60:]}
     raw_chart_bars = (display_chart or {}).get("bars") or []
     research_chart_bars = (display_chart or {}).get("research_bars") or raw_chart_bars
     last = (raw_chart_bars or [None])[-1]
@@ -275,7 +409,9 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
                       "price_basis": "historical_close", "is_realtime": False}
     if issue:
         forecast_rows = {}
-    personal = next((item for item in holdings_view(db, settings, user_id)["items"] if item["ts_code"] == code), None)
+    personal = None
+    if include_holding:
+        personal = next((item for item in holdings_view(db, settings, user_id)["items"] if item["ts_code"] == code), None)
     indicator_available = any(number(value) is not None for value in display_values.values())
     history_reason = (display_chart or {}).get("reason") if not (display_chart or {}).get("available") else None
     volume_missing = (display_chart or {}).get("qualification") in {"legacy_units_unverified", "historical_price_only"} or any(
@@ -314,7 +450,7 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
     availability = availability_result["modules"]
     availability["forecasts"]["by_horizon"] = {
         str(h): forecast_availability(forecasts.get((inst.id, h)), forecast_issues[str(h)], history_issue=issue)
-        for h in (1, 3, 5, 10)
+        for h in DEFAULT_RESEARCH_HORIZONS
     }
     decision_explanation = {
         "conclusion": row.get("grade") if row else None,
@@ -640,6 +776,26 @@ def portfolio_risk(db: Session, settings: Settings, user_id: int | None) -> dict
     portfolio = holdings_view(db, settings, user_id)
     items = portfolio["items"][:60]
     codes = [item["ts_code"] for item in items]
+    if getattr(settings, "workspace_research_source", "database") == "local_bundle":
+        # Cloud daily bars are not the active research dataset in local_bundle mode; correlating
+        # them would present frozen history (e.g. halted cloud scheduler) as current context.
+        last = db.execute(select(DailyBar.trade_date).join(Instrument, Instrument.id == DailyBar.instrument_id)
+                          .where(Instrument.ts_code.in_(codes)).order_by(DailyBar.trade_date.desc()).limit(1)).scalar() if codes else None
+        last_iso = last.isoformat() if last is not None else None
+        theme_weights: dict[str, float] = {}
+        for item in items:
+            if item["weight"] is not None:
+                key = item["theme"] or "未分类"
+                theme_weights[key] = theme_weights.get(key, 0) + item["weight"]
+        return {"pricing_complete": portfolio["pricing_complete"],
+                "max_weight": max((item["weight"] or 0 for item in items), default=0) if portfolio["pricing_complete"] else None,
+                "theme_weights": theme_weights, "correlations": [], "history_issues": {},
+                "correlations_reason": "local_bundle_cloud_daily_history_stale",
+                "cloud_history_as_of": last_iso, "is_stale": True, "basis": "unavailable_local_bundle",
+                "limitations": ["不含未录入现金和资产", "收益相关性不是成分股重叠", "未复权收益会受分红影响",
+                                "个人成本不参与共享市场信号",
+                                f"local_bundle 模式不基于云端日线计算收益相关性（云端历史截至 {last_iso or '无数据'}）"],
+                "actionable": False}
     pairs = db.execute(select(Instrument.ts_code, DailyBar).join(DailyBar, DailyBar.instrument_id == Instrument.id).where(Instrument.ts_code.in_(codes), DailyBar.adjust == "none").order_by(DailyBar.trade_date.desc()).limit(20000)).all() if codes else []
     from app.providers.data_contract import price_history_issue
     grouped = {code: [] for code in codes}

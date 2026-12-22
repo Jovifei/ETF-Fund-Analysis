@@ -22,6 +22,10 @@ for (const sample of [
     }
   })
   await page.route('**/api/workspace/instruments/510300.SH/chart?**', async route => {
+    if (new URL(route.request().url()).searchParams.get('interval') !== sample.interval) {
+      await route.continue()
+      return
+    }
     const response = await route.fetch()
     const payload = await response.json()
     await route.fulfill({ response, json: { ...payload, ...fixture.chart, ts_code: '510300.SH', interval: sample.interval,
@@ -34,6 +38,9 @@ for (const sample of [
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
   await page.goto('/etf/510300.SH')
+  const period = page.getByRole('button', { name: sample.interval === '1w' ? '周 K' : '月 K', exact: true })
+  await period.click()
+  await expect(period).toHaveAttribute('aria-pressed', 'true')
   const toggle = page.getByRole('checkbox', { name: '缠论笔段中枢', exact: true })
   await toggle.check()
   await expect(page.getByTestId('chart-chan-note')).toContainText(sample.label)

@@ -134,7 +134,7 @@ class SupportResistanceService:
     # -------------------------------------------------------------- 数据准备
 
     def _sr_frame(self, db: Session, instrument_id: int, *, window: int = DEFAULT_WINDOW,
-                  as_of: datetime | None = None) -> pd.DataFrame:
+                  as_of: datetime | None = None, include_indicators: bool = True) -> pd.DataFrame:
         """Bounded research history; unknown units may not feed weighted methods."""
         from app.providers.corporate_action_contract import research_history_rows, research_price_basis
         from app.providers.data_contract import finite, price_history_issue, row_units_verified
@@ -185,7 +185,7 @@ class SupportResistanceService:
         frame.attrs["contains_mock"] = any("mock" in str(row.source).lower() for row in rows)
         frame.attrs["indicator_version"] = self.indicator_version
         frame.attrs["indicator_config_hash"] = self.indicator_config_hash
-        return _with_canonical_indicators(frame, self.indicator_config)
+        return _with_canonical_indicators(frame, self.indicator_config) if include_indicators else frame
 
     # -------------------------------------------------------------- 计算/落库
 
@@ -266,6 +266,8 @@ class SupportResistanceService:
     def compute(self, db: Session, instrument_id: int, *, computed_by: str = "scheduled",
                 as_of: datetime | None = None) -> dict[str, Any]:
         """显式任务计算并落库；页面读取不触发本方法。"""
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "support_resistance.compute")
         frame = self._sr_frame(db, instrument_id, as_of=as_of)
         bars = len(frame)
         issue = frame.attrs.get("history_issue")
@@ -315,6 +317,8 @@ class SupportResistanceService:
 
     def capture_for_instruments(self, db: Session, instruments: list[Instrument], *, computed_by: str = "scheduled") -> int:
         """为一批标的刷新快照；单标的失败用 SAVEPOINT 隔离，不污染调用方事务。"""
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "support_resistance.capture")
         captured = 0
         for instrument in instruments:
             try:
@@ -336,7 +340,8 @@ class SupportResistanceService:
         )
         if not self._snapshot_identity_matches(snapshot):
             return None
-        frame = self._sr_frame(db, instrument_id)
+        # Identity validation uses the unchanged price lineage, not derived indicators.
+        frame = self._sr_frame(db, instrument_id, include_indicators=False)
         if frame.empty or frame.iloc[-1]["trade_date"] != snapshot.as_of_date:
             return None
         payload = dict(snapshot.payload_json or {})

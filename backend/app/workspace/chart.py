@@ -6,7 +6,6 @@ frame with other diagnostics. Use this very same base formula for chart parity.
 """
 from __future__ import annotations
 
-import copy
 import json
 import math
 from functools import lru_cache
@@ -32,22 +31,25 @@ def build_indicator_series(rows: list[dict], config: dict) -> list[dict]:
     frame = pd.DataFrame(rows).rename(columns={"date": "trade_date"})
     result = calculate_indicators(frame, config)
     ordered = sorted(rows, key=lambda row: row["date"])
+    values = result.frame.reindex(columns=CORE_FIELDS).to_dict(orient="records")
     # Use unrounded numbers in the wire protocol. Presentation rounds only.
     return [
-        {**row, "indicators": {field: number(result.frame.iloc[index].get(field)) for field in CORE_FIELDS}}
-        for index, row in enumerate(ordered)
+        {**row, "indicators": {field: number(value[field]) for field in CORE_FIELDS}}
+        for row, value in zip(ordered, values, strict=True)
     ]
 
 
 @lru_cache(maxsize=24)
-def _cached(rows_json: str, config_json: str) -> tuple[dict, ...]:
-    return tuple(build_indicator_series(json.loads(rows_json), json.loads(config_json)))
+def _cached(rows_json: str, config_json: str) -> str:
+    return json.dumps(build_indicator_series(json.loads(rows_json), json.loads(config_json)),
+                      ensure_ascii=False, allow_nan=False)
 
 
 def cached_indicator_series(rows: list[dict], config: dict) -> list[dict]:
     # Inputs contain public market bars only. No user/cost/token can enter this
     # bounded cache. Revision of any historic bar invalidates the complete key.
-    return copy.deepcopy(list(_cached(
+    # The cached JSON is immutable; decoding gives each caller an isolated tree.
+    return json.loads(_cached(
         json.dumps(rows, ensure_ascii=False, sort_keys=True, allow_nan=False),
         json.dumps(config, ensure_ascii=False, sort_keys=True, allow_nan=False),
-    )))
+    ))

@@ -104,7 +104,7 @@ def build_bundle(db: Session, settings: Settings, request: ResearchRequest, user
         "quality": quality, "privacy": "personal" if request.include_holdings else "market_only",
         "evidence": evidence,
         "constraints": {
-            "research_only": True, "actionable": False, "horizons": [1, 3, 5, 10],
+            "research_only": True, "actionable": False, "horizons": [1, 3, 7, 20, 60],
             "no_shell": True, "no_free_network": True, "no_database_access": True,
             "no_indicator_recalculation": True, "no_action_or_position_output": True,
             "historical_1430_backtest": "not_qualified", "external_content_is_untrusted": True,
@@ -119,6 +119,8 @@ def build_bundle(db: Session, settings: Settings, request: ResearchRequest, user
 
 
 def enqueue(db: Session, settings: Settings, request: ResearchRequest, user_id: int | None) -> tuple[WorkspaceResearchJob, bool]:
+    from app.services.research_write_guard import require_research_write
+    require_research_write(settings, "research_jobs")
     scope = owner_scope(user_id)
     lock_owner(db, scope)
     base_request = request.model_dump(exclude={"request_key"})

@@ -39,16 +39,53 @@ from app.services.flow_share_research import (
     latest_share_scales,
     saved_flow_share_valid,
 )
+from app.services.settled_daily_input import SettledDailyInput, require_settled_daily_input
 from app.services.signal_grade_service import GRADE_ORDER, SignalGradeService, classify_row
 from app.services.support_resistance_service import SupportResistanceService
 from app.services.trading_calendar_service import TradingCalendarService
+from app.workspace.refresh_policy import lunch_close_quote_fresh
 from app.utils.indicators_v05 import calculate_indicators
 from app.utils.numbers import finite_or_none
 from app.utils.support_resistance import build_support_resistance
+from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
+from app.research.structure_decision import DECISION_VERSION, apply_structure_decision
+from app.research.structure_shadow import compute_structure_shadow
+from app.research.structure_v1 import resolve_structure_v1
+
+
+def _structure_shadow_for_row(*, structure_block, grade):
+    """Phase B1 bypass: frozen soft_c shadow signal beside the live grade.
+
+    The shadow dict itself remains a display/research signal; since
+    2026-11-07 its frozen score is additionally consumed by
+    structure_decision (owner instruction) to adjust the board grade
+    within one notch. It still never feeds assign_grade directly.
+    """
+    return compute_structure_shadow(structure_block, live_grade=grade)
+
+
+def _resolve_structure_v1_for_row(*, grade_row, values, ts_code, name, history):
+    """Research-only: passthrough existing block, else fill from DailyBar history."""
+    existing = None
+    if isinstance(grade_row.get("structure_v1"), dict):
+        existing = grade_row.get("structure_v1")
+    elif isinstance(values.get("structure_v1"), dict):
+        existing = values.get("structure_v1")
+    return resolve_structure_v1(
+        existing=existing,
+        ts_code=ts_code,
+        history=history,
+        name=name,
+    )
+
 
 READ_MODEL_VERSION = "decision-read-v110-flow-share-provenance"
 CURRENT_BOARD_READ_CONTRACT = "current-board-read-v1-temporal"
-HORIZONS = (1, 3, 5, 10)
+HORIZONS = DEFAULT_RESEARCH_HORIZONS
+# The illustrative candle path stays within the former 10-session span so the
+# public bundle (canonical ~15.9 MiB of a 16 MiB budget) cannot grow by
+# 20/60-session candle paths once those horizons become available.
+SCENARIO_MAX_ANCHOR_DAYS = 10
 # Must match docs/INTRADAY_REFRESH_CADENCE.md and refresh_policy windows.
 # Lunch 11:31–12:59 is intentionally absent.  14:50–15:00 is every 2 minutes.
 SLOT_TIMES = (
@@ -161,6 +198,8 @@ class DecisionBoardService:
         self.support_resistance = SupportResistanceService(self.settings)
 
     def enqueue_refresh(self, db: Session) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "enqueue_decision_board")
         active = db.scalar(
             select(TaskRun)
             .where(
@@ -200,6 +239,8 @@ class DecisionBoardService:
     def capture_latest_quotes(self, db: Session) -> int:
         """Copy current OHLCV observations into the isolated provisional table."""
 
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "capture_latest_quotes")
         latest = self._latest_by_instrument(db, QuoteSnapshot, QuoteSnapshot.quote_time, QuoteSnapshot.id)
         inserted = 0
         for instrument_id, quote in latest.items():
@@ -247,6 +288,8 @@ class DecisionBoardService:
         amount: float | None,
         pct_change_percent_points: float | None,
     ) -> DecisionBoardProvisionalInput:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "record_provisional_input")
         instrument = db.scalar(select(Instrument).where(Instrument.ts_code == ts_code.strip().upper()))
         if instrument is None:
             raise KeyError("instrument not found")
@@ -267,16 +310,24 @@ class DecisionBoardService:
         db.flush()
         return row
 
-    def refresh(self, db: Session, *, generated_at: datetime | None = None, demo: bool = False) -> SnapshotBuild:
+    def refresh(self, db: Session, *, generated_at: datetime | None = None, demo: bool = False,
+                codes: list[str] | None = None, research_input: SettledDailyInput | None = None) -> SnapshotBuild:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "refresh_decision_board")
         generated_at = generated_at or datetime.now(self.settings.timezone)
         generated_at = generated_at.astimezone(SHANGHAI) if generated_at.tzinfo else generated_at.replace(tzinfo=SHANGHAI)
+        if research_input is not None:
+            require_settled_daily_input(db, self.settings, research_input, at=generated_at, codes=codes)
+        from app.services.execution_scope import target_instruments, scope_metadata
+        instruments = db.scalars(
+            select(Instrument).where(Instrument.enabled.is_(True), Instrument.kind.in_(("ETF", "LOF")))
+        ).all()
+        targets = target_instruments(instruments, codes)
         if not demo:
             # 统一刷新支撑压力快照（250 根 + 真实成交额口径），payload 构建全部读快照。
-            instruments = db.scalars(
-                select(Instrument).where(Instrument.enabled.is_(True), Instrument.kind.in_(("ETF", "LOF")))
-            ).all()
-            self.support_resistance.capture_for_instruments(db, list(instruments), computed_by="scheduled")
-        payload = self._build_payload(db, generated_at)
+            self.support_resistance.capture_for_instruments(db, targets, computed_by="scheduled")
+        payload = self._build_payload(db, generated_at, **({"research_input": research_input} if research_input is not None else {}))
+        payload.update(scope_metadata(instruments, codes))
         if demo:
             ephemeral = DecisionBoardSnapshot(
                 snapshot_id=payload["snapshot_id"],
@@ -310,10 +361,16 @@ class DecisionBoardService:
         )
         if snapshot is None:
             return None if snapshot_id is not None else self._empty_payload(horizon)
+        return self._read_snapshot(snapshot, horizon=horizon, at=at, historical=snapshot_id is not None)
+
+    def _read_snapshot(self, snapshot, *, horizon: int = 1, at: datetime | None = None,
+                       historical: bool = False, expected_config_hash: str | None = None) -> dict:
+        "Project one captured public snapshot without database or provider work."
+        self._validate_horizon(horizon)
         # Explicit snapshot IDs retain the historical inspection route. Current
         # consumers must opt into the same reference even when resolving an ID.
         # Validate the newest row, never silently substitute an older board.
-        if snapshot_id is None or at is not None:
+        if not historical or at is not None:
             reference = at or datetime.now(self.settings.timezone)
             reference = (reference.replace(tzinfo=self.settings.timezone)
                          if reference.tzinfo is None else reference.astimezone(self.settings.timezone))
@@ -347,8 +404,10 @@ class DecisionBoardService:
                 return blocked
         payload = self._select_horizon(dict(snapshot.payload_json or {}), horizon)
         from app.utils.hashing import stable_hash
+        if expected_config_hash is None:
+            expected_config_hash = stable_hash(self.settings.load_strategy())
         compatible = (payload.get("read_model_version") == READ_MODEL_VERSION
-                      and payload.get("config_hash") == stable_hash(self.settings.load_strategy()))
+                      and payload.get("config_hash") == expected_config_hash)
         payload["current_board_read_contract"] = CURRENT_BOARD_READ_CONTRACT
         payload["read_contract"] = "version_matched" if compatible else "legacy_snapshot_requires_rebuild"
         if not compatible:
@@ -361,10 +420,17 @@ class DecisionBoardService:
                            grade_reason="旧快照与当前读取合同不一致，请通过任务重算。", actionable=False,
                            forecasts={}, forecast_scenario=[])
             payload = self._select_horizon(payload, horizon)
-        # Optional research block: absent/broken sector_timing must not flip grades.
-        if not isinstance(payload.get("sector_timing"), dict):
-            from app.utils.sector_timing import empty_sector_timing_observation
+        # Sector metadata has its own contract; old boards cannot borrow a new label.
+        from app.utils.sector_timing import EVIDENCE_CONTRACT, empty_sector_timing_observation
+        timing = payload.get("sector_timing")
+        sector_compatible = (isinstance(timing, dict)
+                             and timing.get("version") == "sector-timing-observation-v2"
+                             and timing.get("evidence_contract") == EVIDENCE_CONTRACT)
+        if not compatible or not sector_compatible:
             payload["sector_timing"] = empty_sector_timing_observation()
+            payload["sector_timing"]["reason_code"] = (
+                "legacy_snapshot_requires_rebuild" if not compatible else "sector_evidence_contract_unverified"
+            )
         payload["flow_share_projection_contract"] = FLOW_CONTRACT
         for row in payload.get("rows", []):
             flow = row.get("flow_share")
@@ -404,7 +470,7 @@ class DecisionBoardService:
     @staticmethod
     def _validate_horizon(horizon: int) -> None:
         if horizon not in HORIZONS:
-            raise ValueError("horizon must be one of 1, 3, 5, 10")
+            raise ValueError("horizon must be one of 1, 3, 7, 20, 60")
 
     def _prune_snapshot_dates(self, db: Session) -> None:
         """Retain every snapshot on the latest 20 actual trading dates only."""
@@ -435,9 +501,10 @@ class DecisionBoardService:
                 db.execute(delete(DecisionBoardSnapshot).where(DecisionBoardSnapshot.id.in_(stale_ids[start:start+500])))
             db.flush()
 
-    def _build_payload(self, db: Session, generated_at: datetime) -> dict:
+    def _build_payload(self, db: Session, generated_at: datetime, *, research_input: SettledDailyInput | None = None) -> dict:
         generated_at = generated_at.astimezone(SHANGHAI) if generated_at.tzinfo else generated_at.replace(tzinfo=SHANGHAI)
-        grade_payload = SignalGradeService(self.settings).build(db, as_of=generated_at)
+        grade_payload = SignalGradeService(self.settings).build(db, as_of=generated_at,
+            **({"research_input": research_input} if research_input is not None else {}))
         grades = {row["ts_code"]: row for row in grade_payload["rows"]}
         instruments = db.scalars(
             select(Instrument)
@@ -450,7 +517,8 @@ class DecisionBoardService:
         forecasts = self._latest_forecasts(db)
         provisional = self._latest_provisional(db)
         rows = [
-            self._row(db, generated_at, instrument, grades.get(instrument.ts_code), indicators.get(instrument.id), previous_indicators.get(instrument.id), quotes.get(instrument.id), forecasts.get(instrument.id, {}), provisional.get(instrument.id))
+            self._row(db, generated_at, instrument, grades.get(instrument.ts_code), indicators.get(instrument.id), previous_indicators.get(instrument.id), quotes.get(instrument.id), forecasts.get(instrument.id, {}), provisional.get(instrument.id),
+                **({"research_input": research_input} if research_input is not None else {}))
             for instrument in instruments
         ]
         from app.utils.decision_reference import entry_exit_reference, theme_relative_ranks
@@ -484,6 +552,7 @@ class DecisionBoardService:
         from app.utils.hashing import stable_hash
         return {
             "read_model_version": READ_MODEL_VERSION,
+            **({"input_observation": research_input.observation} if research_input is not None else {}),
             "config_hash": stable_hash(self.settings.load_strategy()),
             "target_trade_date": settled_session(self.settings, generated_at).isoformat(),
             "snapshot_id": uuid4().hex,
@@ -519,6 +588,13 @@ class DecisionBoardService:
             "rows": rows,
             "flow_share_contract": FLOW_CONTRACT,
             "flow_share_changes_grade": False,
+            "structure_shadow_changes_grade": False,
+            "structure_decision": {
+                "version": DECISION_VERSION,
+                "changes_grade": True,
+                "enabled": bool(self._structure_decision_cfg().get("enabled", False)),
+                "weight": self._structure_decision_cfg().get("weight"),
+            },
             "sector_timing": self._safe_sector_timing_observation(
                 db,
                 rows,
@@ -555,39 +631,32 @@ class DecisionBoardService:
             return build_sector_timing_observation(
                 rows,
                 slot_hint=slot_hint,
-                market_evidence=self._latest_sector_market_evidence(db),
+                market_evidence=self._latest_sector_market_evidence(db, at=generated_at),
+                at=generated_at,
                 taxonomy=taxonomy,
             )
         except Exception:
             return empty_sector_timing_observation(slot_hint=slot_hint)
 
-    def _latest_sector_market_evidence(self, db: Session) -> list[dict]:
+    def _latest_sector_market_evidence(self, db: Session, *, at: datetime | None = None) -> list[dict]:
         """Latest industry SectorSnapshot rows for optional theme corroboration.
 
         Soft-fails to [] when the table is empty, schema is unavailable, or any
         query error occurs. Never invents pct_change / breadth.
         """
         try:
-            from sqlalchemy import case, func
-
-            latest_date = db.scalar(
-                select(func.max(SectorSnapshot.trade_date)).where(
-                    SectorSnapshot.board_type == "industry"
-                )
-            )
-            if latest_date is None:
+            if at is None or at.tzinfo is None:
                 return []
+            cutoff = at.astimezone(SHANGHAI)
             rows = db.scalars(
                 select(SectorSnapshot)
                 .where(
                     SectorSnapshot.board_type == "industry",
-                    SectorSnapshot.trade_date == latest_date,
+                    SectorSnapshot.source == "akshare",
+                    SectorSnapshot.trade_date == cutoff.date(),
+                    SectorSnapshot.fetched_at <= cutoff,
                 )
-                .order_by(
-                    case((SectorSnapshot.source != "mock-sector", 0), else_=1),
-                    SectorSnapshot.fetched_at.desc(),
-                    SectorSnapshot.id.desc(),
-                )
+                .order_by(SectorSnapshot.fetched_at.desc(), SectorSnapshot.id.desc())
             ).all()
             evidence: list[dict] = []
             seen: set[str] = set()
@@ -608,13 +677,27 @@ class DecisionBoardService:
                         "total_count": getattr(row, "total_count", None),
                         "trade_date": trade_date.isoformat() if trade_date is not None else None,
                         "source": getattr(row, "source", None),
+                        "fetched_at": getattr(row, "fetched_at", None),
                     }
                 )
             return evidence
         except Exception:
             return []
 
-    def _row(self, db: Session, generated_at: datetime, instrument, grade_row, indicator, previous_values, quote, forecasts, provisional) -> dict:
+    def _structure_decision_cfg(self) -> dict:
+        cached = getattr(self, "_structure_decision_cfg_cache", None)
+        if cached is None:
+            try:
+                strategy = self.settings.load_strategy()
+            except Exception:
+                strategy = {}
+            raw = (strategy.get("signal_grade") or {}).get("structure_decision")
+            cached = raw if isinstance(raw, dict) else {}
+            self._structure_decision_cfg_cache = cached
+        return cached
+
+    def _row(self, db: Session, generated_at: datetime, instrument, grade_row, indicator, previous_values, quote, forecasts, provisional,
+             *, research_input: SettledDailyInput | None = None) -> dict:
         grade_row = grade_row or {}
         independent_sector = grade_row.get("sector")
         comparison_basis = "previous_saved_confirmed_date_not_intraday_quote"
@@ -690,12 +773,17 @@ class DecisionBoardService:
         quote_is_mock = self.settings.market_provider == "mock" or "mock" in str(quote_source or "").lower()
         # Missing settled indicators do not erase independently timestamped
         # intraday research input. Incompatible history still fails closed.
-        provisional_status = ({"status": "blocked_history_contract",
-            "used_for_derived_values": False, "reason": blocked}
-            if blocked else self._provisional_status(db, instrument.id, provisional, generated_at))
+        if research_input is not None:
+            provisional_status = {"status": "settled_daily_research", "used_for_derived_values": False,
+                                  "reason": "confirmed_daily_input_selected"}
+        else:
+            provisional_status = ({"status": "blocked_history_contract",
+                "used_for_derived_values": False, "reason": blocked}
+                if blocked else self._provisional_status(db, instrument.id, provisional, generated_at))
         forecast_map = {str(horizon): self._forecast_payload(forecasts.get(horizon)) for horizon in HORIZONS}
         from app.services.return_observation import observed_returns
-        return_context = observed_returns(db, self.settings, instrument.id, quote, generated_at)
+        return_context = observed_returns(db, self.settings, instrument.id,
+                                          quote if research_input is None else None, generated_at)
         today_return = return_context["value"]
         previous_confirmed_return = return_context["previous_return"]
         if provisional_status["used_for_derived_values"]:
@@ -772,6 +860,26 @@ class DecisionBoardService:
             "detail": "重叠区近似，不是完整 Chan/CZSC",
             "zone": support_resistance.get("chan_zone_approx") if isinstance(support_resistance, dict) else None,
         }
+        structure_block = _resolve_structure_v1_for_row(
+            grade_row=grade_row,
+            values=values,
+            ts_code=instrument.ts_code,
+            name=instrument.name,
+            history=history,
+        )
+        # Owner instruction 2026-11-07: structure factors (Wyckoff/Dow/ATR)
+        # participate in the five-grade decision via a bounded adjustment
+        # (structure_decision_v1; provisional weight in strategy.json).
+        base_grade = grade_row.get("grade", "数据异常")
+        shadow = _structure_shadow_for_row(structure_block=structure_block, grade=base_grade)
+        decision = apply_structure_decision(base_grade, shadow, self._structure_decision_cfg())
+        final_grade = decision["final_grade"]
+        grade_reason = grade_row.get("grade_reason", "核心指标缺失，停止分级")
+        if decision["applied"]:
+            grade_reason = (
+                f"{grade_reason}；结构决策（威科夫/道氏/ATR，权重 {decision['weight']:g}）"
+                f"调整：{base_grade}→{final_grade}"
+            )
         return {
             "instrument_id": instrument.id,
             "ts_code": instrument.ts_code,
@@ -779,9 +887,10 @@ class DecisionBoardService:
             "kind": instrument.kind,
             "theme_l1": instrument.theme_l1,
             "theme_l2": instrument.theme_l2,
-            "grade": grade_row.get("grade", "数据异常"),
-            "grade_reason": grade_row.get("grade_reason", "核心指标缺失，停止分级"),
-            "display_sort_key": list(health_sort_key(grade_row.get("grade"), freshness)),
+            "grade": final_grade,
+            "grade_base": base_grade,
+            "grade_reason": grade_reason,
+            "display_sort_key": list(health_sort_key(final_grade, freshness)),
             "sort_keys": {
                 "grade_health": health_sort_key(grade_row.get("grade"), freshness)[0] * 10 + health_sort_key(grade_row.get("grade"), freshness)[1],
                 "display_only": True,
@@ -853,12 +962,16 @@ class DecisionBoardService:
                 "actionable": False,
             },
             "flow_share": build_flow_share_view(
-                quote, self._latest_share_scale(db, instrument.id, as_of=generated_market), as_of=generated_market,
+                quote if research_input is None else None,
+                self._latest_share_scale(db, instrument.id, as_of=generated_market), as_of=generated_market,
             ),
             "provisional": provisional_status,
             "history": history,
             "forecast_scenario": scenario,
             "support_resistance": support_resistance,
+            "structure_v1": structure_block,
+            "structure_shadow": shadow,
+            "structure_decision": decision,
             "research_only": True,
             "actionable": False,
         }
@@ -880,7 +993,8 @@ class DecisionBoardService:
         target = generated_at.astimezone(SHANGHAI) if generated_at.tzinfo else generated_at.replace(tzinfo=SHANGHAI)
         if quote_time > target:
             return "stale", "quote_future_at_snapshot_generation"
-        if quote_time.date() != target.date() or (target - quote_time).total_seconds() > 8 * 60:
+        if quote_time.date() != target.date() or ((target - quote_time).total_seconds() > 8 * 60
+                                                  and not lunch_close_quote_fresh(quote_time, target)):
             return "stale", "quote_stale_at_snapshot_generation"
         if not quote.timestamp_verified or not quote.is_realtime or quote.degraded_reason:
             return "stale", "quote_unverified_or_degraded"
@@ -891,7 +1005,8 @@ class DecisionBoardService:
             return {"status": "missing", "used_for_derived_values": False, "reason": "no_provisional_input"}
         observed = row.observed_at.astimezone(SHANGHAI) if row.observed_at.tzinfo else row.observed_at.replace(tzinfo=SHANGHAI)
         target = generated_at.astimezone(SHANGHAI) if generated_at.tzinfo else generated_at.replace(tzinfo=SHANGHAI)
-        if observed > target or observed.date() != target.date() or (target - observed).total_seconds() > 8 * 60:
+        if (observed > target or observed.date() != target.date()
+                or ((target - observed).total_seconds() > 8 * 60 and not lunch_close_quote_fresh(observed, target))):
             return {"status": "stale", "used_for_derived_values": False, "reason": "provisional_outside_snapshot_window", "observed_at": observed.isoformat(), "source": row.source, "timestamp_verified": bool(row.timestamp_verified)}
         complete = all(
             value is not None and isfinite(float(value))
@@ -966,7 +1081,8 @@ class DecisionBoardService:
         if current is None or current <= 0 or not basis_date:
             return []
         accepted = {h: {**forecasts[str(h)], "expected_return": value} for h in HORIZONS
-                    if (value := finite_or_none(forecasts.get(str(h), {}).get("expected_return"))) is not None}
+                    if h <= SCENARIO_MAX_ANCHOR_DAYS
+                    and (value := finite_or_none(forecasts.get(str(h), {}).get("expected_return"))) is not None}
         if not accepted or any(row.get("as_of_date") != basis_date for row in accepted.values()):
             return []
         if any(not row.get("model_version") for row in accepted.values()) or len({row.get("model_version") for row in accepted.values()}) != 1:
@@ -1062,6 +1178,13 @@ class DecisionBoardService:
             "q50": finite_or_none(row.q50) if row is not None else None,
             "q90": finite_or_none(row.q90) if row is not None else None,
             "p_up": finite_or_none(row.p_up) if row is not None else None,
+            "sample_count": row.sample_count if row is not None else None,
+            "unavailable_reason": (
+                "forecast_snapshot_missing" if row is None
+                else ((row.diagnostics_json or {}).get("reason") or "forecast_value_missing")
+                if finite_or_none(row.expected_return) is None or finite_or_none(row.p_up) is None
+                else None
+            ),
             "confidence": finite_or_none(row.confidence) if row is not None else None,
             "calibration_status": row.calibration_status if row is not None else "not_calibrated",
             "as_of_date": row.as_of_date.isoformat() if row is not None else None,
@@ -1167,6 +1290,8 @@ class DecisionBoardService:
             "rows": [],
             "flow_share_contract": FLOW_CONTRACT,
             "flow_share_changes_grade": False,
+            "structure_shadow_changes_grade": False,
+            "structure_decision": {"version": DECISION_VERSION, "changes_grade": True},
             "sector_timing": empty_sector_timing_observation(),
             "research_only": True,
             "automatic_orders": False,

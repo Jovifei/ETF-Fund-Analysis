@@ -11,12 +11,87 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models import DailyBar, Instrument, QuoteSnapshot, SectorSnapshot
 from app.providers.base import MarketProvider, ProviderError
+from app.providers.composite import CompositeProvider
 from app.services.audit_service import AuditTimer, record_provider_audit
 from app.services.event_service import emit_event
 from app.utils.hashing import stable_hash
 from app.providers.data_contract import LEGACY_SOURCES, UNVERIFIED_UNIT_SOURCES, VERSION, HistoryContractError, row_units_verified
 
 logger = logging.getLogger(__name__)
+
+
+def _history_recovery_candidate(provider, records, end_date):
+    if not isinstance(provider, CompositeProvider):
+        return False
+    traces = provider.last_trace
+    denied = {"RATE_LIMITED", "PERMISSION_OR_CREDENTIALS_DENIED", "CREDENTIALS_MISSING",
+              "ENDPOINT_UNAVAILABLE", "UPSTREAM_REJECTED", "UPSTREAM_HTTP_REJECTED",
+              "INVALID_RESPONSE_SCHEMA", "RESPONSE_TOO_LARGE"}
+    if any(trace.reason in denied for trace in traces):
+        return False
+    retryable = any(trace.operation == "fetch_daily_bars" and (
+        trace.status == "failed" and trace.reason in {"ProviderError", "PROVIDER_DEADLINE_EXCEEDED"}
+        or trace.status in {"partial", "fallback_partial"} and trace.reason == "target_date_missing"
+    ) for trace in traces)
+    if not retryable:
+        return False
+    quality, complete, _ = CompositeProvider._daily_candidate(records, end_date)
+    return quality < 3 or not complete
+
+
+def _daily_coverage_diagnostics(db, instruments, coverage, target):
+    """Observe shared-history qualification without changing ingestion outcomes."""
+    from app.providers.data_contract import assess_history, qualified_research_history
+    returned = {item["ts_code"]: item for item in coverage}
+    rows = []
+    for item in instruments:
+        received = returned.get(item.ts_code, {})
+        rows.append({"ts_code": item.ts_code,
+            "response_status": "validated" if received else "unavailable",
+            "response_received_through": received.get("received_through"),
+            "response_target_complete": received.get("complete") is True,
+            "stored_qualified_through": None, "stored_qualified_target_complete": None,
+            "stored_history_status": "unavailable"})
+    active = bool(rows) and db.is_active and db.in_transaction()
+    if active:
+        db.flush()  # Core writes must fail outside optional diagnostic recovery.
+        connection = db.connection()
+        if connection.dialect.name == "sqlite":
+            # A read-only SAVEPOINT must not become SQLite's outer transaction.
+            active = connection.connection.driver_connection.in_transaction
+    if active:
+        savepoint = db.begin_nested()
+        try:
+            with savepoint:
+                by_id = {item.id: [] for item in instruments}
+                for row in db.scalars(select(DailyBar).where(DailyBar.instrument_id.in_(by_id)).order_by(
+                        DailyBar.instrument_id, DailyBar.trade_date, DailyBar.adjust)):
+                    by_id[row.instrument_id].append(row)
+                stored = []
+                for item in instruments:
+                    through = None
+                    state = "missing" if not by_id[item.id] else "unqualified"
+                    selected, stale = qualified_research_history(by_id[item.id], item.ts_code)
+                    if selected and selected[-1].trade_date <= target:
+                        if not assess_history(selected):
+                            through, state = selected[-1].trade_date, "qualified"
+                        elif stale:
+                            through, state = stale["qualified_through"], "stale_qualified_prefix"
+                    stored.append({"stored_qualified_through": through.isoformat() if through is not None else None,
+                        "stored_qualified_target_complete": through == target, "stored_history_status": state})
+        except Exception:
+            if (not db.is_active or not db.in_transaction() or connection.invalidated
+                    or not connection.in_transaction()
+                    or (connection.dialect.name == "sqlite"
+                        and not connection.connection.driver_connection.in_transaction)):
+                raise
+        else:
+            for row, observation in zip(rows, stored):
+                row.update(observation)
+    return {"coverage_diagnostics": {"basis": "validated_response_vs_stored_shared_history_v1", "rows": rows},
+        "response_target_completed": sum(row["response_target_complete"] for row in rows),
+        "stored_qualified_target_completed": (None if any(row["stored_history_status"] == "unavailable" for row in rows)
+            else sum(row["stored_qualified_target_complete"] for row in rows))}
 
 
 class MarketService:
@@ -76,6 +151,8 @@ class MarketService:
         return False, "quote source timestamp is stale"
 
     def sync_instruments(self, db: Session, codes: list[str] | None = None, run_id: str | None = None) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "MarketService.sync_instruments")
         run_id = run_id or uuid4().hex
         timer = AuditTimer()
         error: Exception | None = None
@@ -125,7 +202,19 @@ class MarketService:
         lookback_days: int = 900,
         codes: list[str] | None = None,
         run_id: str | None = None,
+        mock_settled_date: date | None = None,
+        retry_history_once: bool = False,
     ) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "MarketService.refresh_daily_bars")
+        if mock_settled_date is not None:
+            from app.services.settlement import settled_session
+            from app.services.trading_calendar_service import TradingCalendarService
+            if (self.settings.market_provider != "mock"
+                    or type(mock_settled_date) is not date
+                    or not TradingCalendarService(self.settings).decision(mock_settled_date).actionable
+                    or mock_settled_date > settled_session(self.settings, datetime.now(self.settings.timezone))):
+                raise ValueError("mock_settled_date_requires_verified_settled_mock_session")
         run_id = run_id or uuid4().hex
         instruments = db.scalars(
             select(Instrument).where(Instrument.enabled.is_(True)).order_by(Instrument.ts_code)
@@ -133,13 +222,15 @@ class MarketService:
         if codes:
             wanted = {code.upper() for code in codes}
             instruments = [item for item in instruments if item.ts_code.upper() in wanted or item.symbol in wanted]
-        end_date = datetime.now(self.settings.timezone).date()
+        end_date = mock_settled_date or datetime.now(self.settings.timezone).date()
         if self.settings.market_provider != "mock":
             from app.services.trading_calendar_service import TradingCalendarService
             now = datetime.now(self.settings.timezone)
             from app.services.settlement import settled_session
             end_date = settled_session(self.settings, now)
         totals = {"inserted": 0, "updated": 0, "unchanged": 0, "instruments": 0, "price_only": 0, "failures": []}
+        if retry_history_once is True:
+            totals["attempt_counts"] = []
         coverage = []
         for instrument in instruments:
             start_date = end_date - timedelta(days=lookback_days)
@@ -155,8 +246,23 @@ class MarketService:
             timer = AuditTimer()
             error: Exception | None = None
             records = []
+            attempts = 1
             try:
-                records = list(self.provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                fetch_error = None
+                try:
+                    records = list(self.provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                except Exception as exc:
+                    fetch_error = exc
+                if (retry_history_once is True and self.settings.market_provider in {"public_composite", "akshare"}
+                        and _history_recovery_candidate(self.provider, records, end_date)):
+                    if self.persist_provider_audits:
+                        # Stage attempt-one audit before its Composite trace is overwritten.
+                        record_provider_audit(db, run_id=run_id, operation="fetch_daily_bars", provider=self.provider,
+                                              result=records, error=fetch_error, latency_ms=timer.elapsed_ms)
+                    attempts, records, fetch_error, timer = 2, [], None, AuditTimer()
+                    records = list(self.provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                elif fetch_error is not None:
+                    raise fetch_error
                 if not records:
                     raise ProviderError("empty_history_no_refresh")
                 # Validate the complete batch before touching persisted history.
@@ -212,7 +318,8 @@ class MarketService:
                 totals["instruments"] += 1
                 latest_received = max(key[0] for key in batch)
                 coverage.append({"ts_code": instrument.ts_code, "received_through": latest_received.isoformat(),
-                                 "complete": latest_received == end_date})
+                                 "complete": latest_received == end_date,
+                                 **({"attempts": attempts} if retry_history_once is True else {})})
                 totals["price_only"] += int(any(item.source == "akshare:sina:v101" and item.volume is None for item, _ in batch.values()))
                 for key in counts:
                     totals[key] += counts[key]
@@ -220,6 +327,8 @@ class MarketService:
                 error = exc
                 totals["failures"].append({"ts_code": instrument.ts_code, "error": type(exc).__name__})
             finally:
+                if retry_history_once is True:
+                    totals["attempt_counts"].append({"ts_code": instrument.ts_code, "attempts": attempts})
                 if self.persist_provider_audits:
                     record_provider_audit(
                         db,
@@ -235,7 +344,9 @@ class MarketService:
         from app.services.task_outcome import coverage_outcome
         outcome = coverage_outcome(len(instruments), sum(item["complete"] for item in coverage),
             target_trade_date=end_date.isoformat(), coverage=coverage, **totals)
-        return {"run_id": run_id, "ingestion_policy": "daily-batch-v1.0.3-audit", "data_contract": VERSION, **outcome}
+        policy = "daily-batch-v1.0.5-audited-target-retry" if retry_history_once is True else "daily-batch-v1.0.3-audit"
+        return {"run_id": run_id, "ingestion_policy": policy, "data_contract": VERSION, **outcome,
+                **_daily_coverage_diagnostics(db, instruments, coverage, end_date)}
 
     @staticmethod
     def _validated_bar_batch(records, ts_code: str, start_date: date, end_date: date) -> dict:
@@ -274,6 +385,8 @@ class MarketService:
         codes: list[str] | None = None,
         run_id: str | None = None,
     ) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "MarketService.refresh_quotes")
         run_id = run_id or uuid4().hex
         instruments = db.scalars(
             select(Instrument).where(Instrument.enabled.is_(True)).order_by(Instrument.ts_code)
@@ -426,6 +539,8 @@ class MarketService:
         return list(seen.values())
 
     def purge_old_quotes(self, db: Session, keep_days: int = 45) -> int:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "MarketService.purge_old_quotes")
         cutoff = datetime.now(self.settings.timezone) - timedelta(days=keep_days)
         result = db.execute(delete(QuoteSnapshot).where(QuoteSnapshot.quote_time < cutoff))
         return int(result.rowcount or 0)
@@ -441,6 +556,8 @@ class MarketService:
         任一类接口不可达（如网络受限）时仅该类别降级为空并告警，不抛出阻断主流程；
         由调用方在消费侧决定对应列显示 "—"。
         """
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "MarketService.refresh_sector_snapshots")
         run_id = run_id or uuid4().hex
         timer = AuditTimer()
 

@@ -1,0 +1,98 @@
+{
+  "registry_version": "bundle-producer-identities-v1",
+  "note": "Approved local-display producer identities. The ECS api compares SHADOW_SYNC_CODE_SHA/SHADOW_SYNC_CONFIG_HASH with each bundle manifest; a mismatch is not shown as current data. Application releases are deliberately decoupled from the producer identity (a website-only release must keep an existing bundle readable), so advancing the producer is a separate, recorded act: publish from a clean worktree at this exact code_sha/config_hash, then update the ECS env in the same change window. Never copy a SHA from a bundle into the env without a fresh 34/34 qualified compute run.",
+  "identities": [
+    {
+      "code_sha": "dcffa8ebac1027d174b213915ff78a7e51b99097",
+      "config_hash": "041a12867ac3588be1c45588bfcff5de8b28d6667c3ab3a42b90d20f28deac61",
+      "approved_at": "2026-10-25",
+      "approved_scope": "v1.0.7 producer (evening settlement retry slots, dcffa8e); consumer expectation for app releases 1.0.7 through 1.0.12",
+      "superseded": [
+        {
+          "code_sha": "1a4b6652f49c412145d12812fa02820ba0a80991",
+          "note": "v1.0.6-era producer; its bundles stay readable only when explicitly requested and are tagged historical_identity"
+        }
+      ]
+    },
+    {
+      "code_sha": "c39ab09aa5ab26b814015f0844a6aaa45a05ffd4",
+      "config_hash": "a12c6ea1c812d2cd4b5365c3fa383dbd6c6e4296e004806897d9545008b8e5c8",
+      "approved_at": "2026-10-27",
+      "approved_scope": "v1.0.13 producer: real adapters, complete 34/34 settled 2026-10-26 daily inputs, typed proof and isolated Store/Reader generation 1793035935639. This records producer eligibility for controlled cutover only; online signature acceptance, natural scheduling, calibration and SMTP are not implied.",
+      "evidence_ref": "docs/audits/DAILY_PIPELINE_C39_ISOLATED_20261027.json",
+      "superseded": [
+        {
+          "code_sha": "dcffa8ebac1027d174b213915ff78a7e51b99097",
+          "note": "Previous producer remains registered for controlled rollback; do not switch only one side of the consumer/producer identity pair."
+        }
+      ]
+    },
+    {
+      "code_sha": "a0d52e44ba58f34e0ed335d7bcb6409a3ecd7362",
+      "config_hash": "a12c6ea1c812d2cd4b5365c3fa383dbd6c6e4296e004806897d9545008b8e5c8",
+      "approved_at": "2026-10-27",
+      "approved_scope": "Final v1.0.13 producer after exact green a0d52e4 CI (including tested production image) and a fresh real-adapter 34/34 settled 2026-10-26 run; isolated Store/Reader generation1793038925360. Registry/control commit is intentionally separate. No online/natural/SMTP/calibration acceptance is implied.",
+      "evidence_ref": "docs/audits/DAILY_PIPELINE_A0D_ISOLATED_20261027.json",
+      "superseded": [
+        {
+          "code_sha": "c39ab09aa5ab26b814015f0844a6aaa45a05ffd4",
+          "note": "Earlier validation implementation; production uses final green a0d52e4 verifier and fixtures. Historical artifacts retained."
+        }
+      ]
+    },
+    {
+      "code_sha": "98ba055f6e5be99ff949e62822b9714c7ec1894c",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-11-10",
+      "approved_scope": "v1.0.13 producer: real adapters, complete 34/34 settled 2026-11-09 daily inputs, structure_v1 factors (Wyckoff/Dow/ATR) and 5-horizon forecasts.",
+      "superseded": [
+        {
+          "code_sha": "a0d52e44ba58f34e0ed335d7bcb6409a3ecd7362",
+          "note": "Previous producer registered for controlled rollback; do not switch only one side of the consumer/producer identity pair."
+        }
+      ]
+    },
+    {
+      "code_sha": "11071fe654f92851d73376d89a5dc79459519067",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-11-15",
+      "approved_scope": "v1.0.13 producer: real adapters, 34/34 settled daily inputs, structure_v1 factors (Wyckoff/Dow/ATR), 5-horizon forecasts, and us-markets research snapshot (integration 129840e/11071fe). Mirrors the server-mounted registry entry.",
+      "evidence_ref": "docs/audits/PRODUCTION_DEPLOYMENT_RECEIPT_20261114.md",
+      "superseded": [
+        {
+          "code_sha": "98ba055f6e5be99ff949e62822b9714c7ec1894c",
+          "note": "Previous producer kept for controlled rollback; do not switch only one side of the pair."
+        }
+      ]
+    },
+    {
+      "code_sha": "df340e3fbbc64dac7b5d9429dadeb1108ebf3604",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-11-15",
+      "approved_scope": "Producer at df340e3 (us-markets A-phase integration tip): LF-normalized frozen-formula hashing and Windows atomic report publication. Qualification evidence: the accepted bundle sequence 1794722204253 (2026-11-15T05:59:10Z) carries this exact code_sha/config_hash with 34/34 settled A-share rows plus the six research-only US series (as_of 2026-11-13). research_only/actionable=false/not_calibrated unchanged.",
+      "evidence_ref": "docs/audits/RE_FREEZE_DF340E3_20261115.md",
+      "superseded": [
+        {
+          "code_sha": "11071fe654f92851d73376d89a5dc79459519067",
+          "note": "Immediate predecessor; rollback target for the platform-independent frozen-formula change."
+        }
+      ]
+    },
+    {
+      "code_sha": "29fe6e3520d83cbd9a2b33e71cd86e21c16ef550",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-12-03",
+      "approved_scope": "Record the already active producer identity, not a new producer cutover. On 2026-12-03 the deployment operator observed accepted generation 1796291243660 in the existing 1.0.16 production container: 34 overview rows, 34 details and 102 same-generation chart requests. This record alone does not establish a fresh 34/34 provider compute, manual approval, 8caa eligibility, natural-slot completion, or email delivery.",
+      "evidence_ref": "docs/变更记录/ETF-20261203-08.md"
+    },
+    {
+      "code_sha": "8caa13af530a1d9b5e58593b2710fef073d6cf8b",
+      "config_hash": "9efe8845e2e26406de22b30b08d0697f3c52b979f6d3e06b7a1398bcca21285b",
+      "approved_at": "2026-12-03",
+      "approved_scope": "Technical qualification candidate for a controlled producer cutover. Isolated real-adapter no-upload research on the 2026-12-03 session produced 34 same-day settled daily inputs, 34 overview and detail rows, 102 same-generation charts, and 170 forecasts. The source snapshot retained 33 pre-run daily rows and updated one during the run. The 34 Sina quotes remained partial, unverified and non-realtime. Cloud acceptance, a natural 17:40 fallback observation, and producer cutover remain pending. No human approval is implied.",
+      "evidence_ref": "docs/变更记录/ETF-20261203-09.md",
+      "evidence_generation": 1796308102041,
+      "evidence_sha256": "a3df3b2d2ac0c7955f4e6dcc92652c9d407a8f502eec750c7f228fae9fff40f3"
+    }
+  ]
+}

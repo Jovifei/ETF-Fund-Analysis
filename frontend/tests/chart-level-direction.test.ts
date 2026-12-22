@@ -41,7 +41,7 @@ beforeEach(() => {
 })
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); vi.unstubAllGlobals() })
 
-async function chart(fields: Record<string, unknown>, extra: Partial<ChartData> = {}) {
+async function chart(fields: Record<string, unknown>, extra: Partial<ChartData> = {}, focusNearestLevels = false) {
   const level = { price: 2.2, zone_low: 2.1, zone_high: 2.3, groups: ['PIVOT'], methods: ['确认分形低点'], ...fields } as SupportLevel
   const data: ChartData = {
     ts_code: 'TEST.SH', interval: '1d', available: true, sr_overlay_allowed: true,
@@ -50,7 +50,7 @@ async function chart(fields: Record<string, unknown>, extra: Partial<ChartData> 
     ...extra,
   }
   const before = JSON.stringify(data)
-  const wrapper = mount(EtfChart, { props: { data }, attachTo: document.body })
+  const wrapper = mount(EtfChart, { props: { data, focusNearestLevels }, attachTo: document.body })
   wrappers.push(wrapper)
   await flushPromises()
   expect(JSON.stringify(data)).toBe(before)
@@ -89,6 +89,51 @@ describe('support/resistance direction is identical on the canvas, legend and ev
     expect(legend.classes()).not.toContain('bull')
     expect(legend.classes()).not.toContain('bear')
     expect(wrapper.get('[data-testid="chart-level-evidence"] li').text()).toBe('方向未知 2.200 · 确认分形低点')
+  })
+
+  it('draws nearest support and resistance by default even when the extra groups are not selected', async () => {
+    const wrapper = await chart({}, {
+      support_resistance: {
+        nearest_support: { price: 2.1, zone_low: 2.0, zone_high: 2.2, kind: 'support', groups: ['MA'] },
+        nearest_resistance: 2.9,
+        levels: [{ price: 2.1, kind: 'support', groups: ['PIVOT'] }],
+      },
+    })
+    const geometry = mocked.chart.createOverlay.mock.calls.map(call => call[0]).filter(item => item.name === 'researchZone')
+    expect(geometry.map(g => g.points[2].value)).toEqual([2.1, 2.9])
+    expect(geometry.map(g => g.extendData.color)).toEqual(['#4dba90', '#f3737c'])
+    expect(wrapper.get('[aria-label="当前支撑压力快照价位"]').text()).toContain('压力 2.900')
+    await wrapper.get('[data-testid="chart-sr-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[aria-label="当前支撑压力快照价位"]').exists()).toBe(false)
+  })
+
+  it('draws the one available nearest line without filling a missing side, but respects a blocked basis', async () => {
+    const near = { nearest_support: null, nearest_resistance: { price: 2.8, kind: 'resistance', groups: ['BOLL'] } }
+    const wrapper = await chart({}, { support_resistance: near })
+    expect(zone()?.points[2].value).toBe(2.8)
+    expect(wrapper.get('[aria-label="当前支撑压力快照价位"]').text()).toBe('压力 2.800')
+    mocked.chart.createOverlay.mockClear()
+    const blocked = await chart({}, { sr_overlay_allowed: false, support_resistance: near })
+    expect(zone()).toBeUndefined()
+    expect(blocked.find('[aria-label="当前支撑压力快照价位"]').exists()).toBe(false)
+  })
+
+  it('can open the allowed research view first without drawing incompatible raw prices', async () => {
+    const wrapper = await chart({}, { basis_transition: true, raw_overlay_allowed: false, sr_overlay_allowed: false,
+      research_sr_overlay_allowed: true,
+      research_bars: [{ date: '2026-09-01', open: 2.5, high: 3, low: 2, close: 2.5, volume: null, amount: null, indicators: {} }],
+      research_support_resistance: { nearest_support: 2.1, nearest_resistance: 2.9,
+        levels: [{ price: 2.7, kind: 'resistance', groups: ['PIVOT'] }] },
+    }, true)
+    expect(wrapper.get('[data-testid="chart-basis-research"]').attributes('aria-pressed')).toBe('true')
+    expect(wrapper.findAll('[aria-label="当前支撑压力快照价位"] span').map(item => item.text()))
+      .toEqual(['支撑 2.100', '压力 2.900'])
+    mocked.chart.createOverlay.mockClear()
+    await wrapper.get('[data-testid="chart-basis-raw"]').trigger('click')
+    await flushPromises()
+    expect(zone()).toBeUndefined()
+    expect(wrapper.find('[aria-label="当前支撑压力快照价位"]').exists()).toBe(false)
   })
 
   it('preserves the snapshot/basis drawing gate even for a recognized alias', async () => {

@@ -149,7 +149,16 @@ def similarity_forecast(
     maximum_confidence: float,
     feature_columns: Iterable[str] | None = None,
     conformal_alpha: float = 0.20,
+    minimum_effective_windows: int | None = None,
 ) -> ForecastResult:
+    """Similarity forecast.
+
+    ``minimum_effective_windows`` (when set) is a sample-sufficiency gate: the
+    nearest neighbours' forward-label windows overlap, so for long horizons the
+    number of *independent* outcomes can be tiny (e.g. 2-3 for 60 days on ~280
+    bars).  Below the gate the horizon is reported unavailable instead of
+    publishing a number that is not supported by enough independent history.
+    """
     horizon = int(horizon)
     frame = indicator_frame.copy()
     frame["_row_position"] = np.arange(len(frame), dtype=int)
@@ -195,6 +204,17 @@ def similarity_forecast(
     overlap = _label_overlap_diagnostics(nearest["_row_position"].to_numpy(dtype=int), horizon)
     if len(terminal) < minimum_neighbors:
         return _empty_result(horizon, "not_enough_neighbors", len(terminal))
+    effective_windows = int(overlap["effective_non_overlapping_neighbor_count"])
+    if minimum_effective_windows is not None and effective_windows < int(minimum_effective_windows):
+        result = _empty_result(horizon, "insufficient_independent_windows", len(terminal))
+        result.diagnostics.update({
+            "candidate_count": int(len(candidates)),
+            "neighbor_count": int(len(terminal)),
+            **overlap,
+            "minimum_effective_windows": int(minimum_effective_windows),
+            "calibration_claim": "research_only_not_calibrated",
+        })
+        return result
 
     weights = 1.0 / np.maximum(nearest_distances, 0.05)
     weights = weights / weights.sum()
@@ -390,19 +410,24 @@ class ForecastService:
             for instrument_id, group in combined.groupby("instrument_id", observed=True)
         }
 
-    def refresh_all(self, db: Session, run_id: str | None = None) -> dict:
+    def refresh_all(self, db: Session, run_id: str | None = None, *, codes: list[str] | None = None) -> dict:
+        from app.services.research_write_guard import require_research_write
+        require_research_write(self.settings, "ForecastService.refresh_all")
         run_id = run_id or uuid4().hex
         instruments = db.scalars(select(Instrument).where(Instrument.enabled.is_(True))).all()
+        from app.services.execution_scope import target_instruments, scope_metadata
+        targets = target_instruments(instruments, codes)
         forecast_cfg = self.strategy["forecast"]
         model_version = self.strategy["forecast_version"]
         feature_schema_version = self.strategy.get("feature_schema_version", FEATURE_SCHEMA_VERSION)
+        # Cross-sectional features and lineage must not depend on the write subset.
         frames = self._frames(db, instruments)
         from app.utils.input_lineage import calculation_digest, history_digest
         panel_hash = calculation_digest(self._frame_history_hashes, self.strategy, "forecast-panel-v2")
         created = 0
         updated = 0
         failures: list[dict[str, str]] = []
-        for instrument in instruments:
+        for instrument in targets:
             frame = frames.get(instrument.id)
             if frame is None or frame.empty:
                 failures.append({"ts_code": instrument.ts_code, "reason": "历史数据不足或指标计算失败"})
@@ -420,6 +445,11 @@ class ForecastService:
                     maximum_confidence=float(forecast_cfg.get("maximum_confidence_uncalibrated", 55)),
                     feature_columns=selected,
                     conformal_alpha=float(forecast_cfg.get("conformal_alpha", 0.20)),
+                    minimum_effective_windows=(
+                        int(forecast_cfg["minimum_effective_windows"])
+                        if forecast_cfg.get("minimum_effective_windows") is not None
+                        else None
+                    ),
                 )
                 reproducibility = reproducibility_payload(
                     strategy=self.strategy,
@@ -495,10 +525,11 @@ class ForecastService:
         from app.services.task_outcome import coverage_outcome
         from app.services.settlement import settled_session
         target = settled_session(self.settings)
+        target_frames = [frames[item.id] for item in targets if item.id in frames and not frames[item.id].empty]
         completed = sum(frame.iloc[-1]["trade_date"] == target or self.settings.market_provider == "mock"
-                        for frame in frames.values())
-        stale_count = sum(frame.iloc[-1]["trade_date"] != target for frame in frames.values())
-        return coverage_outcome(len(instruments), completed, run_id=run_id, created=created,
+                        for frame in target_frames)
+        stale_count = sum(frame.iloc[-1]["trade_date"] != target for frame in target_frames)
+        return coverage_outcome(len(targets), completed, run_id=run_id, created=created,
             updated=updated, failures=failures, model_version=model_version,
             feature_schema_version=feature_schema_version, target_trade_date=target.isoformat(),
-            stale_count=stale_count)
+            stale_count=stale_count, **scope_metadata(instruments, codes))

@@ -11,6 +11,7 @@ from app.core.config import Settings, get_settings
 from app.core.security import optional_current_user, require_admin, require_private_access
 from app.db.session import get_db
 from app.models import AuthUser, Instrument
+from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 from app.workspace import read_model
 from app.workspace.actions_api import router as actions_router
 from app.workspace.bridge_api import router as device_router
@@ -33,15 +34,39 @@ def search(db: DB, settings: Config, user: User, response: Response, q: str = Qu
     return read_model.search_instruments(db, settings, q, limit, user.id if user else None, offset=offset, sort=sort, min_scale=min_scale, include_unknown=include_unknown)
 
 
-@private_router.get("/workspace/overview")
-def overview(db: DB, settings: Config, user: User, horizon: int = Query(default=1), offset: int = Query(default=0, ge=0, le=10000), limit: int = Query(default=100, ge=1, le=500), theme: str | None = Query(default=None, max_length=128)) -> dict:
-    if horizon not in (1, 3, 5, 10):
-        raise HTTPException(422, "horizon must be one of 1, 3, 5, 10")
-    return read_model.overview(db, settings, horizon, offset, limit, theme)
+def _local_reader(settings: Settings):
+    from app.workspace.local_display_read import LocalDisplayReader, LocalDisplayStore
+    store = LocalDisplayStore(settings.local_display_v2_store_root, max_bytes=settings.local_display_v2_max_bytes)
+    return LocalDisplayReader(store, code_sha=settings.shadow_sync_code_sha, config_hash=settings.shadow_sync_config_hash)
+
+
+def _local_missing_reason(reader, generation: str | None) -> str:
+    """Distinguish "no usable batch" from "this batch never covered the code"."""
+    if reader.load_bundle(generation) is None:
+        return "local_display_generation_unavailable" if generation is not None else "local_bundle_unavailable"
+    return "local_display_instrument_not_published"
+
+
+@private_router.get("/workspace/overview", response_model=None)
+def overview(db: DB, settings: Config, user: User, horizon: int = Query(default=1), offset: int = Query(default=0, ge=0, le=10000), limit: int = Query(default=100, ge=1, le=500), theme: str | None = Query(default=None, max_length=128), generation: str | None = Query(default=None)) -> dict | Response:
+    if horizon not in DEFAULT_RESEARCH_HORIZONS:
+        raise HTTPException(422, "horizon must be one of 1, 3, 7, 20, 60")
+    if settings.workspace_research_source == "local_bundle":
+        result = _local_reader(settings).read_overview(horizon, offset, limit, theme, generation=generation)
+        if generation is not None and result.get("generation") is None:
+            raise HTTPException(404, "local_display_generation_unavailable")
+        return result
+    return read_model.overview_response(db, settings, horizon, offset, limit, theme)
 
 
 @private_router.get("/workspace/instruments/{code}")
-def detail(code: str, db: DB, settings: Config, user: User) -> dict:
+def detail(code: str, db: DB, settings: Config, user: User, generation: str | None = Query(default=None)) -> dict:
+    if settings.workspace_research_source == "local_bundle":
+        reader = _local_reader(settings)
+        res = reader.read_instrument_detail(code, user.id if user else None, generation=generation)
+        if res is None:
+            raise HTTPException(404, _local_missing_reason(reader, generation))
+        return res
     result = read_model.instrument_detail(db, settings, code.upper(), user.id if user else None)
     if result is None:
         raise HTTPException(404, _instrument_missing_reason(db, code))
@@ -49,8 +74,10 @@ def detail(code: str, db: DB, settings: Config, user: User) -> dict:
 
 
 @private_router.get("/workspace/instruments/{code}/chan")
-def chan_evidence(code: str, db: DB, response: Response, interval: Literal["D", "W", "M"] = "D") -> dict:
+def chan_evidence(code: str, db: DB, response: Response, settings: Config, interval: Literal["D", "W", "M"] = "D") -> dict:
     response.headers["Cache-Control"] = "private, no-store"
+    if settings.workspace_research_source == "local_bundle":
+        raise HTTPException(404, "chan_evidence_not_published_in_local_bundle")
     result = read_model.chan_evidence(db, code, interval)
     if result is None:
         raise HTTPException(404, _instrument_missing_reason(db, code))
@@ -58,11 +85,24 @@ def chan_evidence(code: str, db: DB, response: Response, interval: Literal["D", 
 
 
 @private_router.get("/workspace/instruments/{code}/chart")
-def chart(code: str, db: DB, settings: Config, user: User, interval: str = "1d", limit: int = Query(default=260, ge=30, le=1500), as_of: Annotated[datetime | None, Query()] = None) -> dict:
+def chart(code: str, db: DB, settings: Config, user: User, interval: str = "1d", limit: int = Query(default=260, ge=30, le=1500), as_of: Annotated[datetime | None, Query()] = None, generation: str | None = Query(default=None)) -> dict:
     if interval not in {"1d", "1w", "1mo", "30m", "60m"}:
         raise HTTPException(422, "unsupported_chart_interval")
     if as_of is not None and read_model.market_time(as_of) > read_model.market_time(datetime.now(read_model.SHANGHAI)):
         raise HTTPException(422, "as_of_in_future")
+    if settings.workspace_research_source == "local_bundle":
+        reader = _local_reader(settings)
+        try:
+            res = reader.read_chart_data(code, interval, limit, generation=generation, as_of=as_of)
+            if res is None:
+                raise HTTPException(404, _local_missing_reason(reader, generation))
+            return res
+        except ValueError as exc:
+            if "generation_time_mismatch" in str(exc):
+                raise HTTPException(409, "generation_time_mismatch") from None
+            if "unsupported_chart_interval" in str(exc):
+                raise HTTPException(422, "unsupported_chart_interval")
+            raise
     result = read_model.chart_data(db, settings, code.upper(), interval, limit, as_of=as_of)
     if result is None:
         raise HTTPException(404, _instrument_missing_reason(db, code))
@@ -77,7 +117,9 @@ def chart(code: str, db: DB, settings: Config, user: User, interval: str = "1d",
 
 
 @private_router.get("/workspace/sectors")
-def sectors(db: DB, settings: Config, user: User) -> dict:
+def sectors(db: DB, settings: Config, user: User, generation: str | None = Query(default=None)) -> dict:
+    if settings.workspace_research_source == "local_bundle":
+        return _local_reader(settings).read_sectors(generation=generation)
     return read_model.sector_overview(db, settings)
 
 
@@ -93,6 +135,8 @@ def portfolio_risk(db: DB, settings: Config, user: User) -> dict:
 
 @private_router.get("/workspace/factors")
 def factors(db: DB, settings: Config, user: User) -> dict:
+    if settings.workspace_research_source == "local_bundle":
+        return {"available": False, "items": [], "reason": "factors_not_published_in_local_bundle", "actionable": False}
     return read_model.factor_view(db, settings)
 
 
@@ -127,7 +171,11 @@ def discovery_refresh(db: DB, admin: Annotated[AuthUser | None, Depends(require_
 
 
 @private_router.get("/workspace/indexes")
-def index_summaries(db: DB, settings: Config, user: User) -> dict:
+def index_summaries(db: DB, settings: Config, user: User, response: Response, generation: str | None = Query(default=None)) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
+    if settings.workspace_research_source == "local_bundle":
+        view = _local_reader(settings).read_market_context_view(generation=generation)
+        return {**view, "items": [row for row in view["items"] if row.get("context_kind") == "index"]}
     from sqlalchemy import select
 
     from app.models import MarketContextRegistry
@@ -147,12 +195,31 @@ def index_summaries(db: DB, settings: Config, user: User) -> dict:
 @private_router.get("/workspace/indexes/{context_id}/chart")
 def index_chart(context_id: str, db: DB, settings: Config, user: User,
                 limit: int = Query(default=500, ge=30, le=1500), interval: Literal["1d","1w","1mo"]="1d"):
+    if settings.workspace_research_source == "local_bundle":
+        reader = _local_reader(settings)
+        chart = reader.read_index_chart(context_id, interval=interval, limit=limit)
+        if chart is None:
+            raise HTTPException(404, "local_display_index_not_published")
+        return chart
     from app.workspace.index_history import read
     result = read(db, settings, context_id, 1500)
     if result is None:
         raise HTTPException(404, "index not registered")
     from app.workspace.candle_periods import transform_chart
     return transform_chart(result,interval,settings.load_strategy()["indicator"],limit)
+
+
+@private_router.get("/workspace/sectors/representatives")
+def sector_representatives(db: DB, settings: Config, user: User, as_of: Annotated[str | None, Query()] = None) -> dict:
+    from app.services.sector_representative_service import SectorRepresentativeService
+    srv = SectorRepresentativeService()
+    mappings = srv.list_mappings(as_of=as_of)
+    return {
+        "mappings": mappings,
+        "total": len(mappings),
+        "actionable": False,
+        "research_only": True,
+    }
 
 
 @private_router.get("/workspace/storage")
@@ -167,6 +234,9 @@ def history_preparation(db: DB, admin: Annotated[AuthUser | None, Depends(requir
 
 @private_router.get("/workspace/research-outlook")
 def research_outlook(db: DB, settings: Config, user: User, code: str|None=Query(default=None,pattern=r"^\d{6}\.(SH|SZ|BJ)$")):
+    if settings.workspace_research_source == "local_bundle":
+        return {"items": {}, "horizons": [], "provider_called": False, "actionable": False,
+                "reason": "outlook_not_published_in_local_bundle"}
     from sqlalchemy import select
 
     from app.models import Instrument
@@ -186,19 +256,41 @@ from app.workspace.ai_api import router as ai_router  # noqa: E402
 private_router.include_router(ai_router)
 private_router.include_router(member_router)
 
+@private_router.get("/workspace/us-markets-research")
+def us_markets_research(settings: Config, response: Response, user: User, generation: str | None = Query(default=None)) -> dict:
+    """Research-only US CPO/memory baskets and US indices; never fetches data, never graded."""
+    from app.us_markets_research import store
+    response.headers["Cache-Control"] = "private, no-store"
+    if settings.workspace_research_source == "local_bundle":
+        return _local_reader(settings).read_us_markets_research_view(generation=generation)
+    path = store.configured_path()
+    if path is None:
+        return store.read_envelope(None, "us_markets_research_not_published", extra={"research_source": "none"})
+    part, reason = store.load_snapshot_file(path)
+    return store.read_envelope(part, reason, extra={"research_source": "snapshot_file"})
+
+
 @private_router.get("/workspace/market-context")
-def context_read_view(db: DB, settings: Config, response: Response, user: User) -> dict:
+def context_read_view(db: DB, settings: Config, response: Response, user: User, generation: str | None = Query(default=None)) -> dict:
     from datetime import datetime
 
     from app.services.market_context_service import MarketContextService
     from app.workspace.display_freshness import context_display
     now = datetime.now(settings.timezone)
+    response.headers["Cache-Control"] = "private, no-store"
+    if settings.workspace_research_source == "local_bundle":
+        view = _local_reader(settings).read_market_context_view(generation=generation, now=now)
+        items = view.get("items") or []
+        result = [{**row, "display_time": context_display(
+            row.get("observation"), now=now, context_kind=row.get("context_kind", "index"), timezone=settings.timezone
+        )} for row in items]
+        return {**{key: value for key, value in view.items() if key != "items"}, "latest_view": result}
     rows = MarketContextService(provider=None, settings=settings).latest_view(db)
     result = [{**row, "display_time": context_display(
         row.get("observation"), now=now, context_kind=row["context_kind"], timezone=settings.timezone
     )} for row in rows]
-    response.headers["Cache-Control"] = "private, no-store"
     return {"latest_view": result, "as_of": now.isoformat(), "provider_called": False}
+
 
 
 @private_router.get("/workspace/data-health")

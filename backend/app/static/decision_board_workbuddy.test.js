@@ -21,7 +21,7 @@ test('percentage contract uses decimal ratios exactly once',()=>{const ui=load()
 test('score color follows Chinese market red-strong green-risk convention',()=>{const ui=load();assert.equal(ui.scoreClass(90),'score-strong');assert.equal(ui.scoreClass(75),'score-good');assert.equal(ui.scoreClass(60),'score-mid');assert.equal(ui.scoreClass(45),'score-watch');assert.equal(ui.scoreClass(20),'score-risk');});
 test('relative direction arrows follow company screenshot semantics',()=>{const ui=load();assert.match(ui.deltaArrow(.01),/class="delta-arrow up"/);assert.match(ui.deltaArrow(-.01),/class="delta-arrow down"/);assert.match(ui.deltaArrow(0),/→/);});
 test('confidence interpretation matches reference bands',()=>{const ui=load();assert.equal(ui.confidenceBand(66),'可参考');assert.equal(ui.confidenceBand(48),'弱信号');assert.equal(ui.confidenceBand(28),'忽略');assert.equal(ui.confidenceBand(40),'弱信号');assert.equal(ui.confidenceBand(39),'忽略');});
-test('main source keeps the documented decision columns without duplicate day-change column',()=>{for(const label of ['标的','今日涨幅','量能','均线多空','MACD','KDJ','九转','RSI','板块涨跌','近1周','操作建议'])assert.match(source,new RegExp(label));assert.match(source,/明日预测/);assert.doesNotMatch(source,/较昨日/);assert.match(source,/data-sort-daily/);});
+test('main source keeps the documented decision columns without duplicate day-change column',()=>{for(const label of ['标的','今日涨幅','量能','均线多空','MACD','KDJ','九转','RSI','板块涨跌','近1周','操作建议'])assert.match(source,new RegExp(label));assert.match(source,/1:'明日',3:'3日',7:'7日',20:'一个月',60:'3个月'/);assert.match(source,/\$\{horizonLabel\(state\.horizon\)\}预测/);assert.doesNotMatch(source,/较昨日/);assert.match(source,/data-sort-daily/);});
 test('main table keeps score inside instrument cell instead of a separate score column',()=>{assert.match(source,/score-mini/);assert.doesNotMatch(source,/<th>综合分<\/th>/);});
 
 test('uncalibrated p_up is labelled as historical neighbor frequency',()=>{const ui=load();assert.equal(ui.forecastProbabilityLabel({calibration_status:'not_calibrated'}),'历史相似样本上涨占比');assert.equal(ui.forecastProbabilityLabel({calibration_status:'calibrated'}),'上涨概率');});
@@ -48,11 +48,77 @@ test('audit: cached iframe state cannot hide a failed refresh',()=>{
   const handlers={}, nodes={}; const parent={postMessage(){}};
   const node=(name)=>nodes[name]??=( {value:'',disabled:true,innerHTML:'',addEventListener(){},getBoundingClientRect(){return {height:300}}} );
   const ctx={window:{parent,location:{origin:'https://fixture'},addEventListener(k,f){handlers[k]=f}},
-    document:{querySelector:node},state:{},HORIZONS:[1,3,5,10,20],renderAll(){},esc:String,
+    document:{querySelector:node},state:{},HORIZONS:[1,3,7,20,60],renderAll(){},esc:String,
     requestAnimationFrame(){},ResizeObserver:class {observe(){} disconnect(){}}};
   vm.runInNewContext(fs.readFileSync(path.join(__dirname,'decision_board_embed.js'),'utf8'),ctx);
   const emit=(error)=>handlers.message({source:parent,origin:'https://fixture',data:{type:'etf-board:state',
     horizon:1,revision:0,filter:'',board:{rows:[]},error}});
   emit('connection_failed');assert.equal(ctx.state.connectionError,true);
   emit('');assert.equal(ctx.state.connectionError,false);
+});
+
+test('tableHead includes structure columns and colspan is 15', () => {
+  assert.match(source, /<th>威科夫结构<\/th><th>道氏趋势<\/th><th>ATR 波动风险<\/th>/);
+  assert.match(source, /colspan="15"/);
+});
+
+test('wyckoffHtml, dowHtml, atrHtml backward compatibility: missing structure_v1 shows em-dash and does not crash', () => {
+  const ui = load();
+  const emptyRow = { ts_code: '510300.SH' };
+  const nullRow = { ts_code: '510300.SH', structure_v1: null };
+
+  for (const r of [emptyRow, nullRow, {}]) {
+    assert.match(ui.wyckoffHtml(r), />—<\/span>/);
+    assert.match(ui.wyckoffHtml(r), /未包含结构因子|样本不足/);
+    assert.match(ui.dowHtml(r), />—<\/span>/);
+    assert.match(ui.atrHtml(r), />—<\/span>/);
+    assert.doesNotMatch(ui.atrHtml(r), /低波/);
+    assert.doesNotMatch(ui.wyckoffHtml(r), /吸筹/);
+    assert.doesNotMatch(ui.dowHtml(r), /上升趋势/);
+  }
+});
+
+test('wyckoffHtml and dowHtml render Chinese labels and scores correctly', () => {
+  const ui = load();
+  const row = {
+    ts_code: '510300.SH',
+    structure_v1: {
+      schema_version: 'structure_v1',
+      as_of: '2026-11-09',
+      wyckoff_phase: 'accumulation',
+      wyckoff_score: 0.45,
+      wyckoff_confidence: 0.65,
+      dow_phase: 'uptrend',
+      dow_score: 0.7,
+      dow_confidence: 0.65,
+    }
+  };
+  const wy = ui.wyckoffHtml(row);
+  assert.match(wy, /吸筹/);
+  assert.match(wy, /score \+0\.45/);
+  assert.match(wy, /2026-11-09/);
+
+  const dow = ui.dowHtml(row);
+  assert.match(dow, /上升趋势/);
+  assert.match(dow, /score \+0\.7/);
+});
+
+test('atrHtml formats risk bucket, percentage, and atr_pct_fixed_v1 metadata', () => {
+  const ui = load();
+  const row = {
+    ts_code: '510300.SH',
+    structure_v1: {
+      schema_version: 'structure_v1',
+      as_of: '2026-11-09',
+      atr14: 0.0456,
+      atr_pct: 0.0125,
+      atr_risk_bucket: 'mid',
+    }
+  };
+  const html = ui.atrHtml(row);
+  assert.match(html, /中波/);
+  assert.match(html, /1\.25%/);
+  assert.match(html, /ATR14: 0\.0456/);
+  assert.match(html, /规则: atr_pct_fixed_v1/);
+  assert.match(html, /class="atr-mid"/);
 });

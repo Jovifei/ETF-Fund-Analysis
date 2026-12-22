@@ -17,6 +17,7 @@ from app.models import DailyBar, Instrument, ReportArtifact
 from app.providers.corporate_action_contract import official_corporate_actions
 from app.providers.data_contract import price_history_issue, row_units_verified
 from app.services.event_service import emit_event
+from app.services.strategy_replay_contract import build_strategy_replay_contract
 from app.utils.hashing import stable_hash
 from app.utils.historical_classification_contract import (
     current_metadata_classification_contract,
@@ -48,6 +49,15 @@ class RotationBacktestService:
         self.strategy = self.settings.load_strategy()
         self.config = self.strategy.get("backtest", {})
 
+    def _strategy_replay_contract(self) -> dict[str, object]:
+        return build_strategy_replay_contract(
+            self.strategy,
+            status="factor_rotation_not_equivalent",
+            source=self.__class__.__name__,
+            feature_basis="settled_daily_bars",
+            reason="backtest_selector_uses_factor_weights; runtime_strategy_families_not_replayed",
+        )
+
     @staticmethod
     def _frame_input_hash(frame: pd.DataFrame) -> str:
         records = []
@@ -66,6 +76,24 @@ class RotationBacktestService:
                 "fetched_at": None if pd.isna(row.get("fetched_at")) else str(row.get("fetched_at")),
             })
         return stable_hash(records)
+
+    @staticmethod
+    def _observed_close(
+        frame: pd.DataFrame, trade_date: date, *, before: bool = False
+    ) -> float | None:
+        """Last positive close on an actual observed-activity day, never an inactive mark."""
+        if frame.empty or "trade_activity_observed" not in frame:
+            return None
+        history = frame.loc[frame.index < trade_date if before else frame.index <= trade_date]
+        if history.empty:
+            return None
+        active = history["trade_activity_observed"].fillna(False).astype(bool)
+        observed = pd.to_numeric(history.loc[active, "close"], errors="coerce")
+        for raw in reversed(observed.tolist()):
+            value = float(raw)
+            if math.isfinite(value) and value > 0:
+                return value
+        return None
 
     @staticmethod
     def _percentile_rank(values: pd.Series) -> pd.Series:
@@ -253,6 +281,8 @@ class RotationBacktestService:
         positions: dict[str, Position],
         day_index: int,
         exposure_cap: float,
+        *,
+        portfolio_equity: float | None = None,
     ) -> tuple[dict[str, float], dict]:
         if features.empty:
             return {}, {"reason": "no_features"}
@@ -341,6 +371,7 @@ class RotationBacktestService:
             for code, frame in frames.items()
             if (
                 trade_date in frame.index
+                and math.isfinite(float(frame.loc[trade_date, "open"]))
                 and float(frame.loc[trade_date, "open"]) > 0
                 and bool(frame.loc[trade_date, "trade_activity_observed"])
             )
@@ -350,9 +381,12 @@ class RotationBacktestService:
             if code in open_prices:
                 valuation_prices[code] = open_prices[code]
                 continue
-            history = frame.loc[frame.index < trade_date, "close"]
-            if not history.empty and float(history.iloc[-1]) > 0:
-                valuation_prices[code] = float(history.iloc[-1])
+            observed = self._observed_close(frame, trade_date, before=True)
+            if observed is not None:
+                valuation_prices[code] = observed
+        for code, position in positions.items():
+            if position.shares > 0 and code not in valuation_prices:
+                raise ValueError(f"unpriceable_held_position:{code}:{trade_date}")
         equity_at_open = cash + sum(
             position.shares * valuation_prices.get(code, 0.0)
             for code, position in positions.items()
@@ -531,9 +565,12 @@ class RotationBacktestService:
 
             close_values: dict[str, float] = {}
             for code, frame in frames.items():
-                history = frame.loc[frame.index <= trade_date, "close"]
-                if not history.empty and float(history.iloc[-1]) > 0:
-                    close_values[code] = float(history.iloc[-1])
+                observed = self._observed_close(frame, trade_date)
+                if observed is not None:
+                    close_values[code] = observed
+            for code, position in positions.items():
+                if position.shares > 0 and code not in close_values:
+                    raise ValueError(f"unpriceable_held_position:{code}:{trade_date}")
             equity = cash + sum(
                 position.shares * close_values.get(code, 0.0)
                 for code, position in positions.items()
@@ -559,7 +596,8 @@ class RotationBacktestService:
                 features = self._feature_table(frames, trade_date)
                 regime, cap, regime_details = self._regime(benchmark, trade_date)
                 target, selection_details = self._select(
-                    features, instrument_map, positions, day_index, cap
+                    features, instrument_map, positions, day_index, cap,
+                    portfolio_equity=equity,
                 )
                 decision = {
                     "as_of_close": trade_date.isoformat(),
@@ -580,14 +618,22 @@ class RotationBacktestService:
             raise ValueError("回测没有形成有效权益序列")
         equity_frame = pd.DataFrame(equity_records)
         equity_series = pd.Series(equity_frame["equity"].to_numpy(), index=pd.to_datetime(equity_frame["date"]))
-        benchmark_slice = benchmark.loc[
+        benchmark_window = benchmark.loc[
             (benchmark.index >= date.fromisoformat(equity_frame.iloc[0]["date"]))
-            & (benchmark.index <= date.fromisoformat(equity_frame.iloc[-1]["date"])),
-            "close",
+            & (benchmark.index <= date.fromisoformat(equity_frame.iloc[-1]["date"]))
         ]
+        benchmark_observed = pd.to_numeric(
+            benchmark_window["close"], errors="coerce"
+        ).where(benchmark_window["trade_activity_observed"].fillna(False).astype(bool))
+        benchmark_observed = benchmark_observed.where(
+            np.isfinite(benchmark_observed) & benchmark_observed.gt(0)
+        )
         benchmark_series = pd.Series(
-            benchmark_slice.to_numpy(dtype=float), index=pd.to_datetime(benchmark_slice.index)
+            benchmark_observed.to_numpy(dtype=float),
+            index=pd.to_datetime(benchmark_observed.index),
         ).reindex(equity_series.index).ffill().dropna()
+        if len(benchmark_series) < 2:
+            raise ValueError("benchmark_observed_trading_close_insufficient")
         aligned_equity = equity_series.reindex(benchmark_series.index)
         metrics = self._metrics(aligned_equity, benchmark_series, trades, exposures)
 
@@ -631,6 +677,8 @@ class RotationBacktestService:
                     "participation_cap_qualified": False,
                     "market_impact_model_qualified": False,
                     "price_limit_execution_qualified": False,
+                    "valuation_policy": "last_observed_positive_volume_close_v1",
+                    "trade_ledger_reconciliation_required": True,
                     "qualification": "UNKNOWN",
                 },
                 "input_hash_policy": "single_raw_basis_daily_rows_v3-activity",
@@ -647,6 +695,12 @@ class RotationBacktestService:
             "decisions": decisions,
             "trades": trades,
             "audit": {
+                "strategy_replay_contract": self._strategy_replay_contract(),
+                "event_constraint_audit": (
+                    self._event_constraint_summary()
+                    if hasattr(self, "_event_constraint_summary")
+                    else {"status": "not_in_rotation_baseline"}
+                ),
                 "decision_at": "close_t",
                 "execution_at": "open_t_plus_1",
                 "lot_constraint": int(self.config.get("lot_size", 100)),
@@ -658,6 +712,8 @@ class RotationBacktestService:
                 "historical_theme_constraint_applied": False,
                 "historical_theme_constraint_reason": "effective_dated_theme_history_unavailable",
                 "execution_requires_observed_trade_activity": True,
+                "valuation_policy": "last_observed_positive_volume_close_v1",
+                "trade_ledger_reconciliation_required": True,
                 "participation_cap_qualified": False,
                 "market_impact_model_qualified": False,
                 "price_limit_execution_qualified": False,

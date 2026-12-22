@@ -156,13 +156,16 @@ def _extract_bearer(value: str | None) -> str | None:
     return None
 
 
-async def require_private_access(
+def require_private_access(
     request: Request,
     settings: Annotated[Settings, Depends(get_settings)],
     db: Annotated[Session, Depends(get_db)],
     authorization: Annotated[str | None, Header()] = None,
     csrf_token: Annotated[str | None, Header(alias=CSRF_HEADER_NAME)] = None,
 ) -> None:
+    # AuthService and this Session use synchronous database I/O. FastAPI runs
+    # sync dependencies in its worker pool so connection waits cannot stall
+    # the ASGI event loop and prevent other requests from returning connections.
     if not settings.auth_enabled:
         request.state.auth_user = None
         request.state.auth_via_session = False

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import json
+from functools import lru_cache
 from calendar import monthrange
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -90,6 +92,20 @@ def indicator_readings(series: list[dict]) -> list[dict]:
 
 def chart_studies(rows: list[dict], config: dict, period: str) -> dict:
     series=rows if rows and 'indicators' in rows[-1] else cached_indicator_series(rows,config)
+    return json.loads(_cached_studies(
+        json.dumps(series, ensure_ascii=False, sort_keys=True, allow_nan=False),
+        json.dumps(config, ensure_ascii=False, sort_keys=True, allow_nan=False), period))
+
+
+@lru_cache(maxsize=24)
+def _cached_studies(series_json: str, config_json: str, period: str) -> str:
+    # Complete bars/indicators/config/period key: historical revisions cannot
+    # reuse studies. JSON bytes are private to the cache; callers get fresh trees.
+    return json.dumps(_build_chart_studies(json.loads(series_json), json.loads(config_json), period),
+                      ensure_ascii=False, allow_nan=False)
+
+
+def _build_chart_studies(series: list[dict], config: dict, period: str) -> dict:
     frame=pd.DataFrame([{**row,**row.get('indicators',{}),'trade_date':row['date'],'atr14':row.get('indicators',{}).get('atr')} for row in series])
     if len(frame) and 'volume' in frame:
         values=pd.to_numeric(frame['volume'],errors='coerce')

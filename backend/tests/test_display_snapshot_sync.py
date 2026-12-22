@@ -20,7 +20,7 @@ from app.services.display_snapshot_contract import (
 )
 from app.services.display_snapshot_service import DisplaySnapshotService
 
-SYNC_TOKEN = "test-display-sync-token-32chars-min"
+SYNC_FIXTURE = "display-snapshot-sync-fixture-20261011"
 
 
 def _sample_board(*, snapshot_id: str = "snap-a", headline: str = "偏强观察") -> dict:
@@ -126,9 +126,9 @@ def test_upsert_overwrites_latest_single_row(db_session) -> None:
 
 @pytest.fixture()
 def sync_token_env(monkeypatch):
-    monkeypatch.setenv("DISPLAY_SNAPSHOT_SYNC_TOKEN", SYNC_TOKEN)
+    monkeypatch.setenv("DISPLAY_SNAPSHOT_SYNC_TOKEN", SYNC_FIXTURE)
     get_settings.cache_clear()
-    yield SYNC_TOKEN
+    yield SYNC_FIXTURE
     get_settings.cache_clear()
     # restore prior absence for other tests in process
     monkeypatch.delenv("DISPLAY_SNAPSHOT_SYNC_TOKEN", raising=False)
