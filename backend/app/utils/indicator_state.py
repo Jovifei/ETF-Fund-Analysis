@@ -138,9 +138,9 @@ def classify_macd(values: dict[str, Any], previous: dict[str, Any] | None, appro
     elif crossed_up or (hist > 0 and dif > dea and prev_hist is not None and prev_hist <= 0):
         kind, label = "gold", "强势金叉" if dif > 0 else "弱势金叉"
     elif hist > 0 and (shrinking or (0 < hist <= approach and dif > dea)):
-        kind, label = "approach_death", "将死叉"
+        kind, label = "approach_death", "正柱缩短" if shrinking else "正柱接近零"
     elif hist < 0 and (expanding or (abs(hist) <= approach and dif < dea)):
-        kind, label = "approach_gold", "将叉"
+        kind, label = "approach_gold", "负柱缩短" if expanding else "负柱接近零"
     elif hist > 0:
         kind, label = "bull_cont", "多头延续" if dif > 0 else "修复延续"
     else:
@@ -168,6 +168,9 @@ def classify_kdj(values: dict[str, Any], previous: dict[str, Any] | None, cfg: d
         kind, label, note = "high", "偏高", "动能偏弱 · 谨慎追高"
     elif j <= float(cfg["j_low"]):
         kind, label, note = "low", "低位", "超卖 · 反弹概率升高"
+    elif k < d:
+        # Keep the existing grade bucket, but do not claim a crossover or a bullish position.
+        kind, label, note = "healthy", "K低于D", "K<D，当前未确认新下穿"
     else:
         kind, label, note = "healthy", "健康", "趋势可观察 · 非指令"
     return {

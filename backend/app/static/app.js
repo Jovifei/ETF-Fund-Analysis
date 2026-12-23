@@ -1882,8 +1882,8 @@ function renderSignalGrade() {
     '可加仓': 'J < 90 · 上涨放量 · MA多头排列',
     '可入场': 'J < 90 · KDJ有余量 · 结构向好',
     '可试探': 'J < 90 · 信号偏弱 · 结构尚可',
-    '观望': '超买/偏高 · 放量滞涨 · 回调风险',
-    '减仓': 'KDJ死叉 · MACD将死叉 · 多重看空共振',
+    '观望': '动能偏高、量价异常或其他观望条件',
+    '减仓': 'KDJ 或 MACD 触发风险条件，详见各标的',
   };
   const headers = '<thead><tr><th>标的</th><th>今日涨幅</th><th>较昨日</th><th>量能</th><th>均线多空</th><th>MACD</th><th>KDJ</th><th>九转</th><th>RSI</th><th>板块涨跌</th><th>近1周</th><th>明日预测</th><th>操作建议</th></tr></thead>';
   groupsEl.innerHTML = ['可加仓', '可入场', '可试探', '观望', '减仓'].map(name => {

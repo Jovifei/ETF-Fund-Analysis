@@ -10,10 +10,10 @@ function unavailableText(f){const r=f?.unavailable_reason;return r==='insufficie
 const GROUPS = ['可加仓', '可入场', '可试探', '观望', '减仓'];
 const GROUP_META = Object.freeze({
   '可加仓': {cls:'add', reason:'J<90 · 上涨放量 · MA多头排列'},
-  '可入场': {cls:'entry', reason:'J<90 · KDJ有余量 · 结构向好'},
-  '可试探': {cls:'probe', reason:'J<90 · 信号偏弱 · 结构尚可'},
-  '观望': {cls:'watch', reason:'超买/偏高 · 放量滞涨 · 回调风险'},
-  '减仓': {cls:'reduce', reason:'KDJ死叉 · MACD将死叉 · 多重看空共振'},
+  '可入场': {cls:'entry', reason:'均线或 MACD 等条件符合入场分档'},
+  '可试探': {cls:'probe', reason:'试探分档，趋势可能仍然偏弱'},
+  '观望': {cls:'watch', reason:'等待确认，逐只查看触发原因'},
+  '减仓': {cls:'reduce', reason:'KDJ 或 MACD 触发风险条件，详见各标的'},
   '数据异常': {cls:'error', reason:'核心指标或数据资格不足'}
 });
 const SCORE_WEIGHTS = Object.freeze({trend:22, momentum:22, volume:14, structure:14, forecast:20, data:8});
@@ -37,12 +37,14 @@ function confidenceBand(value){if(!numeric(value))return '未验证';const n=Num
 
 function kdjInterpret(kdj={}){
   const j=numeric(kdj?.j)?Number(kdj.j):NaN,k=numeric(kdj?.k)?Number(kdj.k):NaN,d=numeric(kdj?.d)?Number(kdj.d):NaN;
-  if(!Number.isFinite(j))return {score:50,label:'KDJ不足',note:'J值不可用',tone:'neutral'};
+  if(![j,k,d].every(Number.isFinite)||kdj?.kind==='unknown')return {score:50,label:'KDJ不足',note:'K、D 或 J 不可用',tone:'neutral'};
+  if(kdj?.label==='下穿待确认')return {score:18,label:`J=${fmt(j,1)} · 下穿待确认`,note:'K<D，缺上一期值，无法确认下穿',tone:'warn'};
   const death=kdj?.kind==='death'||(Number.isFinite(k)&&Number.isFinite(d)&&k<d&&kdj?.death===true);
   if(death)return {score:18,label:`J=${fmt(j,1)} · 死叉`,note:'K下穿D · 空头信号 · 短线谨慎',tone:'hot'};
-  if(j>100)return {score:20,label:`J=${fmt(j,1)} · 超买`,note:'J>100 · 短期过热 · 回调风险高',tone:'hot'};
+  if(j>=100)return {score:20,label:`J=${fmt(j,1)} · 超买`,note:j===100?'J=100 · 短期过热':'J>100 · 短期过热 · 回调风险高',tone:'hot'};
   if(j>=90)return {score:36,label:`J=${fmt(j,1)} · 偏高`,note:'J 90~100 · 动能偏强 · 谨慎追高',tone:'warn'};
-  if(j<20)return {score:62,label:`J=${fmt(j,1)} · 低位`,note:'J<20 · 超卖 · 等待反弹确认',tone:'good'};
+  if(j<=20)return {score:62,label:`J=${fmt(j,1)} · 低位`,note:j===20?'J=20 · 低位':'J<20 · 超卖 · 等待反弹确认',tone:'good'};
+  if(kdj?.label==='K低于D'||k<d)return {score:50,label:`J=${fmt(j,1)} · K低于D`,note:'K<D，当前未确认新下穿',tone:'neutral'};
   return {score:88,label:`J=${fmt(j,1)} · 健康`,note:'J 20~90 且 K≥D · 趋势健康',tone:'good'};
 }
 function maScore(ma={}){const base=({bull:92,mixed:58,bear:24}[ma?.kind]??50);const arrows=(ma?.arrows||[]).filter(x=>x?.dir==='up').length;return clamp(base+Math.max(-6,Math.min(6,(arrows-2)*2)));}
@@ -145,7 +147,7 @@ function navigateEtf(code){
   }else window.location.assign(`/etf/${encodeURIComponent(code)}`);
 }
 document.addEventListener('DOMContentLoaded',()=>{if(!document.body?.hasAttribute('data-workspace-embed'))start();});
-globalThis.WorkBuddyDecisionBoard=Object.freeze({displayScoreVersion:'workbuddy-display-v106.1',api,ensureSession,loginAccount,registerAccount,switchAuthTab,logoutAccount,scoreRow,kdjInterpret,maScore,macdScore,rsiScore,tdScore,volumeScore,structureScore,forecastScore,forecastProbabilityLabel,dataScore,scoreClass,scoreLabel,pct,deltaArrow,confidenceBand,snapshotConnectionState,wyckoffHtml,dowHtml,atrHtml});
+globalThis.WorkBuddyDecisionBoard=Object.freeze({displayScoreVersion:'workbuddy-display-v106.2',api,ensureSession,loginAccount,registerAccount,switchAuthTab,logoutAccount,scoreRow,kdjInterpret,maScore,macdScore,rsiScore,tdScore,volumeScore,structureScore,forecastScore,forecastProbabilityLabel,dataScore,scoreClass,scoreLabel,pct,deltaArrow,confidenceBand,snapshotConnectionState,wyckoffHtml,dowHtml,atrHtml});
 
 // Handle before the table row listener to avoid navigating when starring.
 document.addEventListener('click',event=>{const button=event.target?.closest?.('[data-favorite]');if(!button||!document.body?.hasAttribute('data-workspace-embed'))return;event.preventDefault();event.stopImmediatePropagation();const code=button.getAttribute('data-favorite');if(/^\d{6}\.(SH|SZ|BJ)$/.test(code))window.parent.postMessage({type:'etf-board:favorite',code},window.location.origin);},true);

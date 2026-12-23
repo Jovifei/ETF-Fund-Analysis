@@ -61,7 +61,7 @@ describe('tradeSignal classifyBar', () => {
     const signals = classifyBar({ current: cur, atrWarning: false })
     const sells = signals.filter(s => s.kind === 'sell')
     expect(sells.length).toBe(1)
-    expect(sells[0].reason).toContain('超买见顶')
+    expect(sells[0].reason).toContain('超买，尚未确认见顶')
     expect(sells[0].reason).toContain('TD')
   })
 })
@@ -107,6 +107,31 @@ describe('tradeSignal signalSeries + atrPercentileThreshold', () => {
 })
 
 describe('tradeSignal tradeScore', () => {
+  const neutral = structure({ wyckoff_score: 0, dow_score: 0 })
+  it('uses chart ATR percentage points and compares MACD in price units', () => {
+    const score = (price: number) => tradeScore({ ...bar('d', {
+      kdj_j: 50, rsi14: 50, macd_hist: price * 0.005, atr_pct: 1, atr: price * 0.01,
+    }), close: price }, neutral)
+    expect(score(1)?.components).toMatchObject({ macd: 75, atr_inverse: 30 })
+    expect(score(10)).toEqual(score(1))
+  })
+
+  it('preserves the sign of MACD and bounds the contribution of an extreme J', () => {
+    const point = { kdj_j: 112, rsi14: 50, macd_hist: -0.005, atr_pct: 2 }
+    expect(tradeScore(bar('d', point), neutral)?.components).toMatchObject({ macd: 37.5, atr_inverse: 10, kdj: 0 })
+    expect(tradeScore(bar('d', { ...point, kdj_j: -15 }), neutral)?.components.kdj).toBe(100)
+  })
+
+  it('withholds a score for inconsistent volatility inputs or an invalid price', () => {
+    const point = { kdj_j: 50, rsi14: 50, macd_hist: 0.01, atr_pct: 1 }
+    for (const close of [0, -1, NaN, Infinity]) {
+      expect(tradeScore({ ...bar('d', point), close }, neutral)).toBeNull()
+    }
+    expect(tradeScore(bar('d', { ...point, atr_pct: -1 }), neutral)).toBeNull()
+    expect(tradeScore(bar('d', { ...point, atr: 1 }), neutral)).toBeNull()
+    expect(tradeScore(bar('d', { ...point, atr: NaN }), neutral)).toBeNull()
+  })
+
   it.each(['kdj_j', 'rsi14', 'macd_hist', 'atr_pct'])('rejects missing or invalid core input %s', field => {
     for (const value of [undefined, null, NaN, Infinity, -Infinity, '0']) {
       const indicators = { kdj_j: 20, rsi14: 65, macd_hist: 0.02, atr_pct: 0.01, [field]: value }
@@ -132,7 +157,7 @@ describe('tradeSignal tradeScore', () => {
   })
 
   it('强势指标 + 强势结构 → 高 score（可加/可试）', () => {
-    const cur = bar('2026-11-16', { kdj_j: 20, macd_hist: 0.02, rsi14: 65, atr_pct: 0.01, td_sell_setup: 0 })
+    const cur = bar('2026-11-16', { kdj_j: 20, macd_hist: 0.02, rsi14: 65, atr_pct: 1, td_sell_setup: 0 })
     const ts = tradeScore(cur, structure({ wyckoff_score: 4, dow_score: 3, atr_risk_bucket: 'low' }))
     expect(ts).toEqual({ score: 78, tier: '可加', components: {
       kdj: 80, rsi: 65, macd: 100, atr_inverse: 30, wyckoff: 90, dow: 80,
@@ -140,7 +165,7 @@ describe('tradeSignal tradeScore', () => {
   })
 
   it('弱势指标 + 弱势结构 → 低 score（观望/可减）', () => {
-    const cur = bar('2026-11-16', { kdj_j: 90, macd_hist: -0.02, rsi14: 30, atr_pct: 0.02, td_sell_setup: 0 })
+    const cur = bar('2026-11-16', { kdj_j: 90, macd_hist: -0.02, rsi14: 30, atr_pct: 2, td_sell_setup: 0 })
     const ts = tradeScore(cur, structure({ wyckoff_score: -4, dow_score: -3, atr_risk_bucket: 'extreme' }))
     expect(ts).not.toBeNull()
     expect(ts!.score).toBeLessThan(40)

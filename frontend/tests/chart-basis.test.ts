@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { ChartBar, ChartData } from '../src/lib/types'
 
 // Exercise the real component projection and adapter; only the canvas library is mocked.
-const mocked = vi.hoisted(() => ({ chart: {
+const mocked = vi.hoisted(() => ({ figures: new Map(), chart: {
   setPriceVolumePrecision: vi.fn(), applyNewData: vi.fn(), createIndicator: vi.fn(),
   createOverlay: vi.fn(), subscribeAction: vi.fn(), unsubscribeAction: vi.fn(),
   setBarSpace: vi.fn(), scrollToRealTime: vi.fn(), resize: vi.fn(),
@@ -11,7 +11,7 @@ const mocked = vi.hoisted(() => ({ chart: {
 } }))
 vi.mock('klinecharts', () => ({
   init: () => mocked.chart, dispose: vi.fn(), registerIndicator: vi.fn(),
-  registerOverlay: vi.fn(), ActionType: { OnCrosshairChange: 'crosshair' },
+  registerOverlay: (overlay: { name: string; createPointFigures: unknown }) => mocked.figures.set(overlay.name, overlay.createPointFigures), ActionType: { OnCrosshairChange: 'crosshair' },
 }))
 import EtfChart from '../src/components/EtfChart.vue'
 
@@ -65,6 +65,54 @@ async function all(wrapper: ReturnType<typeof mount>) {
   await flushPromises()
 }
 
+describe('historical research markers', () => {
+  async function draw(kinds: Array<'buy' | 'sell' | 'atr_warning'>) {
+    const data = splitChart({ basis_transition: false, raw_overlay_allowed: true })
+    const tradeSignals = kinds.map(kind => ({ date: '2026-09-02', kind, reason: kind + ' evidence' }))
+    const wrapper = mount(EtfChart, { props: { data, tradeSignals } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const points = overlays().filter(o => o.groupId === 'server_trade_signals')
+    expect(points).toHaveLength(1)
+    const point = points[0]
+    const figures = mocked.figures.get('tradeSignalPoint')({
+      coordinates: [{ x: 70, y: 80 }], bounding: { width: 200, height: 160 }, overlay: point,
+    })
+    return { point, figures, wrapper }
+  }
+
+  it('places a red buy marker below the low, keeping the same-day volatility alert', async () => {
+    const { point, figures, wrapper } = await draw(['atr_warning', 'buy'])
+    expect(point.points[0].value).toBeCloseTo(11.8)
+    expect(figures[0].attrs.y).toBeGreaterThan(80)
+    expect(figures[0].styles.color).toBe('#f3737c')
+    expect(figures[1].attrs.text).toContain('买')
+    expect(figures[1].attrs.text).toContain('◆')
+    expect(wrapper.text()).toContain('五档')
+  })
+
+  it('places a green sell marker above the high', async () => {
+    const { point, figures } = await draw(['sell'])
+    expect(point.points[0].value).toBeCloseTo(12.2)
+    expect(figures[0].attrs.y).toBeLessThan(80)
+    expect(figures[0].styles.color).toBe('#4dba90')
+    expect(figures[1].attrs.text).toContain('卖')
+  })
+
+  it('preserves both reasons and shows a single directionless conflict', async () => {
+    const { point, figures, wrapper } = await draw(['sell', 'buy'])
+    const evidence = wrapper.get('[data-testid="marker-reasons"]').text()
+    expect(evidence).toContain('2026-09-02')
+    expect(evidence).toContain('buy evidence')
+    expect(evidence).toContain('sell evidence')
+    expect(point.extendData.kind).toBe('conflict')
+    expect(point.extendData.reason).toContain('buy evidence')
+    expect(point.extendData.reason).toContain('sell evidence')
+    expect(figures[0].attrs.text).not.toMatch(/[▲▼]/)
+    expect(figures[1].attrs.text).toContain('分歧')
+  })
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} })
@@ -75,7 +123,7 @@ describe('raw and research chart price bases', () => {
   it('requires explicit raw permission during a price-basis transition', async () => {
     const data = splitChart({ raw_overlay_allowed: undefined })
     data.research_bars = data.research_bars!.map(item => ({ ...item, indicators: {
-      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01,
+      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 1,
     } }))
     const wrapper = mount(EtfChart, { props: {
       data,
@@ -95,7 +143,7 @@ describe('raw and research chart price bases', () => {
 
   it('keeps same-code same-day scoring when a transition explicitly permits raw overlays', async () => {
     const data = splitChart({ raw_overlay_allowed: true })
-    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }))
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 1 } }))
     const wrapper = mount(EtfChart, { props: {
       data, tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
     } })
@@ -124,7 +172,7 @@ describe('raw and research chart price bases', () => {
     ['minute candle', '512480.SH', '2026-09-02', '512480.SH', '30m', '2026-09-02T10:00:00+08:00'],
     ['weekly candle', '512480.SH', '2026-09-02', '512480.SH', '1w', '2026-09-02'],
   ])('does not score %s while keeping the candle', async (_case, structureCode, asOf, chartCode, interval, candleDate) => {
-    const candle = { ...bar(candleDate, 6, 100), indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }
+    const candle = { ...bar(candleDate, 6, 100), indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 1 } }
     const data = splitChart({ ts_code: chartCode, interval, bars: [candle], raw_overlay_allowed: true, basis_transition: false })
     const wrapper = mount(EtfChart, { props: {
       data,
@@ -139,7 +187,7 @@ describe('raw and research chart price bases', () => {
   it('rejects supplied score and signal on mismatched raw candles and recomputes only from research candles', async () => {
     const data = splitChart()
     data.research_bars = data.research_bars!.map(item => ({ ...item, indicators: {
-      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01,
+      kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 1,
     } }))
     const wrapper = mount(EtfChart, { props: {
       data,
@@ -160,7 +208,7 @@ describe('raw and research chart price bases', () => {
 
   it('keeps matching score and supplied signal on aligned raw candles', async () => {
     const data = splitChart({ raw_overlay_allowed: true, basis_transition: false })
-    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 0.01 } }))
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 25, macd_hist: 0, atr_pct: 1 } }))
     const wrapper = mount(EtfChart, { props: {
       data, tradeStructure: { schema_version: 'structure-v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 },
       tradeSignals: [{ date: '2026-09-02', kind: 'buy' as const, reason: 'aligned-signal' }],
