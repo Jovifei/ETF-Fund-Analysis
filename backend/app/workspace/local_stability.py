@@ -289,22 +289,21 @@ def _coverage_proof(slot, session, manifest, required, scope_hash):
                 or details.get("coverage_complete") is not False
                 or details.get("accepted_partial_settlement") is not True
                 or details.get("accepted_basis") != "stored_qualified_complete"
-                or details.get("failed_count") != 0
+                or type(details.get("failed_count")) is not int or details["failed_count"] != 0
                 or coverage.get("accepted_basis") != "stored_qualified_complete"
                 or coverage.get("coverage_complete") is not False
                 or coverage.get("slot_id") != f"{session.isoformat()} 17:40"
                 or coverage.get("target_trade_date") != session.isoformat()
-                or type(coverage.get("requested")) is not int or coverage["requested"] != len(universe)
-                or type(coverage.get("completed")) is not int
-                or not 1 <= coverage["completed"] < coverage["requested"]
-                or coverage.get("stored_qualified_target_completed") != coverage["requested"]):
+                or details.get("target_trade_date") != coverage["target_trade_date"]):
             return False
-        # The manifest claim must equal the recorded job facts field by field.
-        for key in ("requested", "completed", "response_target_completed",
-                    "stored_qualified_target_completed", "target_trade_date"):
-            if details.get(key) != coverage.get(key):
+        # Equality alone admits absent pairs, booleans and integer-valued floats.
+        for key in ("requested", "completed", "response_target_completed", "stored_qualified_target_completed"):
+            if type(coverage.get(key)) is not int or type(details.get(key)) is not int or details[key] != coverage[key]:
                 return False
-        return True
+        return (coverage["requested"] == len(universe)
+                and 1 <= coverage["completed"] < coverage["requested"]
+                and 0 <= coverage["response_target_completed"] <= coverage["requested"]
+                and coverage["stored_qualified_target_completed"] == coverage["requested"])
 
     daily = [job for job in required if settled_daily_research(job)]
     closed = [job for job in required if closed_research(job)]

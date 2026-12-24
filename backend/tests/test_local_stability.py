@@ -912,6 +912,37 @@ def test_partial_settlement_delivery_uses_strict_1750_deadline(tmp_path, seconds
         assert delivery["schedule_12_of_12"] is True
 
 
+@pytest.mark.parametrize(("field", "invalid", "where"), [
+    ("response_target_completed", None, "both"),
+    ("response_target_completed", True, "both"),
+    ("response_target_completed", -1, "both"),
+    ("response_target_completed", len(UNIVERSE) + 1, "both"),
+    ("response_target_completed", 20.0, "job"),
+    ("stored_qualified_target_completed", float(len(UNIVERSE)), "both"),
+    ("stored_qualified_target_completed", float(len(UNIVERSE)), "manifest"),
+    ("requested", float(len(UNIVERSE)), "job"),
+    ("completed", 20.0, "job"),
+    ("failed_count", False, "job"),
+])
+def test_partial_settlement_rejects_invalid_counts(tmp_path, field, invalid, where):
+    summary = _partial_summary(tmp_path)
+    attempt = _slot_attempt(summary, "17:40")
+    bars = next(job for job in summary["jobs"]
+                if job["attempt_id"] == attempt["attempt_id"] and job["job_name"] == "refresh_bars")
+    for side, facts in [("job", bars["details"]), ("manifest", attempt["manifest"]["settlement_coverage"])]:
+        if where in ("both", side):
+            if invalid is None:
+                facts.pop(field)
+            else:
+                facts[field] = invalid
+    attempt["bundle_id"] = digest(attempt["manifest"])
+    attempt["receipt"].update(bundle_id=attempt["bundle_id"], manifest_hash=attempt["bundle_id"])
+    delivery = session(ledger_summary=summary)["checks"]["delivery"]
+    row = next(item for item in delivery["slots"] if item["slot_id"] == "2026-10-16 17:40")
+    assert row["state"] == "FAIL" and row["reason"] == "research_coverage_incomplete"
+    assert delivery["delivery_12_of_12"] is False
+
+
 def test_manifest_coverage_must_equal_recorded_bars_facts(tmp_path):
     summary = _partial_summary(tmp_path)
     attempt = _slot_attempt(summary, "17:40")

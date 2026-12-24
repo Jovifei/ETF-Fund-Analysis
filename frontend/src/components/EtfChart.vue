@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch, nextTick } from 'vue'
 import { popupLayout } from '../lib/popupLayout'
 import { acquireDialogScrollLock, releaseDialogScrollLock } from '../lib/dialogScrollLock'
 import { serverStudies, studyAvailable, volumeAvailable } from '../lib/chartStudies'
-import { ChartAdapter, chanOverlay, chartPriceLevels, nearestLevelGroup, supportResistanceGroups } from '../lib/chartAdapter'
+import { ChartAdapter, candleDay, chanOverlay, chartPriceLevels, nearestLevelGroup, supportResistanceGroups } from '../lib/chartAdapter'
 import { num, levelDirection, levelDirectionLabel, levelPrice } from '../lib/format'
 import { signalSeries, tradeScore, type TradeSignal } from '../lib/tradeSignal'
 import type { ChartBar, ChartData, StructureV1 } from '../lib/types'
@@ -27,6 +27,9 @@ const priceBasis = computed<'raw' | 'research'>({
  set(basis) { chosenBasis.value = basis },
 })
 watch(priceBasis, basis => emit('basis', basis), { immediate: true })
+const researchBasis = computed(() => priceBasis.value === 'research' && basisTransition.value)
+const markerBasisAllowed = computed(() => researchBasis.value || (props.data.raw_overlay_allowed !== false
+  && (props.data.basis_transition !== true || props.data.raw_overlay_allowed === true)))
 const displayData=computed<ChartData>(()=>{
  if(priceBasis.value==='research'&&props.data.research_bars)return {...props.data,bars:props.data.research_bars,support_resistance:props.data.research_support_resistance??null,price_structures:props.data.research_price_structures,sr_overlay_allowed:props.data.research_sr_overlay_allowed??false,cost_overlay_allowed:props.data.research_cost_overlay_allowed??false}
  // Studies use research prices; remove their geometry only from a mismatched raw projection.
@@ -104,15 +107,27 @@ const candidateBox=computed(()=>{
 })
 const boxState:Record<string,string>={candidate:'候选',confirmed:'已确认',breakout_attempt:'突破尝试',breakout_confirmed:'收盘突破已确认',failed_breakout:'假突破',invalidated:'失效',expired:'已到期'}
 const intradaySide:Record<string,string>={upper:'上沿',lower:'下沿',both:'上下沿'}
+const showMarkers = computed(() => displayData.value.available && markerBasisAllowed.value
+  && ['1d', '1w', '1mo'].includes(displayData.value.interval))
+const chartSignals = computed(() => {
+  if (!showMarkers.value) return []
+  if (!researchBasis.value && props.tradeSignals) return props.tradeSignals
+  return signalSeries(displayData.value.bars)
+})
+const cursorReasons = computed(() => {
+  const day = candleDay(cursor.value?.date)
+  if (!day || displayData.value.bars.filter(bar => candleDay(bar.date) === day).length !== 1) return []
+  return chartSignals.value.filter(sig => candleDay(sig.date) === day)
+})
+const eventLabel = { buy: '买点条件', sell: '卖点条件', atr_warning: '高波动' }
 let adapter:ChartAdapter|null=null,mountRevision=0,returnFocus:HTMLElement|null=null,scrollLockToken:symbol|null=null
 let compactPointerOrigin:{x:number;y:number}|null=null,compactPointerDragged=false
 async function mount(){
  const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return
  adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1)
  if(!host.value||!displayData.value.available)return
- const research=priceBasis.value==='research'&&basisTransition.value
- const allowed=research||(props.data.raw_overlay_allowed!==false&&(props.data.basis_transition!==true||props.data.raw_overlay_allowed===true))
- const signals=allowed?(research?signalSeries(displayData.value.bars):props.tradeSignals??signalSeries(displayData.value.bars)):[]
+ const allowed=markerBasisAllowed.value
+ const signals=chartSignals.value
  const last=displayData.value.bars.at(-1)
  const day=last?.date??''
  const dayUtc=/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(`${day}T00:00:00Z`):NaN
@@ -180,6 +195,11 @@ onBeforeUnmount(()=>{++mountRevision;adapter?.destroy();adapter=null;releaseDial
  <div class="study-controls" aria-label="辅助线与指标"><strong class="study-caption">研究图层</strong><label v-for="g in groups" :key="g"><input v-model="selected" type="checkbox" :value="g"/>{{names[g]}}</label><button class="button small" @click="selected=[...groups]">打开全部</button><button class="button small" @click="selected=[]">隐藏全部</button></div>
  <div class="chart-legend"><strong>{{label??data.ts_code}}</strong><span v-if="data.cost_overlay_allowed&&cost" style="color:#d8b776" data-testid="chart-cost-label">我的成本 {{num(cost,3)}}</span><span>{{cursor?.date??'—'}}</span><span>开 {{num(cursor?.open,3)}}</span><span>高 {{num(cursor?.high,3)}}</span><span>低 {{num(cursor?.low,3)}}</span><span>收 {{num(cursor?.close,3)}}</span><span v-if="cursor?.is_partial">本周期未结束</span></div>
  <div v-if="failed" class="notice error-notice">{{failed}}</div><div ref="host" class="chart" :class="{'chart-clickable':!expanded}" :role="expanded?'img':'button'" tabindex="0" :aria-label="expanded?(label??'ETF')+' K线大图，支持滚轮缩放、拖拽平移和双击复位':(label??'ETF')+' K线，点击放大；支持滚轮缩放和拖拽平移'" data-testid="etf-chart" @pointerdown.capture="chartPointerDown" @pointermove.capture="chartPointerMove" @pointercancel.capture="resetCompactPointer" @click="openCompactChart" @keydown.enter.prevent="openCompactChart" @keydown.space.prevent="openCompactChart" @dblclick.stop="reset"/>
+ <p v-if="showMarkers" class="small-note" data-testid="research-marker-key">▲ 研究买点　▼ 研究卖点　◇ 多空分歧　◆ 高波动。标记反映当根 K 线的条件，五档评级另行计算。图标位置不代表成交价。</p>
+ <div v-if="cursorReasons.length" class="chart-legend" data-testid="marker-reasons">
+   <strong>{{cursor?.date}}</strong>
+   <span v-for="(sig,i) in cursorReasons" :key="i">{{eventLabel[sig.kind]}} · {{sig.reason}}</span>
+ </div>
  <div class="chart-legend" data-testid="chart-indicators"><span v-for="key in ['macd_dif','macd_dea','macd_hist','kdj_k','kdj_d','kdj_j','rsi14']" :key="key">{{key.toUpperCase()}} {{num(cursor?.indicators[key],key.startsWith('macd')?6:2)}}</span></div>
  <div v-if="levels.length" class="chart-legend" aria-label="当前支撑压力快照价位"><span v-for="(l,i) in levels" :key="i" :title="Array.isArray(l.methods)?l.methods.join('、'):''" :class="{bear:levelDirection(l)==='support',bull:levelDirection(l)==='resistance'}">{{levelDirectionLabel(l)}} {{num(levelPrice(l),3)}}</span></div>
  <details v-if="levels.length" class="zone-notes" data-testid="chart-level-evidence"><summary>查看支撑压力价位依据（{{levels.length}}）</summary><p class="small-note">窄图保留原价格线，长说明移到这里，避免遮挡蜡烛；结构价位只计独立价格触碰。</p><ul><li v-for="(l,i) in levels" :key="i">{{levelDirectionLabel(l)}} {{num(levelPrice(l),3)}} · {{Array.isArray(l.methods)?l.methods.join(' / '):'价格研究'}}{{l.category==='price_structure'?` · ${l.touch_count} 次独立触碰`:''}}</li></ul></details>

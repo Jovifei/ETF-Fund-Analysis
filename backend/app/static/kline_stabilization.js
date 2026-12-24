@@ -152,8 +152,8 @@ const GROUP_RULES = {
   '可加仓': 'J<90 · 上涨放量 · MA多头排列',
   '可入场': 'J<90 · KDJ有余量 · 结构向好',
   '可试探': 'J<90 · 信号偏弱 · 结构尚可',
-  '观望': '超买/偏高 · 放量滞涨 · 回调风险',
-  '减仓': 'KDJ死叉 · MACD将死叉 · 多重看空共振',
+  '观望': '动能偏高、量价异常或其他观望条件',
+  '减仓': 'KDJ 或 MACD 触发风险条件，详见各标的',
 };
 const GROUP_COLORS = {
   '可加仓': { bg: '#1A3A2A', fg: '#4ADE80' },
@@ -216,12 +216,12 @@ function legendHtml() {
     </div>
     <div style="height:8px"></div>
     <div class="macd-legend-grid">
-      <div class="macd-legend-item"><span class="dk-st dk-tb label">强势金叉</span><span class="desc">DIF&gt;0 · 近3日金叉 · 零轴上方多头确立</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-tm label">多头延续</span><span class="desc">DIF&gt;0 · 金叉&gt;3日 · 趋势延续中</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-tw label">弱势金叉</span><span class="desc">DIF&lt;0 · 近3日金叉 · 零轴下方初步企稳</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-tx label">修复延续</span><span class="desc">DIF&lt;0 · 金叉&gt;3日 · 低位修复中</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-ti label">将叉</span><span class="desc">DIF↗DEA · 即将金叉 · 信号待确认</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-td label">将死叉</span><span class="desc">DIF↘DEA · 即将死叉 · 警惕转弱</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tb label">强势金叉</span><span class="desc">DIF&gt;0 · 本期上穿 DEA</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tm label">多头延续</span><span class="desc">DIF&gt;0 · 正柱延续</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tw label">弱势金叉</span><span class="desc">DIF≤0 · 本期上穿 DEA</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tx label">修复延续</span><span class="desc">DIF≤0 · 正柱延续</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-ti label">负柱预警</span><span class="desc">负柱缩短或接近零 · 未确认金叉</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-td label">正柱预警</span><span class="desc">正柱缩短或接近零 · 未确认死叉</span></div>
       <div class="macd-legend-item"><span class="dk-st dk-tr label">死叉</span><span class="desc">DIF&lt;DEA · 已死叉 · 空头信号</span></div>
       <div class="macd-legend-item"><span class="dk-st dk-vf label">均线 ↑↓</span><span class="desc">↑价格在均线上方 · ↓价格在均线下方</span></div>
     </div>

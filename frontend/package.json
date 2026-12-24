@@ -28,8 +28,13 @@
     "@vue/test-utils": "2.4.6",
     "jsdom": "26.1.0",
     "typescript": "5.9.2",
-    "vite": "7.3.7",
+    "vite": "7.3.8",
     "vitest": "^4.1.12",
     "vue-tsc": "3.0.6"
+  },
+  "overrides": {
+    "jsdom": {
+      "parse5": "8.1.1"
+    }
   }
 }

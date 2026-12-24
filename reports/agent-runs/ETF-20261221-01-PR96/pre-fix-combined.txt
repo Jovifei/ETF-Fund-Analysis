@@ -77,7 +77,7 @@ date                             ...djusted_close
 2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
 
 [488 rows x 6 columns], ...}
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_write_outputs_is_utf8_lf_0')
+tmp_path = WindowsPath('<local>/test_write_outputs_is_utf8_lf_0')
 
     def test_write_outputs_is_utf8_lf_and_contains_backfill_from_start_date(config, all_frames, tmp_path):
         result = builder.build(config, FakeProvider(all_frames), today=date(2026, 11, 14), now=NOW)
@@ -317,7 +317,7 @@ backend\tests\test_us_markets_research.py:328: IndexError
 _________________ test_store_is_opt_in_and_rejects_bad_files __________________
 
 part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_store_is_opt_in_and_rejec0')
+tmp_path = WindowsPath('<local>/test_store_is_opt_in_and_rejec0')
 
     def test_store_is_opt_in_and_rejects_bad_files(part, tmp_path):
         assert store.load_for_bundle({}) is None and store.configured_path({}) is None
@@ -325,7 +325,7 @@ tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_stor
         good.write_bytes(json.dumps(part, ensure_ascii=False).encode("utf-8"))
 >       assert store.load_for_bundle({store.ENV_SNAPSHOT_PATH: str(good)}) == part
 E       AssertionError: assert None == {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
-E        +  where None = <function load_for_bundle at 0x0000015352590860>({'US_MARKETS_RESEARCH_SNAPSHOT_PATH': 'E:\\AI_Tools\\Codex\\tmp\\pytest-of-Jovi\\pytest-14\\test_store_is_opt_in_and_rejec0\\s.json'})
+E        +  where None = <function load_for_bundle at 0x0000015352590860>({'US_MARKETS_RESEARCH_SNAPSHOT_PATH': '<local>/s.json'})
 E        +    where <function load_for_bundle at 0x0000015352590860> = store.load_for_bundle
 
 backend\tests\test_us_markets_research.py:339: AssertionError
@@ -353,7 +353,7 @@ E        +    where {'manifest': {'contract_version': 'local-display-v2', 'code_
 backend\tests\test_us_markets_research.py:377: AssertionError
 ____________ test_reader_and_api_serve_published_part_from_bundle _____________
 
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_reader_and_api_serve_publ0')
+tmp_path = WindowsPath('<local>/test_reader_and_api_serve_publ0')
 part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
 
     def test_reader_and_api_serve_published_part_from_bundle(tmp_path, part):
@@ -383,7 +383,7 @@ backend\app\workspace\local_display_read.py:292: ValueError
 ____ test_api_file_mode_is_unpublished_by_default_and_serves_a_valid_file _____
 
 monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000015352B02990>
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_api_file_mode_is_unpublis0')
+tmp_path = WindowsPath('<local>/test_api_file_mode_is_unpublis0')
 part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
 
     def test_api_file_mode_is_unpublished_by_default_and_serves_a_valid_file(monkeypatch, tmp_path, part):
@@ -456,7 +456,7 @@ backend\tests\test_us_markets_research.py:507: IndexError
 ____________ test_producer_opt_in_attaches_confirmed_research_part ____________
 
 part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-14/test_producer_opt_in_attaches_0')
+tmp_path = WindowsPath('<local>/test_producer_opt_in_attaches_0')
 
     def test_producer_opt_in_attaches_confirmed_research_part(part, tmp_path):
         # Real producer, isolated process + DB. Never mutate pytest's session-scoped
@@ -500,7 +500,7 @@ E                    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
 E         KeyError: 'us_markets_research'
 E         
 E       assert 1 == 0
-E        +  where 1 = CompletedProcess(args=['E:\\project\\ETF-Fund-Analysis\\.venv\\Scripts\\python.exe', '-c', "\nimport json,sys\nfrom ap...tswith(\'provider_adjusted\')\n           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\nKeyError: \'us_markets_research\'\n').returncode
+E        +  where 1 = CompletedProcess(args=['<local>/python.exe', '-c', "\nimport json,sys\nfrom ap...tswith(\'provider_adjusted\')\n           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\nKeyError: \'us_markets_research\'\n').returncode
 
 backend\tests\test_us_markets_research.py:545: AssertionError
 ___ test_whole_group_common_samples_do_not_claim_full_membership_since_2018 ___
@@ -521,7 +521,7 @@ E       AssertionError: assert None == '2025-02-25'
 backend\tests\test_us_markets_research.py:551: AssertionError
 ============================== warnings summary ===============================
 ..\..\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  <local>/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html

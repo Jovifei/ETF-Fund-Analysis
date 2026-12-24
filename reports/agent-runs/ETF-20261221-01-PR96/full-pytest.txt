@@ -52,8 +52,8 @@ s....................................................................... [ 75%]
 ================================== FAILURES ===================================
 ____________ test_preview_rejects_injected_runtime_project[native] ____________
 
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-19/test_preview_rejects_injected_0')
-shell = ('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', True)
+tmp_path = WindowsPath('<local>/test_preview_rejects_injected_0')
+shell = ('<local>/powershell.exe', True)
 
     def test_preview_rejects_injected_runtime_project(tmp_path, shell):
         result = invoke(tmp_path, shell, "etf-v1-0-16-eeeeeeee;whoami")
@@ -65,8 +65,8 @@ E       TypeError: argument of type 'NoneType' is not iterable
 backend\tests\test_observer_registration_preview.py:71: TypeError
 ________ test_preview_rejects_injected_runtime_project[core-simulated] ________
 
-tmp_path = WindowsPath('E:/AI_Tools/Codex/tmp/pytest-of-Jovi/pytest-19/test_preview_rejects_injected_1')
-shell = ('C:\\Users\\Admin\\.cache\\codex-runtimes\\codex-primary-runtime\\dependencies\\native\\powershell\\pwsh.EXE', False)
+tmp_path = WindowsPath('<local>/test_preview_rejects_injected_1')
+shell = ('<local>/pwsh.EXE', False)
 
     def test_preview_rejects_injected_runtime_project(tmp_path, shell):
         result = invoke(tmp_path, shell, "etf-v1-0-16-eeeeeeee;whoami")
@@ -78,49 +78,49 @@ E       TypeError: argument of type 'NoneType' is not iterable
 backend\tests\test_observer_registration_preview.py:71: TypeError
 ============================== warnings summary ===============================
 ..\..\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+  <local>/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
     from starlette.testclient import TestClient as TestClient  # noqa
 
 backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\exchange_calendars\exchange_calendar.py:65: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+  <local>/exchange_calendar.py:65: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
     ONE_HOUR = pd.Timedelta("1h")
 
 backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
 backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
 backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
 backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\exchange_calendars\utils\pandas_utils.py:60: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+  <local>/pandas_utils.py:60: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
     delta = pd.Timedelta(
 
 backend/tests/test_audit_release_20260913.py::test_inventory_is_metadata_only_and_never_upgrades_data
 backend/tests/test_audit_release_20260913.py::test_image_id_is_not_registry_digest
 backend/tests/test_audit_release_20260913.py::test_untracked_application_file_prevents_complete_receipt
-  E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\importlib\metadata\__init__.py:486: DeprecationWarning: Implicit None on return values is deprecated and will raise KeyErrors.
+  <local>/__init__.py:486: DeprecationWarning: Implicit None on return values is deprecated and will raise KeyErrors.
     return self.metadata['Version']
 
 backend/tests/test_etf_1430_workbench.py::test_etf_1430_summary_and_detail_contract
 backend/tests/test_etf_1430_workbench.py::test_etf_1430_http_and_static_contract
-  E:\project\_worktrees\etf-pr96-20261221-01\backend\app\services\etf_1430_service.py:365: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+  <local>/etf_1430_service.py:365: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
     dates = pd.bdate_range(last_date + pd.Timedelta(days=1), periods=total_days)
 
 backend/tests/test_kline_stabilization_service.py: 2 warnings
 backend/tests/test_sector_market_page.py: 2 warnings
 backend/tests/test_sector_snapshots.py: 4 warnings
 backend/tests/test_signal_grade.py: 3 warnings
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\sqlalchemy\sql\schema.py:3627: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+  <local>/schema.py:3627: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
     return util.wrap_callable(lambda ctx: fn(), fn)  # type: ignore
 
 backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[native]
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\_pytest\threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2606 (_readerthread)
+  <local>/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2606 (_readerthread)
   
   Traceback (most recent call last):
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\threading.py", line 1044, in _bootstrap_inner
+    File "<local>/threading.py", line 1044, in _bootstrap_inner
       self.run()
       ~~~~~~~~^^
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\threading.py", line 995, in run
+    File "<local>/threading.py", line 995, in run
       self._target(*self._args, **self._kwargs)
       ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\subprocess.py", line 1615, in _readerthread
+    File "<local>/subprocess.py", line 1615, in _readerthread
       buffer.append(fh.read())
                     ~~~~~~~^^
     File "<frozen codecs>", line 325, in decode
@@ -131,16 +131,16 @@ backend/tests/test_observer_registration_preview.py::test_preview_rejects_inject
     warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
 
 backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[core-simulated]
-  E:\project\ETF-Fund-Analysis\.venv\Lib\site-packages\_pytest\threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2608 (_readerthread)
+  <local>/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2608 (_readerthread)
   
   Traceback (most recent call last):
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\threading.py", line 1044, in _bootstrap_inner
+    File "<local>/threading.py", line 1044, in _bootstrap_inner
       self.run()
       ~~~~~~~~^^
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\threading.py", line 995, in run
+    File "<local>/threading.py", line 995, in run
       self._target(*self._args, **self._kwargs)
       ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-    File "E:\AI_Tools\Codex\runtimes\python\cpython-3.13.13-windows-x86_64-none\Lib\subprocess.py", line 1615, in _readerthread
+    File "<local>/subprocess.py", line 1615, in _readerthread
       buffer.append(fh.read())
                     ~~~~~~~^^
     File "<frozen codecs>", line 325, in decode

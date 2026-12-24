@@ -8,8 +8,8 @@
  * 规则随 B-c（软约束自适应权重 + IC 更新）演进，本模块只承载第一版写死的
  * 基线启发式。
  *
- * 版本：trade-signal-baseline-v0.0.2（research_only / not_calibrated）；
- * 仅修正输入、身份、价格口径与历史可见范围，不改变生产五档、权重、阈值或策略版本。
+ * 版本：trade-signal-baseline-v0.0.3（research_only / not_calibrated）；
+ * 修正图表 ATR 单位和 J 子分边界。研究分数独立于生产五档，权重和阈值不变。
  */
 import type { ChartBar, StructureV1 } from './types'
 
@@ -53,21 +53,32 @@ export function tradeScore(current: ChartBar, structure?: StructureV1 | null): T
   const dow = num(structure?.dow_score)
   if (j == null || rsi14 == null || macd == null || atrPct == null || wyckoff == null || dow == null) return null
 
-  // KDJ_J 0-100 已是 0-100 量纲，直接作为子分；高位是超买(偏减)，低位超卖(偏加)。
-  const kdjSub = 100 - j
+  // 图表的 atr_pct 是百分点，1 表示 1%。结构快照的同名字段使用小数，不能混用。
+  const price = num(current.close)
+  if (price == null || price <= 0 || atrPct < 0) return null
+  const atrRatio = atrPct / 100
+  const atrPrice = price * atrRatio
+  if (!Number.isFinite(atrPrice)) return null
+  if (ind.atr !== undefined) {
+    const atr = num(ind.atr)
+    if (atr == null || atr < 0 || Math.abs(atr - atrPrice) > 1e-8 * Math.max(1, atrPrice)) return null
+  }
+
+  // J 本身可超出 0–100，限制研究子分，保留原始指标。
+  const kdjSub = clamp(100 - j)
 
   // RSI14 此处刻意按「趋势强度」而非「超买反转」解释（50 中性枢，>50 偏强）。
   // 与 KDJ 的反转口径不同是基线 v0 的已知取舍：单靠阈值无法同时表达趋势与超买，
   // 待 B-c 用历史 IC 校准权重/口径，不在此处偷偷调参。
   const rsiSub = clamp(50 + (rsi14 - 50))
 
-  // MACD_hist 用 ATR_pct 量纲估算强度（对不同标的量级不同，作为相对强度）。
-  const macdSub = atrPct > 0
-    ? clamp(50 + 50 * Math.max(-1, Math.min(1, macd / atrPct)))
+  // 柱值与 ATR 都按同一根 K 线的价格计量，价格等比缩放不改变强度。
+  const macdSub = atrPrice > 0
+    ? clamp(50 + 50 * Math.max(-1, Math.min(1, macd / atrPrice)))
     : 50
 
   // ATR_pct：波动越大越偏风险（减）；用小/大 0-100 反比。
-  const atrSub = clamp(50 - Math.min(50, atrPct * 2000))
+  const atrSub = clamp(50 - Math.min(50, atrRatio * 2000))
 
   // 结构因子：wyckoff_score/dow_score 带符号强度分（正值偏强），映射到 0-100。
   const wyckoffSub = clamp(50 + wyckoff * 10)
@@ -114,7 +125,7 @@ export function classifyBar(ctx: SignalContext): TradeSignal[] {
   // 买点（只留超卖反转类事件信号；同根K线多条件命中时合并理由，不互相吞掉）
   const buyReasons: string[] = []
   if (j != null && macdHist != null && prevMacdHist != null && j < 20 && prevMacdHist <= 0 && macdHist > 0) {
-    buyReasons.push('J<20 且 MACD 由负转正（超卖金叉）')
+    buyReasons.push('J<20 且 MACD 柱由非正转正（超卖金叉）')
   }
   if (j != null && rsi14 != null && j < 20 && rsi14 < 30) {
     buyReasons.push('J<20 且 RSI14<30（超卖）')
@@ -124,10 +135,10 @@ export function classifyBar(ctx: SignalContext): TradeSignal[] {
   // 卖点（同上：合并理由）
   const sellReasons: string[] = []
   if (rsi14 != null && j != null && rsi14 > 70 && j > 80) {
-    sellReasons.push('RSI14>70 且 J>80（超买见顶）')
+    sellReasons.push('RSI14>70 且 J>80（超买，尚未确认见顶）')
   }
   if (macdHist != null && prevMacdHist != null && prevMacdHist >= 0 && macdHist < 0) {
-    sellReasons.push('MACD 由正转负（死叉）')
+    sellReasons.push('MACD 柱由非负转负（死叉）')
   }
   if (tdSell != null && tdSell >= 9) {
     sellReasons.push('TD 卖出序列 ≥9')
