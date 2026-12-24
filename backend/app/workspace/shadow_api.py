@@ -64,6 +64,15 @@ def _publish_decoded(raw_body,target,settings,domain=None):
     manifest = value.get('manifest', {})
     contract = manifest.get('contract_version') or manifest.get('contract')
     if contract == 'local-display-v2':
+        from app.workspace import display_scope
+        # Approved 34-code scope is checked before any store mutation, so a
+        # rejected publication leaves latest/previous and all files unchanged.
+        try:
+            display_scope.assert_approved_display_universe(manifest.get('universe'))
+        except display_scope.ApprovedScopeSourceError:
+            raise HTTPException(409,'approved_scope_unavailable') from None
+        except display_scope.ApprovedScopeMismatch:
+            raise HTTPException(409,'scope_mismatch') from None
         import re
         approved_sha = getattr(settings, 'shadow_sync_code_sha', '')
         approved_config = getattr(settings, 'shadow_sync_config_hash', '')

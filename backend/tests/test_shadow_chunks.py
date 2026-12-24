@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
 from app.workspace import shadow_api, shadow_chunks
+from app.workspace import display_scope
 from app.workspace.local_display_contract import CONTRACT_VERSION, compute_parts_hashes
 from app.workspace.shadow_auth import signed_headers
 from app.workspace.shadow_bundle import canonical
@@ -30,7 +31,8 @@ def _bundle(seq=1, pad=10000):
             "contract_version": CONTRACT_VERSION, "code_sha": "a" * 40, "config_hash": "c" * 64,
             "sequence": seq, "generated_at": (datetime.now(timezone.utc)-timedelta(seconds=1)).isoformat(),
             "expires_at": (datetime.now(timezone.utc)+timedelta(hours=1)).isoformat(),
-            "actionable": False, "data_origin": "local_research", "universe": ["510300.SH"],
+            "actionable": False, "data_origin": "local_research",
+            "universe": list(display_scope.approved_display_universe()),
             "parts_hashes": compute_parts_hashes(parts),
         },
         "parts": parts,

@@ -89,18 +89,33 @@ def _accepted_input(bundle_path, receipt_path, *, session, slot, bundle_id, sequ
         rendered_quote = row.get("quote")
         if not isinstance(detail_quote, dict) or not isinstance(rendered_quote, dict):
             raise ValueError("every original row requires a quote")
+        quote_source = rendered_quote.get("source")
+        if (not isinstance(quote_source, str) or not quote_source or quote_source.strip() != quote_source
+                or quote_source != detail_quote.get("source")):
+            raise ValueError("per-code quote source differs or missing")
         timestamp = _moment(rendered_quote.get("source_time"))
         if (timestamp != _moment(detail_quote.get("source_time")) or timestamp > local
                 or timestamp.date().isoformat() != session):
             raise ValueError("per-code rendered quote differs from original detail or is future")
         times.append(timestamp)
     oldest = min(times)
-    if slot == "11:40":
+    _check_candidate_time(planned, local, oldest, meta)
+    return raw, source, oldest
+
+
+def _check_candidate_time(planned, local, oldest, meta):
+    """Recheck the same immutable batch, never a newer quote or a freshened timestamp."""
+    if not planned <= local < planned + timedelta(minutes=10):
+        raise ValueError("outside first-send slot window")
+    if not planned <= _moment(meta["generated_at"]) <= local < _moment(meta["expires_at"]):
+        raise ValueError("old, future or expired source package")
+    if oldest > local or oldest.date() != planned.date():
+        raise ValueError("same-session non-future quote required")
+    if planned.strftime("%H:%M") == "11:40":
         if oldest < planned.replace(hour=11, minute=29):
             raise ValueError("morning close quote required")
     elif local - oldest > timedelta(seconds=600):
         raise ValueError("afternoon oldest quote exceeds G4")
-    return raw, source, oldest
 
 
 def prepare_from_manifest(path, *, attachments_root, session, slot, bundle_id, sequence, recipients, now,
@@ -144,16 +159,6 @@ def prepare_from_manifest(path, *, attachments_root, session, slot, bundle_id, s
         not isinstance(gates.get(f"G{i}"), dict) or gates[f"G{i}"].get("pass") is not True for i in range(1, 8)
     ):
         raise ValueError("all typed G1-G7 passes required")
-    if not planned <= _moment(man.get("generated_at")) <= local < _moment(man.get("expires_at")):
-        raise ValueError("old, future or expired source package")
-    quote = _moment(man.get("oldest_quote_at"))
-    if quote > local or quote.date().isoformat() != session:
-        raise ValueError("same-session non-future quote required")
-    if slot == "11:40":
-        if quote < planned.replace(hour=11, minute=29):
-            raise ValueError("morning close quote required")
-    elif local - quote > timedelta(seconds=600):
-        raise ValueError("afternoon oldest quote exceeds G4")
     texts = {}
     for key, filename in (("body_txt", "body.txt"), ("body_html", "body.html")):
         body_path = path.parent / filename
@@ -225,8 +230,12 @@ def main(argv=None, *, now=None, runner=None):
     (out / "gmail-args.json").write_text(blocked, encoding="utf-8")
     (out / "prepared.eml").write_bytes(b"")
     try:
-        _accepted_input(args.bundle, args.receipt, session=args.date, slot=args.slot, bundle_id=args.bundle_id,
-                        sequence=args.sequence, now=now or datetime.now(timezone.utc))
+        started = now or datetime.now(timezone.utc)
+        original, source, oldest = _accepted_input(
+            args.bundle, args.receipt, session=args.date, slot=args.slot, bundle_id=args.bundle_id,
+            sequence=args.sequence, now=started)
+        meta = source["manifest"]
+        del original, source  # Retain only the validated timing inputs across rendering.
         command = [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "research" /
             "etf_structure_features" / "email_render" / "render_strategy_email.py"),
             "--input", str(Path(args.bundle).absolute()), "--gates", str(Path(args.gates).absolute()),
@@ -244,12 +253,23 @@ def main(argv=None, *, now=None, runner=None):
         (out / "renderer.stderr.txt").write_text(result.stderr, encoding="utf-8")
         if result.returncode != 0:
             raise ValueError("current renderer process did not succeed")
+        render_done = now or datetime.now(timezone.utc)
+        if render_done < started:
+            raise ValueError("renderer clock moved backwards")
         payload, raw, report = prepare_from_manifest(render_out / "manifest.json", attachments_root=images,
             session=args.date, slot=args.slot, bundle_id=args.bundle_id, sequence=args.sequence,
-            recipients=args.recipient, now=now or datetime.now(timezone.utc),
+            recipients=args.recipient, now=render_done,
             bundle_path=args.bundle, receipt_path=args.receipt, render_id=render_id)
         report.update(render_id=render_id, run_directory=str(out), renderer_exit_code=result.returncode)
-        (out / "gmail-args.json").write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        encoded = json.dumps(payload, ensure_ascii=False)
+        # Image verification, MIME generation and serialization can exhaust the
+        # last seconds of G4 even when the renderer finished inside the window.
+        prepared = (now or datetime.now(timezone.utc)).astimezone(CST)
+        if prepared < render_done:
+            raise ValueError("preparation clock moved backwards")
+        planned = datetime.fromisoformat(args.date + "T" + args.slot).replace(tzinfo=CST)
+        _check_candidate_time(planned, prepared, oldest, meta)
+        (out / "gmail-args.json").write_text(encoded, encoding="utf-8")
         (out / "prepared.eml").write_bytes(raw)
         (out / "preflight.json").write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(report, ensure_ascii=False))

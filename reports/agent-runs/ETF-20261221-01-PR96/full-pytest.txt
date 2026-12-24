@@ -1,0 +1,157 @@
+........................................................................ [  1%]
+........................................................................ [  3%]
+........................................................................ [  5%]
+........................................................................ [  7%]
+................s....................................................... [  9%]
+........................................................................ [ 11%]
+........................................................................ [ 13%]
+..........................sss..........s................................ [ 15%]
+.........................s....................ss.s...................... [ 17%]
+........................................................................ [ 19%]
+........................................................................ [ 21%]
+..............s......................................................... [ 23%]
+........................................................................ [ 25%]
+........................................................................ [ 27%]
+........................................................................ [ 29%]
+........................................................................ [ 31%]
+........................................................................ [ 33%]
+........................................................................ [ 35%]
+........s............................................................... [ 37%]
+.......................s..s............................................. [ 39%]
+........................................................................ [ 41%]
+........................................................................ [ 43%]
+........................................................................ [ 45%]
+........................................................................ [ 47%]
+........................................................................ [ 49%]
+............................................................s........... [ 51%]
+........................................................................ [ 53%]
+........................................................................ [ 55%]
+........................................................................ [ 57%]
+........................................................................ [ 59%]
+.....................................................s.................. [ 61%]
+..................................................................FF.... [ 63%]
+........................................................................ [ 65%]
+..............................................................ss.....sss [ 67%]
+ss...................................................................... [ 69%]
+........................................................................ [ 71%]
+........................................................................ [ 73%]
+s....................................................................... [ 75%]
+........................................................................ [ 77%]
+........................................................................ [ 79%]
+........................................................................ [ 81%]
+........................................................................ [ 83%]
+........................................................................ [ 85%]
+........................................................................ [ 87%]
+........................................................................ [ 89%]
+........................................................................ [ 91%]
+........................................................................ [ 93%]
+........................................................................ [ 95%]
+........................................s............................... [ 97%]
+.......................................s................................ [ 99%]
+............                                                             [100%]
+================================== FAILURES ===================================
+____________ test_preview_rejects_injected_runtime_project[native] ____________
+
+tmp_path = WindowsPath('<local>/test_preview_rejects_injected_0')
+shell = ('<local>/powershell.exe', True)
+
+    def test_preview_rejects_injected_runtime_project(tmp_path, shell):
+        result = invoke(tmp_path, shell, "etf-v1-0-16-eeeeeeee;whoami")
+        assert result.returncode != 0
+>       assert "Invalid fixed identity" in result.stderr
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: argument of type 'NoneType' is not iterable
+
+backend\tests\test_observer_registration_preview.py:71: TypeError
+________ test_preview_rejects_injected_runtime_project[core-simulated] ________
+
+tmp_path = WindowsPath('<local>/test_preview_rejects_injected_1')
+shell = ('<local>/pwsh.EXE', False)
+
+    def test_preview_rejects_injected_runtime_project(tmp_path, shell):
+        result = invoke(tmp_path, shell, "etf-v1-0-16-eeeeeeee;whoami")
+        assert result.returncode != 0
+>       assert "Invalid fixed identity" in result.stderr
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       TypeError: argument of type 'NoneType' is not iterable
+
+backend\tests\test_observer_registration_preview.py:71: TypeError
+============================== warnings summary ===============================
+..\..\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1
+  <local>/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
+  <local>/exchange_calendar.py:65: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+    ONE_HOUR = pd.Timedelta("1h")
+
+backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
+backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
+backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
+backend/tests/test_analysis_api.py::test_review_api_real_state_machine_is_hash_bound_and_does_not_touch_domain
+  <local>/pandas_utils.py:60: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+    delta = pd.Timedelta(
+
+backend/tests/test_audit_release_20260913.py::test_inventory_is_metadata_only_and_never_upgrades_data
+backend/tests/test_audit_release_20260913.py::test_image_id_is_not_registry_digest
+backend/tests/test_audit_release_20260913.py::test_untracked_application_file_prevents_complete_receipt
+  <local>/__init__.py:486: DeprecationWarning: Implicit None on return values is deprecated and will raise KeyErrors.
+    return self.metadata['Version']
+
+backend/tests/test_etf_1430_workbench.py::test_etf_1430_summary_and_detail_contract
+backend/tests/test_etf_1430_workbench.py::test_etf_1430_http_and_static_contract
+  <local>/etf_1430_service.py:365: DeprecationWarning: The 'generic' unit for NumPy timedelta is deprecated, and will raise an error in the future. This includes implicit conversion of bare integers (e.g. `+ 1`).Please use a specific unit instead.
+    dates = pd.bdate_range(last_date + pd.Timedelta(days=1), periods=total_days)
+
+backend/tests/test_kline_stabilization_service.py: 2 warnings
+backend/tests/test_sector_market_page.py: 2 warnings
+backend/tests/test_sector_snapshots.py: 4 warnings
+backend/tests/test_signal_grade.py: 3 warnings
+  <local>/schema.py:3627: DeprecationWarning: datetime.datetime.utcnow() is deprecated and scheduled for removal in a future version. Use timezone-aware objects to represent datetimes in UTC: datetime.datetime.now(datetime.UTC).
+    return util.wrap_callable(lambda ctx: fn(), fn)  # type: ignore
+
+backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[native]
+  <local>/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2606 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "<local>/threading.py", line 1044, in _bootstrap_inner
+      self.run()
+      ~~~~~~~~^^
+    File "<local>/threading.py", line 995, in run
+      self._target(*self._args, **self._kwargs)
+      ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "<local>/subprocess.py", line 1615, in _readerthread
+      buffer.append(fh.read())
+                    ~~~~~~~^^
+    File "<frozen codecs>", line 325, in decode
+  UnicodeDecodeError: 'utf-8' codec can't decode byte 0xcb in position 24: invalid continuation byte
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[core-simulated]
+  <local>/threadexception.py:58: PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2608 (_readerthread)
+  
+  Traceback (most recent call last):
+    File "<local>/threading.py", line 1044, in _bootstrap_inner
+      self.run()
+      ~~~~~~~~^^
+    File "<local>/threading.py", line 995, in run
+      self._target(*self._args, **self._kwargs)
+      ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    File "<local>/subprocess.py", line 1615, in _readerthread
+      buffer.append(fh.read())
+                    ~~~~~~~^^
+    File "<frozen codecs>", line 325, in decode
+  UnicodeDecodeError: 'utf-8' codec can't decode byte 0xa1 in position 278: invalid start byte
+  
+  Enable tracemalloc to get traceback where the object was allocated.
+  See https://docs.pytest.org/en/stable/how-to/capture-warnings.html#resource-warnings for more info.
+    warnings.warn(pytest.PytestUnhandledThreadExceptionWarning(msg))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[native]
+FAILED backend/tests/test_observer_registration_preview.py::test_preview_rejects_injected_runtime_project[core-simulated]
+2 failed, 3585 passed, 25 skipped, 24 warnings in 1034.97s (0:17:14)

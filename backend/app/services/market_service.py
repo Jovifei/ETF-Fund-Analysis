@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import logging
 import math
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
+from typing import Callable
 from uuid import uuid4
 
 from sqlalchemy import and_, case, delete, func, or_, select
@@ -20,10 +23,23 @@ from app.providers.data_contract import LEGACY_SOURCES, UNVERIFIED_UNIT_SOURCES,
 logger = logging.getLogger(__name__)
 
 
-def _history_recovery_candidate(provider, records, end_date):
+def _snapshot_provider_traces(provider) -> list | None:
+    """Copy a composite provider's per-fetch trace as soon as the fetch finishes.
+
+    Parallel workers reuse one thread-local provider for several instruments and
+    CompositeProvider clears ``last_trace`` on every fetch, so the main-thread
+    audit must use the snapshot taken inside the worker rather than the mutable
+    attribute (which by then belongs to that worker's last fetch).
+    """
+    if isinstance(provider, CompositeProvider):
+        return list(provider.last_trace)
+    return None
+
+
+def _history_recovery_candidate(provider, records, end_date, traces=None):
     if not isinstance(provider, CompositeProvider):
         return False
-    traces = provider.last_trace
+    traces = provider.last_trace if traces is None else traces
     denied = {"RATE_LIMITED", "PERMISSION_OR_CREDENTIALS_DENIED", "CREDENTIALS_MISSING",
               "ENDPOINT_UNAVAILABLE", "UPSTREAM_REJECTED", "UPSTREAM_HTTP_REJECTED",
               "INVALID_RESPONSE_SCHEMA", "RESPONSE_TOO_LARGE"}
@@ -101,10 +117,15 @@ class MarketService:
         settings: Settings | None = None,
         *,
         persist_provider_audits: bool = True,
+        provider_factory: Callable[[], MarketProvider] | None = None,
     ) -> None:
         self.provider = provider
         self.settings = settings or get_settings()
         self.persist_provider_audits = persist_provider_audits
+        # Only the task layer that owns the provider passes a factory. An
+        # injected provider (tests, scripts) keeps the sequential path so
+        # provider trace and audit behaviour stay exactly reproducible.
+        self.provider_factory = provider_factory
 
     @staticmethod
     def quote_operational_grade(verified: bool, reason: str | None) -> dict:
@@ -196,6 +217,74 @@ class MarketService:
         emit_event(db, "instruments.updated", {"created": created, "updated": updated, "run_id": run_id})
         return {"run_id": run_id, "created": created, "updated": updated, "total": len(records)}
 
+    def _parallel_fetch_eligible(self, instrument_count: int) -> bool:
+        workers = int(getattr(self.settings, "local_bars_fetch_workers", 1) or 1)
+        return (
+            self.provider_factory is not None
+            and self.settings.market_provider != "mock"
+            and workers > 1
+            and instrument_count > 1
+        )
+
+    def _prefetch_daily_bars(self, instruments, plan, end_date):
+        """Fetch daily bars concurrently; never touches the DB inside workers.
+
+        Each worker thread owns its provider stack (a fresh provider built by
+        the factory) so CompositeProvider.last_trace is never shared between
+        threads. The returned providers stay open until the caller has recorded
+        attempt audits and any sequential retry for this refresh.
+        """
+        workers = max(1, min(8, int(self.settings.local_bars_fetch_workers), len(instruments)))
+        local = threading.local()
+        created: list = []
+        lock = threading.Lock()
+
+        def worker_provider():
+            provider = getattr(local, "provider", None)
+            if provider is None:
+                provider = self.provider_factory()
+                local.provider = provider
+                with lock:
+                    created.append(provider)
+            return provider
+
+        def fetch(instrument):
+            provider = worker_provider()
+            timer = AuditTimer()
+            records: list = []
+            error: Exception | None = None
+            start_date = plan[instrument.id][0]
+            try:
+                records = list(provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+            except Exception as exc:  # provider failure is data, not a crash
+                error = exc
+            return {"provider": provider, "records": records, "error": error, "timer": timer,
+                    "traces": _snapshot_provider_traces(provider)}
+
+        results: dict[str, dict] = {}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="daily-bars-fetch") as executor:
+            futures = {instrument.ts_code: executor.submit(fetch, instrument) for instrument in instruments}
+            for instrument in instruments:
+                try:
+                    results[instrument.ts_code] = futures[instrument.ts_code].result()
+                except Exception as exc:
+                    # Only worker-provider construction can raise outside fetch().
+                    results[instrument.ts_code] = {
+                        "provider": self.provider, "records": [], "error": exc, "timer": AuditTimer(),
+                        "traces": None,
+                    }
+        return results, created
+
+    @staticmethod
+    def _close_providers(providers) -> None:
+        for provider in providers:
+            close = getattr(provider, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:  # closing must never mask a data result
+                    logger.warning("failed to close worker provider", exc_info=True)
+
     def refresh_daily_bars(
         self,
         db: Session,
@@ -232,6 +321,7 @@ class MarketService:
         if retry_history_once is True:
             totals["attempt_counts"] = []
         coverage = []
+        plan: dict[int, tuple[date, int]] = {}
         for instrument in instruments:
             start_date = end_date - timedelta(days=lookback_days)
             earliest, latest, legacy_count = db.execute(
@@ -243,24 +333,47 @@ class MarketService:
             elif earliest is not None and latest is not None and earliest <= start_date:
                 # Keep a correction overlap; extending history still backfills.
                 start_date = max(start_date, latest - timedelta(days=7))
+            plan[instrument.id] = (start_date, legacy_count)
+        prefetched = None
+        worker_providers: list = []
+        if self._parallel_fetch_eligible(len(instruments)):
+            prefetched, worker_providers = self._prefetch_daily_bars(instruments, plan, end_date)
+        for instrument in instruments:
+            start_date, legacy_count = plan[instrument.id]
             timer = AuditTimer()
             error: Exception | None = None
             records = []
             attempts = 1
+            fetch_provider = self.provider
+            audit_traces = None
             try:
-                fetch_error = None
-                try:
-                    records = list(self.provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
-                except Exception as exc:
-                    fetch_error = exc
+                if prefetched is not None:
+                    fetched = prefetched[instrument.ts_code]
+                    records = fetched["records"]
+                    fetch_error = fetched["error"]
+                    timer = fetched["timer"]
+                    fetch_provider = fetched["provider"]
+                    audit_traces = fetched["traces"]
+                else:
+                    fetch_error = None
+                    try:
+                        records = list(fetch_provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                    except Exception as exc:
+                        fetch_error = exc
                 if (retry_history_once is True and self.settings.market_provider in {"public_composite", "akshare"}
-                        and _history_recovery_candidate(self.provider, records, end_date)):
+                        and _history_recovery_candidate(fetch_provider, records, end_date, traces=audit_traces)):
                     if self.persist_provider_audits:
                         # Stage attempt-one audit before its Composite trace is overwritten.
-                        record_provider_audit(db, run_id=run_id, operation="fetch_daily_bars", provider=self.provider,
-                                              result=records, error=fetch_error, latency_ms=timer.elapsed_ms)
+                        record_provider_audit(db, run_id=run_id, operation="fetch_daily_bars", provider=fetch_provider,
+                                              result=records, error=fetch_error, latency_ms=timer.elapsed_ms,
+                                              traces=audit_traces)
                     attempts, records, fetch_error, timer = 2, [], None, AuditTimer()
-                    records = list(self.provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                    try:
+                        records = list(fetch_provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                    finally:
+                        # The retry ran in the main thread on the same provider;
+                        # its own trace is now current and must feed the final audit.
+                        audit_traces = _snapshot_provider_traces(fetch_provider)
                 elif fetch_error is not None:
                     raise fetch_error
                 if not records:
@@ -334,11 +447,13 @@ class MarketService:
                         db,
                         run_id=run_id,
                         operation="fetch_daily_bars",
-                        provider=self.provider,
+                        provider=fetch_provider,
                         result=records,
                         error=error,
                         latency_ms=timer.elapsed_ms,
+                        traces=audit_traces,
                     )
+        self._close_providers(worker_providers)
         db.flush()
         emit_event(db, "bars.updated", {**totals, "run_id": run_id})
         from app.services.task_outcome import coverage_outcome

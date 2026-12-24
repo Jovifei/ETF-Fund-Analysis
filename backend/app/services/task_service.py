@@ -183,7 +183,8 @@ class TaskService:
         self.provider = provider if provider is not None else create_provider(self.settings)
         self._closed = False
         self.market = MarketService(
-            self.provider, self.settings, persist_provider_audits=self.execution_policy.persist_provider_audits
+            self.provider, self.settings, persist_provider_audits=self.execution_policy.persist_provider_audits,
+            provider_factory=(lambda: create_provider(self.settings)) if self._owns_provider else None,
         )
         self.market_context = MarketContextService(
             self.provider, self.settings, persist_provider_audits=self.execution_policy.persist_provider_audits
@@ -273,7 +274,8 @@ class TaskService:
         self.provider = create_provider(resolved)
         self._owns_provider = True
         self.market = MarketService(
-            self.provider, resolved, persist_provider_audits=self.execution_policy.persist_provider_audits
+            self.provider, resolved, persist_provider_audits=self.execution_policy.persist_provider_audits,
+            provider_factory=lambda: create_provider(resolved),
         )
         self.market_context = MarketContextService(
             self.provider, resolved, persist_provider_audits=self.execution_policy.persist_provider_audits

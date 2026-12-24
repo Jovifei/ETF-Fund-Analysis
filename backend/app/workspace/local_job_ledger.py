@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from contextlib import contextmanager
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 from pathlib import Path
 from uuid import uuid4
@@ -21,13 +21,16 @@ from app.workspace.shadow_client import _validate_receipt
 from app.workspace.local_display_contract import _scan_deep_privacy_and_actionable
 
 VERSION = "local-job-ledger-v1.1"
-TERMINAL_SLOTS = {"DELIVERED", "SUPERSEDED", "MISSED", "FAILED_DELIVERY", "QUARANTINED"}
+TERMINAL_SLOTS = {"DELIVERED", "SUPERSEDED", "MISSED", "FAILED_DELIVERY", "QUARANTINED", "EXPECTED_SKIPPED"}
+EXPECTED_SKIP_REASON = "upstream_daily_incomplete"
+INTRADAY_SKIP_SLOTS = {"15:15", "16:10", "16:40"}
 EXECUTION_HASH_FIELDS = {"execution_hash", "base_input_hash", "quote_batch_hash", "config_file_hash"}
 DETAIL_FIELDS = {"coverage_complete", "requested", "completed", "missing", "failed_count",
                  "degraded_count", "accepted_closed_session", "accepted_settled_daily", "input_basis",
                  "settled_daily_input_hash", "settled_daily_quote_hash", "source_task_status", "execution_mode",
                  "duration_seconds", "latency_seconds", "reason", "error_type", "run_id",
                  "target_trade_date", "scope_hash", "failure_stage",
+                 "accepted_partial_settlement", "accepted_basis",
                  "response_target_completed", "stored_qualified_target_completed"} | EXECUTION_HASH_FIELDS
 DIAGNOSTIC_PHASES = {"base_validation", "projection_export", "bundle_write", "upload_auth",
                      "pre_upload_validation", "transport_receipt", "projection_overview",
@@ -37,6 +40,9 @@ COMPUTE_FAILURE_STAGES = {"compute_base_validation", "compute_transaction_start"
     "compute_capture_validation", "compute_settled_quote_validation", "compute_closed_quote_validation", "compute_commit"}
 COMPUTE_TASKS = {"refresh_market_context", "refresh_bars", "refresh_quotes", "refresh_sector_snapshots",
                  "refresh_indicators", "refresh_forecasts", "refresh_signals", "refresh_decision_board"}
+# Same optional set as local_compute.OPTIONAL_TASK_PARTS; duplicated here so the
+# ledger never imports the compute stack (local_compute already imports this module).
+OPTIONAL_TASKS = {"refresh_market_context", "refresh_sector_snapshots"}
 DAILY_COVERAGE_COUNTS = {"response_target_completed", "stored_qualified_target_completed"}
 PUBLIC_ERROR_TYPES = {"Exception", "RuntimeError", "ValueError", "TypeError", "KeyError", "OSError",
     "FileNotFoundError", "PermissionError", "TimeoutError", "ConnectionError", "JSONDecodeError",
@@ -217,7 +223,7 @@ class LocalJobLedger:
                 self._finish_export(db, attempt, attempt_status="FAILED_DELIVERY", slot_status="FAILED_DELIVERY",
                                     reason="upload_retry_budget_exhausted", stamp=stamp)
             db.execute("UPDATE slots SET status='MISSED',reason='previous_session',updated_at=? "
-                       "WHERE session<? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED')", (stamp, session))
+                       "WHERE session<? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','EXPECTED_SKIPPED')", (stamp, session))
             previous_exports = db.execute("SELECT a.* FROM attempts a JOIN slots s ON s.slot_id=a.slot_id "
                                           "WHERE s.session<? AND a.status IN ('EXPORTING','EXPORTED')", (session,)).fetchall()
             for attempt in previous_exports:
@@ -243,7 +249,7 @@ class LocalJobLedger:
                     self._finish_export(db, attempt, attempt_status="SUPERSEDED", slot_status="SUPERSEDED",
                                         reason=f"newer_slot:{latest}", stamp=stamp)
                 db.execute("UPDATE slots SET status='SUPERSEDED',reason=?,updated_at=? "
-                           "WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','RUNNING')",
+                           "WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','EXPECTED_SKIPPED','RUNNING')",
                            (f"newer_slot:{latest}", stamp, sid))
             exported = db.execute("SELECT * FROM attempts WHERE slot_id=? AND status IN ('EXPORTING','EXPORTED')", (latest,)).fetchall()
             if age > max_lateness:
@@ -251,7 +257,7 @@ class LocalJobLedger:
                     self._finish_export(db, attempt, attempt_status="EXPIRED", slot_status="MISSED",
                                         reason="catchup_window_expired", stamp=stamp)
                 db.execute("UPDATE slots SET status='MISSED',reason='catchup_window_expired',updated_at=? "
-                           "WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','RUNNING')",
+                           "WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','EXPECTED_SKIPPED','RUNNING')",
                            (stamp, latest))
                 return None
             for attempt in exported:
@@ -353,6 +359,10 @@ class LocalJobLedger:
                            for key in DAILY_COVERAGE_COUNTS)):
                 raise ValueError("bounded daily coverage observations required")
             date.fromisoformat(target)
+        if "accepted_partial_settlement" in details and type(details["accepted_partial_settlement"]) is not bool:
+            raise ValueError("partial settlement marker must be boolean")
+        if "accepted_basis" in details and details["accepted_basis"] != "stored_qualified_complete":
+            raise ValueError("fixed partial settlement basis required")
         for key in EXECUTION_HASH_FIELDS & set(details):
             if details[key] is not None and (not isinstance(details[key], str) or not re.fullmatch(r"[0-9a-f]{64}", details[key])):
                 raise ValueError("execution detail requires a 64-char hash or null")
@@ -385,6 +395,81 @@ class LocalJobLedger:
                            (status, end, encoded, attempt_id, job_name))
             else:
                 db.execute("INSERT INTO jobs VALUES (?,?,?,?,?,?,?,?)", (attempt_id, job_name, status, stamp, end, run_id, bool(required), encoded))
+
+    def get_job(self, attempt_id: str, job_name: str) -> dict | None:
+        with self._transaction() as db:
+            return self._row(db.execute("SELECT * FROM jobs WHERE attempt_id=? AND job_name=?",
+                                        (attempt_id, job_name)).fetchone())
+
+    def mark_expected_skip(self, attempt_id: str, *, now: datetime, universe_size: int) -> dict:
+        """Terminal intraday EXPECTED_SKIPPED, revalidated from recorded facts.
+
+        Only the first natural attempt of an intraday slot qualifies. The
+        attempt must own no bundle or sequence, the refresh_bars job must be a
+        clean partial with stored history still incomplete, and no other
+        mandatory job may have failed, be running or be interrupted.
+        """
+        current = _clock(now)
+        if type(universe_size) is not int or universe_size < 1:
+            raise ValueError("bounded universe size required")
+        stamp = current.isoformat()
+        with self._transaction() as db:
+            self._observe_clock(db, current)
+            row = db.execute("SELECT * FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+            if row is None:
+                raise ValueError("expected skip requires a current attempt")
+            slot = db.execute("SELECT * FROM slots WHERE slot_id=?", (row["slot_id"],)).fetchone()
+            if slot is None:
+                raise ValueError("expected skip requires a current slot")
+            if row["status"] == "EXPECTED_SKIPPED" and slot["status"] == "EXPECTED_SKIPPED":
+                return self._attempt_row(db, row)
+            if row["status"] != "RUNNING" or slot["status"] != "RUNNING":
+                raise ValueError("expected skip requires a running first attempt")
+            _forward(row, current)
+            if row["attempt_no"] != 1:
+                raise ValueError("expected skip is limited to the first natural attempt")
+            if row["bundle_file"] is not None or row["sequence"] is not None or row["bundle_id"] is not None:
+                raise ValueError("expected skip cannot own a bundle or sequence")
+            if slot["slot"] not in INTRADAY_SKIP_SLOTS:
+                raise ValueError("expected skip is limited to intraday slots")
+            session = date.fromisoformat(slot["session"])
+            planned = datetime.combine(session, time.fromisoformat(slot["slot"]), SHANGHAI)
+            if not planned <= current.astimezone(SHANGHAI) < planned + timedelta(minutes=10):
+                raise ValueError("expected skip is outside the slot window")
+            if current.astimezone(SHANGHAI).date() != session:
+                raise ValueError("expected skip belongs to another session")
+            bars = db.execute("SELECT * FROM jobs WHERE attempt_id=? AND job_name='refresh_bars'",
+                              (attempt_id,)).fetchone()
+            if bars is None or bars["status"] != "partial" or bars["required"] != 1:
+                raise ValueError("expected skip requires a clean partial refresh_bars")
+            details = json.loads(bars["details"])
+            requested = details.get("requested")
+            completed = details.get("completed")
+            response = details.get("response_target_completed")
+            stored = details.get("stored_qualified_target_completed")
+            failed = details.get("failed_count")
+            if (details.get("coverage_complete") is not False
+                    or details.get("failure_stage") or details.get("error_type") or details.get("reason")
+                    or type(requested) is not int or requested != universe_size
+                    or type(completed) is not int or not 1 <= completed < requested
+                    or type(response) is not int or not 0 <= response <= requested
+                    or type(stored) is not int or not 0 <= stored < requested
+                    or type(failed) is not int or failed != 0
+                    or details.get("target_trade_date") != slot["session"]):
+                raise ValueError("expected skip facts do not match the recorded bars result")
+            blocking = db.execute("SELECT job_name FROM jobs WHERE attempt_id=? "
+                                  "AND status IN ('failed','running','interrupted')", (attempt_id,)).fetchall()
+            if any(job["job_name"] != "refresh_bars" and job["job_name"] not in OPTIONAL_TASKS for job in blocking):
+                raise ValueError("expected skip cannot hide another failed or unfinished job")
+            db.execute("UPDATE attempts SET status='EXPECTED_SKIPPED',finished_at=?,updated_at=?,reason=? "
+                       "WHERE attempt_id=? AND status='RUNNING'",
+                       (stamp, stamp, EXPECTED_SKIP_REASON, attempt_id))
+            db.execute("UPDATE slots SET status='EXPECTED_SKIPPED',updated_at=?,reason=? "
+                       "WHERE slot_id=? AND status='RUNNING'", (stamp, EXPECTED_SKIP_REASON, row["slot_id"]))
+            db.execute("UPDATE jobs SET status='interrupted',finished_at=? WHERE attempt_id=? AND status='running'",
+                       (stamp, attempt_id))
+            return self._attempt_row(db, db.execute("SELECT * FROM attempts WHERE attempt_id=?",
+                                                     (attempt_id,)).fetchone())
 
     def record_diagnostic(self, attempt_id: str, phase: str, *, status: str, now: datetime,
                           duration_seconds: float, error_type: str | None = None, reason: str | None = None) -> None:
@@ -542,7 +627,7 @@ class LocalJobLedger:
             db.execute("UPDATE attempts SET status=?,finished_at=?,updated_at=?,reason=? WHERE attempt_id=?",
                        (status, None if status in {"EXPORTING", "EXPORTED"} else stamp, stamp, reason, attempt_id))
             db.execute("UPDATE jobs SET status='failed',finished_at=? WHERE attempt_id=? AND status='running'", (stamp, attempt_id))
-            db.execute("UPDATE slots SET status=?,updated_at=?,reason=? WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED')",
+            db.execute("UPDATE slots SET status=?,updated_at=?,reason=? WHERE slot_id=? AND status NOT IN ('DELIVERED','SUPERSEDED','MISSED','FAILED_DELIVERY','QUARANTINED','EXPECTED_SKIPPED')",
                        (status, stamp, reason, row["slot_id"]))
 
     def pending_replay(self, *, now: datetime, identity: dict, max_retries: int = 2,

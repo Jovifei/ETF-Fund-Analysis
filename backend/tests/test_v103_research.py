@@ -29,18 +29,34 @@ def test_factor_names_only_for_diagnostics_and_legacy_idempotency(db_session):
     db_session.rollback()
 
 
-def test_factor_diagnostics_keeps_price_only_history_read_only(db_session):
+@pytest.fixture
+def price_only_db():
+    # The diagnostic reads every enabled instrument. Keep its universe local to this test.
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import Session
+    from app.db.base import Base
+
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine, autoflush=False, expire_on_commit=False) as db:
+            yield db
+    finally:
+        engine.dispose()
+
+
+def test_factor_diagnostics_keeps_price_only_history_read_only(price_only_db):
     from app.core.config import get_settings
     from app.models import DailyBar, Instrument
     from app.workspace.factor_diagnostics import run
 
-    code = "598" + uuid4().hex[:3].upper() + ".SH"
+    code = "598881.SH"
     instrument = Instrument(ts_code=code, symbol=code[:6], name="price-only factor fixture", kind="ETF", enabled=True)
-    db_session.add(instrument)
-    db_session.flush()
+    price_only_db.add(instrument)
+    price_only_db.flush()
     for offset in range(180):
         close = 2.0 + offset * 0.01
-        db_session.add(DailyBar(
+        price_only_db.add(DailyBar(
             instrument_id=instrument.id,
             trade_date=date(2025, 1, 1) + timedelta(days=offset),
             open=close,
@@ -53,14 +69,14 @@ def test_factor_diagnostics_keeps_price_only_history_read_only(db_session):
             adjust="none",
             quality_hash=str(offset),
         ))
-    db_session.flush()
+    price_only_db.flush()
     settings = get_settings().model_copy(update={"market_provider": "public_composite"})
-    report = run(db_session, settings, selected=["return_20d"])
+    report = run(price_only_db, settings, selected=["return_20d"])
     assert report["status"] == "diagnostic"
     assert report["actionable"] is False
-    assert report["price_only_instruments"] >= 1
+    assert report["price_only_instruments"] == 1
     assert report["metrics"] and report["metrics"][0]["factor"] == "return_20d"
-    db_session.rollback()
+    price_only_db.rollback()
 
 
 def test_review_notes_are_private_revision_checked_and_not_strategy_edits(bootstrapped):

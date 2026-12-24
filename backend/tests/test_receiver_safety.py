@@ -12,6 +12,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pydantic import SecretStr
 
+from app.workspace import display_scope
 from app.workspace.local_display_contract import verify_bundle_integrity
 from app.workspace.local_display_read import LocalDisplayStore, LocalDisplayReader
 from app.workspace.shadow_bundle import canonical, digest
@@ -36,7 +37,7 @@ def v2(sequence=1):
     return {"manifest":{"contract_version":"local-display-v2","code_sha":"a"*40,"config_hash":"b"*64,
                         "sequence":sequence,"generated_at":NOW.isoformat(),
                         "expires_at":(NOW+timedelta(hours=1)).isoformat(),"actionable":False,
-                        "data_origin":"local_research","universe":["510300.SH"],
+                        "data_origin":"local_research","universe":list(display_scope.approved_display_universe()),
                         "parts_hashes":{k:digest(v) for k,v in parts.items()}},"parts":parts}
 
 def rehash(value):

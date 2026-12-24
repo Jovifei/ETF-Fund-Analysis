@@ -305,11 +305,16 @@ def test_settled_daily_does_not_evaluate_intraday_provisional(settled_pipeline, 
     assert results[-1]["status"] == "succeeded"
 
 
-def test_real_settled_pipeline_observer_persists_distinct_research_basis(settled_pipeline, tmp_path):
+def test_real_settled_pipeline_observer_persists_distinct_research_basis(settled_pipeline, tmp_path, monkeypatch):
     from app.workspace.local_dispatch import dispatch_once
     from app.workspace.local_job_ledger import LocalJobLedger
     from app.workspace.local_stability import _delivery
     from app.workspace.shadow_bundle import digest
+    from app.workspace import display_scope
+    # This pipeline test uses its two-code fixture universe as the approved
+    # display scope; the real 34-code authority is covered separately by
+    # test_display_scope_gate.py.
+    monkeypatch.setattr(display_scope, "approved_display_universe", lambda: tuple(CODES))
     from app.workspace.local_display_contract import verify_bundle_integrity
     from app.services.trading_calendar_service import TradingCalendarService
     from app.utils.hashing import stable_hash

@@ -1,0 +1,551 @@
+.....................FFFFF.....FFFFFFFFF.FFFFF....FFF                    [100%]
+================================== FAILURES ===================================
+________________ test_build_produces_valid_research_only_part _________________
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_build_produces_valid_research_only_part(config, all_frames):
+        result = builder.build(config, FakeProvider(all_frames), today=date(2026, 11, 14), now=NOW)
+        part = result.part
+        assert result.problems == [] and part["availability"] == "available"
+>       assert part["research_only"] is True and part["actionable"] is False and part["changes_grade"] is False
+E       assert (True is True and True is False)
+
+backend\tests\test_us_markets_research.py:241: AssertionError
+_________ test_build_reports_partial_failed_tickers_and_short_baskets _________
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_build_reports_partial_failed_tickers_and_short_baskets(config, all_frames):
+        result = builder.build(config, FakeProvider(all_frames, failed={"SNDK", "^IXIC"}), today=date(2026, 11, 14), now=NOW)
+        part = result.part
+>       assert part["availability"] == "partial" and part["failed_tickers"] == ["SNDK", "^IXIC"]
+E       AssertionError: assert ('available' == 'partial'
+E         
+E         - partial
+E         + available)
+
+backend\tests\test_us_markets_research.py:258: AssertionError
+____________ test_build_nothing_available_is_unavailable_not_zero _____________
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+
+    def test_build_nothing_available_is_unavailable_not_zero(config):
+        result = builder.build(config, FakeProvider({}), today=date(2026, 11, 14), now=NOW)
+>       assert result.part["availability"] == "unavailable" and result.part["as_of"] is None
+E       AssertionError: assert ('available' == 'unavailable'
+E         
+E         - unavailable
+E         ? --
+E         + available)
+
+backend\tests\test_us_markets_research.py:271: AssertionError
+___________ test_build_marks_provisional_close_and_as_of_truncates ____________
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_build_marks_provisional_close_and_as_of_truncates(config, all_frames):
+        frames = deepcopy(all_frames)
+        frames["LITE"] = make_frame(growth(len(DAYS), 0.002), provisional_last=True)
+        prov = [{"ticker": "LITE", "date": "2026-11-13"}]
+        result = builder.build(config, FakeProvider(frames, provisional=prov), today=date(2026, 11, 14), now=NOW)
+>       broad = result.part["series"][0]
+                ^^^^^^^^^^^^^^^^^^^^^^^^
+E       IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:280: IndexError
+_____ test_write_outputs_is_utf8_lf_and_contains_backfill_from_start_date _____
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+tmp_path = WindowsPath('<local>/test_write_outputs_is_utf8_lf_0')
+
+    def test_write_outputs_is_utf8_lf_and_contains_backfill_from_start_date(config, all_frames, tmp_path):
+        result = builder.build(config, FakeProvider(all_frames), today=date(2026, 11, 14), now=NOW)
+        files = builder.write_outputs(result, tmp_path / "out")
+        raw = Path(files["snapshot"]).read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw and b"\xff\xfe" not in raw[:2]
+        loaded = json.loads(raw.decode("utf-8"))
+>       assert loaded["series"][0]["label"] == "缇庤偂 CPO/鍏夋ā鍧楋紙瀹藉彛寰勭瓑鏉冿級"
+               ^^^^^^^^^^^^^^^^^^^
+E       IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:295: IndexError
+_______ test_contract_rejects_boundary_violations[<lambda>-actionable1] _______
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABB7E0>, needle = 'actionable'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"][0].update(actionable=True), "actionable"),
+                   ^^^^^^^^^^^^^^
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:313: IndexError
+_____ test_contract_rejects_boundary_violations[<lambda>-atr_risk_bucket] _____
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABB880>, needle = 'atr_risk_bucket'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+                   ^^^^^^^^^^^^^^
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:314: IndexError
+_________ test_contract_rejects_boundary_violations[<lambda>-finite] __________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABB920>, needle = 'finite'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+                   ^^^^^^^^^^^^^^
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:315: IndexError
+_________ test_contract_rejects_boundary_violations[<lambda>-returns] _________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABB9C0>, needle = 'returns'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+                   ^^^^^^^^^^^^^^
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:316: IndexError
+________ test_contract_rejects_boundary_violations[<lambda>-duplicate] ________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABBA60>, needle = 'duplicate'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+                                               ^^^^^^^^^^^^^^
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:317: IndexError
+__________ test_contract_rejects_boundary_violations[<lambda>-spark] __________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+mutate = <function <lambda> at 0x0000015352ABBB00>, needle = 'spark'
+
+    @pytest.mark.parametrize("mutate,needle", [
+        (lambda p: p.update(actionable=True), "actionable"),
+        (lambda p: p.update(changes_grade=True), "changes_grade"),
+        (lambda p: p.update(calibration_status="calibrated"), "calibration_status"),
+        (lambda p: p.update(research_only=False), "research_only"),
+        (lambda p: p.update(availability="great"), "availability"),
+        (lambda p: p["series"][0].update(actionable=True), "actionable"),
+        (lambda p: p["series"][0].update(atr_risk_bucket="spicy"), "atr_risk_bucket"),
+        (lambda p: p["series"][0]["returns"].update({"1w": float("nan")}), "finite"),
+        (lambda p: p["series"][0]["returns"].update({"5y": 0.1}), "returns"),
+        (lambda p: p["series"].append(deepcopy(p["series"][0])), "duplicate"),
+        (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+    ])
+    def test_contract_rejects_boundary_violations(part, mutate, needle):
+        bad = deepcopy(part)
+>       mutate(bad)
+
+backend\tests\test_us_markets_research.py:322: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+p = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+>       (lambda p: p["series"][0].update(spark=[["2026-01-01"]]), "spark"),
+                   ^^^^^^^^^^^^^^
+    ])
+E   IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:318: IndexError
+____________ test_contract_requires_reason_for_unavailable_series _____________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_contract_requires_reason_for_unavailable_series(part):
+        bad = deepcopy(part)
+>       bad["series"][0] = {**bad["series"][0], "available": False, "reason": ""}
+                              ^^^^^^^^^^^^^^^^
+E       IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:328: IndexError
+_________________ test_store_is_opt_in_and_rejects_bad_files __________________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+tmp_path = WindowsPath('<local>/test_store_is_opt_in_and_rejec0')
+
+    def test_store_is_opt_in_and_rejects_bad_files(part, tmp_path):
+        assert store.load_for_bundle({}) is None and store.configured_path({}) is None
+        good = tmp_path / "s.json"
+        good.write_bytes(json.dumps(part, ensure_ascii=False).encode("utf-8"))
+>       assert store.load_for_bundle({store.ENV_SNAPSHOT_PATH: str(good)}) == part
+E       AssertionError: assert None == {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+E        +  where None = <function load_for_bundle at 0x0000015352590860>({'US_MARKETS_RESEARCH_SNAPSHOT_PATH': '<local>/s.json'})
+E        +    where <function load_for_bundle at 0x0000015352590860> = store.load_for_bundle
+
+backend\tests\test_us_markets_research.py:339: AssertionError
+______________ test_envelope_flags_old_source_without_hiding_it _______________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_envelope_flags_old_source_without_hiding_it(part):
+        fresh = store.read_envelope(part, None, now=datetime(2026, 11, 14, tzinfo=timezone.utc))
+        old = store.read_envelope(part, None, now=datetime(2026, 11, 30, tzinfo=timezone.utc))
+>       assert fresh["source_stale"] is False and old["source_stale"] is True and old["research"] is part
+E       assert (False is False and False is True)
+
+backend\tests\test_us_markets_research.py:352: AssertionError
+_______ test_bundle_accepts_valid_part_and_rejects_invalid_or_tampered ________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_bundle_accepts_valid_part_and_rejects_invalid_or_tampered(part):
+>       assert verify_bundle_integrity(make_bundle(part)) is True
+E       AssertionError: assert False is True
+E        +  where False = verify_bundle_integrity({'manifest': {'contract_version': 'local-display-v2', 'code_sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'config_...': {'rows': [], 'generated_at': '2026-11-14T03:30:00Z'}, 'details': {}, 'charts': {}, 'sectors': {'sectors': []}, ...}})
+E        +    where {'manifest': {'contract_version': 'local-display-v2', 'code_sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'config_...': {'rows': [], 'generated_at': '2026-11-14T03:30:00Z'}, 'details': {}, 'charts': {}, 'sectors': {'sectors': []}, ...}} = make_bundle({'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...})
+
+backend\tests\test_us_markets_research.py:377: AssertionError
+____________ test_reader_and_api_serve_published_part_from_bundle _____________
+
+tmp_path = WindowsPath('<local>/test_reader_and_api_serve_publ0')
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_reader_and_api_serve_published_part_from_bundle(tmp_path, part):
+        root = LocalDisplayStore(tmp_path / "store")
+>       root.publish(make_bundle(part), now=datetime(2026, 11, 14, 4, tzinfo=timezone.utc))
+
+backend\tests\test_us_markets_research.py:399: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+backend\app\workspace\local_display_read.py:285: in publish
+    return self._publish(bundle, now=now)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <app.workspace.local_display_read.LocalDisplayStore object at 0x00000153528D3CB0>
+bundle = {'manifest': {'contract_version': 'local-display-v2', 'code_sha': 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'config_...': {'rows': [], 'generated_at': '2026-11-14T03:30:00Z'}, 'details': {}, 'charts': {}, 'sectors': {'sectors': []}, ...}}
+now = datetime.datetime(2026, 11, 14, 4, 0, tzinfo=datetime.timezone.utc)
+
+    def _publish(self, bundle: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
+        if not isinstance(bundle, dict):
+            raise ValueError("invalid bundle")
+        manifest = validate_bundle_manifest(bundle.get("manifest", {}))
+        if not verify_bundle_integrity(bundle):
+>           raise ValueError("bundle parts integrity verification failed")
+E           ValueError: bundle parts integrity verification failed
+
+backend\app\workspace\local_display_read.py:292: ValueError
+____ test_api_file_mode_is_unpublished_by_default_and_serves_a_valid_file _____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000015352B02990>
+tmp_path = WindowsPath('<local>/test_api_file_mode_is_unpublis0')
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_api_file_mode_is_unpublished_by_default_and_serves_a_valid_file(monkeypatch, tmp_path, part):
+        settings = Settings(_env_file=None, auth_enabled=False)
+        engine = create_engine("sqlite://")
+        monkeypatch.delenv(store.ENV_SNAPSHOT_PATH, raising=False)
+        with Session(engine) as db, _client(settings, db) as client:
+            body = client.get("/api/workspace/us-markets-research").json()
+            assert body["reason"] == "us_markets_research_not_published" and body["research"] is None
+            path = tmp_path / "snap.json"
+            path.write_bytes(json.dumps(part, ensure_ascii=False).encode("utf-8"))
+            monkeypatch.setenv(store.ENV_SNAPSHOT_PATH, str(path))
+            ok = client.get("/api/workspace/us-markets-research").json()
+>           assert ok["available"] is True and ok["research_source"] == "snapshot_file"
+E           assert (False is True)
+
+backend\tests\test_us_markets_research.py:432: AssertionError
+__ test_provisional_close_excluded_even_when_it_would_change_atr_and_returns __
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_provisional_close_excluded_even_when_it_would_change_atr_and_returns(config, all_frames):
+        a = builder.build(config, FakeProvider(all_frames), as_of=date(2026,11,12), now=NOW)
+        bad = deepcopy(all_frames)
+        bad['LITE'].loc[DAYS[-1], ['open','high','low','close']] = [9999,19999,1,9999]
+        bad['LITE'].loc[DAYS[-1], 'close_source'] = CLOSE_SOURCE_PROVISIONAL
+        b = builder.build(config, FakeProvider(bad), today=date(2026,11,14), now=NOW)
+        for index in [0,1]:
+            for key in ['as_of','returns','atr_pct','drawdown','level']:
+>               assert a.part['series'][index][key] == b.part['series'][index][key]
+                       ^^^^^^^^^^^^^^^^^^^^^^^
+E               IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:447: IndexError
+__ test_regular_sndk_start_excludes_when_issued_and_no_prior_entity_history ___
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_regular_sndk_start_excludes_when_issued_and_no_prior_entity_history(config, all_frames):
+        result = builder.build(config, FakeProvider(all_frames), today=date(2026,11,14), now=NOW)
+>       audit = next(q for q in result.part['quality_audit'] if q['ticker']=='SNDK')
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       StopIteration
+
+backend\tests\test_us_markets_research.py:452: StopIteration
+________ test_old_snapshot_without_confirmed_price_policy_is_rejected _________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+
+    def test_old_snapshot_without_confirmed_price_policy_is_rejected(part):
+        old=deepcopy(part)
+        old.pop('price_policy')
+        assert any('price_policy' in x for x in contracts.validate_part(old))
+        bad=deepcopy(part)
+>       bad['series'][0]['provisional_last_close']=True
+        ^^^^^^^^^^^^^^^^
+E       IndexError: list index out of range
+
+backend\tests\test_us_markets_research.py:507: IndexError
+____________ test_producer_opt_in_attaches_confirmed_research_part ____________
+
+part = {'schema_version': 'us_markets_research_v1', 'research_only': True, 'actionable': True, 'changes_grade': False, ...}
+tmp_path = WindowsPath('<local>/test_producer_opt_in_attaches_0')
+
+    def test_producer_opt_in_attaches_confirmed_research_part(part, tmp_path):
+        # Real producer, isolated process + DB. Never mutate pytest's session-scoped
+        # bootstrap/board state: that corrupts unrelated snapshot/job tests later.
+        import os
+        import subprocess
+        import sys
+        repo = Path(__file__).resolve().parents[2]
+        snapshot = tmp_path / 'confirmed.json'
+        snapshot.write_text(json.dumps(part, ensure_ascii=False), encoding='utf-8')
+        code = """
+    import json,sys
+    from app.core.config import get_settings
+    from app.db.session import init_db,session_scope
+    from app.services.task_service import TaskService
+    from app.workspace.local_compute import export_local_v2
+    from app.workspace.local_display_contract import verify_bundle_integrity
+    init_db()
+    settings=get_settings()
+    with session_scope() as db:
+        TaskService(settings).run(db,'bootstrap',lookback_days=60,report=False)
+        TaskService(settings).run(db,'refresh_decision_board')
+    result=export_local_v2(settings,sequence=19,code_sha='b'*40,
+        universe=['510300.SH'],private_research=True,unavailable_parts=['sectors','market_context'])
+    assert verify_bundle_integrity(result)
+    assert result['parts']['us_markets_research']['price_policy'].startswith('provider_adjusted')
+    """
+        env = {**os.environ, 'PYTHONPATH': str(repo / 'backend'), 'PYTHONUTF8': '1',
+               'APP_ENV': 'test', 'AUTH_ENABLED': 'false', 'MARKET_PROVIDER': 'mock',
+               'ALLOW_MOCK_FALLBACK': 'false', 'AUTO_CREATE_SCHEMA': 'true',
+               'LLM_ENABLED': 'false', 'ANALYSIS_ENABLED': 'false',
+               'DATABASE_URL': 'sqlite:///' + (tmp_path / 'producer.sqlite3').as_posix(),
+               'REPORTS_DIR': str(tmp_path / 'reports'), store.ENV_SNAPSHOT_PATH: str(snapshot)}
+        run = subprocess.run([sys.executable, '-c', code], cwd=repo, env=env,
+                             capture_output=True, text=True, timeout=90)
+>       assert run.returncode == 0, run.stderr[-1500:]
+E       AssertionError: Traceback (most recent call last):
+E           File "<string>", line 16, in <module>
+E             assert result['parts']['us_markets_research']['price_policy'].startswith('provider_adjusted')
+E                    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^
+E         KeyError: 'us_markets_research'
+E         
+E       assert 1 == 0
+E        +  where 1 = CompletedProcess(args=['<local>/python.exe', '-c', "\nimport json,sys\nfrom ap...tswith(\'provider_adjusted\')\n           ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^\nKeyError: \'us_markets_research\'\n').returncode
+
+backend\tests\test_us_markets_research.py:545: AssertionError
+___ test_whole_group_common_samples_do_not_claim_full_membership_since_2018 ___
+
+config = {'schema_version': 'us_markets_research_config_v1', 'config_version': '2026-11-14.2', 'research_only': True, 'actionable': False, ...}
+all_frames = {'COHR':                   open        high  ...     volume             close_source
+date                             ...djusted_close
+2026-11-13  217.094701  220.367486  ...  1000000.0  provider_adjusted_close
+
+[488 rows x 6 columns], ...}
+
+    def test_whole_group_common_samples_do_not_claim_full_membership_since_2018(config, all_frames):
+        result=builder.build(config,FakeProvider(all_frames),today=date(2026,11,14),now=NOW)
+        samples=result.part['common_samples']
+>       assert samples['all_current_members_adjacent_return_overlap']['first']=='2025-02-25'
+E       AssertionError: assert None == '2025-02-25'
+
+backend\tests\test_us_markets_research.py:551: AssertionError
+============================== warnings summary ===============================
+..\..\ETF-Fund-Analysis\.venv\Lib\site-packages\fastapi\testclient.py:1
+  <local>/testclient.py:1: StarletteDeprecationWarning: Using `httpx` with `starlette.testclient` is deprecated; install `httpx2` instead.
+    from starlette.testclient import TestClient as TestClient  # noqa
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED backend/tests/test_us_markets_research.py::test_build_produces_valid_research_only_part
+FAILED backend/tests/test_us_markets_research.py::test_build_reports_partial_failed_tickers_and_short_baskets
+FAILED backend/tests/test_us_markets_research.py::test_build_nothing_available_is_unavailable_not_zero
+FAILED backend/tests/test_us_markets_research.py::test_build_marks_provisional_close_and_as_of_truncates
+FAILED backend/tests/test_us_markets_research.py::test_write_outputs_is_utf8_lf_and_contains_backfill_from_start_date
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-actionable1]
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-atr_risk_bucket]
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-finite]
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-returns]
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-duplicate]
+FAILED backend/tests/test_us_markets_research.py::test_contract_rejects_boundary_violations[<lambda>-spark]
+FAILED backend/tests/test_us_markets_research.py::test_contract_requires_reason_for_unavailable_series
+FAILED backend/tests/test_us_markets_research.py::test_store_is_opt_in_and_rejects_bad_files
+FAILED backend/tests/test_us_markets_research.py::test_envelope_flags_old_source_without_hiding_it
+FAILED backend/tests/test_us_markets_research.py::test_bundle_accepts_valid_part_and_rejects_invalid_or_tampered
+FAILED backend/tests/test_us_markets_research.py::test_reader_and_api_serve_published_part_from_bundle
+FAILED backend/tests/test_us_markets_research.py::test_api_file_mode_is_unpublished_by_default_and_serves_a_valid_file
+FAILED backend/tests/test_us_markets_research.py::test_provisional_close_excluded_even_when_it_would_change_atr_and_returns
+FAILED backend/tests/test_us_markets_research.py::test_regular_sndk_start_excludes_when_issued_and_no_prior_entity_history
+FAILED backend/tests/test_us_markets_research.py::test_old_snapshot_without_confirmed_price_policy_is_rejected
+FAILED backend/tests/test_us_markets_research.py::test_producer_opt_in_attaches_confirmed_research_part
+FAILED backend/tests/test_us_markets_research.py::test_whole_group_common_samples_do_not_claim_full_membership_since_2018
+22 failed, 31 passed, 1 warning in 8.44s

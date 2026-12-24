@@ -44,5 +44,7 @@ def require_settled_daily_input(db, settings, value, *, at, codes=None):
     from app.workspace.local_compute import _revalidate_settled_daily_input
     if type(value) is not SettledDailyInput:
         raise ValueError("validated in-process settled-daily input required")
-    _revalidate_settled_daily_input(db, settings, value, at, codes=codes)
+    coverage = value.base.get("settlement_coverage") if isinstance(value.base, dict) else None
+    _revalidate_settled_daily_input(db, settings, value, at, codes=codes,
+                                    partial_settlement_coverage=coverage)
     return value

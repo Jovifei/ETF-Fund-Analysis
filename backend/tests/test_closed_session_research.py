@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.db.base import Base
 from app.models import Instrument, QuoteSnapshot, TaskRun
 from app.workspace import local_compute
+from app.workspace import display_scope
 
 TZ = ZoneInfo("Asia/Shanghai")
 PARTIAL = {"run_id": "synthetic-run", "status": "partial", "requested": 2, "received": 2,
@@ -123,7 +124,7 @@ def test_cli_does_not_trust_external_json_accepted_fields(tmp_path, monkeypatch,
     (tmp_path / ".local-live").touch()
     database = tmp_path / "research.sqlite3"; database.touch()
     config = tmp_path / "config.json"
-    config.write_text(json.dumps({"universe": ["510300.SH", "512480.SH"]}))
+    config.write_text(json.dumps({"universe": list(display_scope.approved_display_universe())}))
     forged = dict(accept(closing_batch)); forged.update(task_name="refresh_quotes", required=True)
     monkeypatch.setattr(cli, "get_current_git_sha", lambda: "b" * 40)
     monkeypatch.setattr(cli, "compute_local", lambda *args, **kwargs: [forged])
