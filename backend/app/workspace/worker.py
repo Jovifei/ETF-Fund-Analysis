@@ -26,15 +26,11 @@ from app.db.session import init_db, session_scope
 from app.models import AuthUser, Instrument
 from app.providers.catalog import catalog_records
 from app.services.audit_service import AuditTimer, record_provider_audit
-from app.services.decision_board_service import DecisionBoardService
-from app.services.task_service import TaskService
 from app.services.research_write_guard import display_only, require_research_write
 from app.services.trading_calendar_service import TradingCalendarService
 from app.services.watchlist_service import WatchlistService, classify_theme
-from app.workspace import data_jobs, factor_diagnostics, jobs
 from app.workspace.config import workspace_settings
 from app.workspace.models import WorkspaceDataJob, WorkspacePreference
-from app.workspace.protocol import ResearchRequest
 
 logger = logging.getLogger(__name__)
 STOP = False
@@ -220,6 +216,7 @@ def execute(job_id: str) -> int:
             from app.workspace.memberships import check_feature
             with session_scope() as db:
                 check_feature(db, db.get(AuthUser, owner_id), "factor_research" if kind == "factors" else "monthly_research")
+        from app.services.task_service import TaskService
         from app.workspace.offline_tasks import CacheOnlyTaskService
         tasks = CacheOnlyTaskService(settings) if kind in {"recompute", "factors", "research_outlook"} else TaskService(settings)
         if kind == "research_outlook":
@@ -232,6 +229,8 @@ def execute(job_id: str) -> int:
                 row.finished_at = datetime.now(UTC)
             return 0
         if kind == "factors":
+            from app.workspace import factor_diagnostics
+
             with session_scope() as db:
                 report = factor_diagnostics.run(db, settings, selected=request.get("factor_names", []))
                 row = db.get(WorkspaceDataJob, job_id)
@@ -330,6 +329,10 @@ def enqueue_daily_reviews():
     calendar = TradingCalendarService(settings).decision(now.date())
     if not (calendar.is_trade_day and calendar.verified):
         return 0
+    from app.services.decision_board_service import DecisionBoardService
+    from app.workspace import jobs
+    from app.workspace.protocol import ResearchRequest
+
     added = 0
     with session_scope() as db:
         board = DecisionBoardService(settings).read_latest(db) or {}
@@ -395,6 +398,8 @@ def run_once() -> bool:
     heartbeat()
     if display_only(get_settings()):
         return False
+    from app.workspace import data_jobs
+
     enqueue_daily_reviews()
     if workspace_settings().discovery_enabled and get_settings().market_provider != "mock":
         from app.workspace.discovery import enqueue as enqueue_discovery

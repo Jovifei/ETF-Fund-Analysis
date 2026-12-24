@@ -1136,7 +1136,7 @@ def test_scheduler_invokes_market_context_as_its_own_due_task(monkeypatch: pytes
     fake_provider = FakeProvider()
     monkeypatch.setattr(scheduler, "create_provider", lambda settings: fake_provider)
     monkeypatch.setattr(scheduler, "MarketClock", FakeClock)
-    monkeypatch.setattr(scheduler, "TaskService", FakeTasks)
+    monkeypatch.setattr("app.services.task_service.TaskService", FakeTasks)
     monkeypatch.setattr(scheduler, "session_scope", fake_session_scope)
     monkeypatch.setattr(
         scheduler,
@@ -1315,7 +1315,7 @@ def test_scheduler_context_failure_isolated_and_terminal_attempt_throttles_retry
 
     monkeypatch.setattr(scheduler, "create_provider", make_provider)
     monkeypatch.setattr(scheduler, "MarketClock", FakeClock)
-    monkeypatch.setattr(scheduler, "TaskService", FakeTasks)
+    monkeypatch.setattr("app.services.task_service.TaskService", FakeTasks)
     monkeypatch.setattr(scheduler, "session_scope", fake_session_scope)
 
     first = scheduler.tick()

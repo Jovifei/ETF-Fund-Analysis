@@ -9,7 +9,7 @@ derived-data implementation can consume them without corrupting daily history.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, time, timedelta
+from datetime import date, datetime, timedelta
 from math import isfinite
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -19,6 +19,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.core.clock import SLOT_CLOCKS, SLOT_TIMES, decision_board_due_slot
 from app.core.config import Settings, get_settings
 from app.models import (
     DailyBar,
@@ -86,13 +87,6 @@ HORIZONS = DEFAULT_RESEARCH_HORIZONS
 # public bundle (canonical ~15.9 MiB of a 16 MiB budget) cannot grow by
 # 20/60-session candle paths once those horizons become available.
 SCENARIO_MAX_ANCHOR_DAYS = 10
-# Must match docs/INTRADAY_REFRESH_CADENCE.md and refresh_policy windows.
-# Lunch 11:31–12:59 is intentionally absent.  14:50–15:00 is every 2 minutes.
-SLOT_TIMES = (
-    "09:30", "10:30", "11:30", "13:00", "13:30", "14:00",
-    "14:30", "14:40", "14:50", "14:52", "14:54", "14:56", "14:58", "15:00",
-)
-_SLOT_CLOCKS = tuple(time.fromisoformat(value) for value in SLOT_TIMES)
 _GRADE_RANK = {grade: index for index, grade in enumerate(GRADE_ORDER)}
 _FRESHNESS_RANK = {"fresh": 0, "stale": 1, "degraded": 2, "missing": 3, "unknown": 4}
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -163,16 +157,6 @@ def semantic_sort_keys(
     }
 
 
-def decision_board_due_slot(now: datetime, *, is_trade_day: bool) -> str | None:
-    local = now.astimezone(SHANGHAI) if now.tzinfo is not None else now.replace(tzinfo=SHANGHAI)
-    if not is_trade_day or local.weekday() >= 5:
-        return None
-    current = local.time().replace(tzinfo=None, second=0, microsecond=0)
-    if current not in _SLOT_CLOCKS:
-        return None
-    return f"{local:%Y%m%d}-{current:%H%M}"
-
-
 def next_decision_board_refresh(
     now: datetime,
     calendar: TradingCalendarService | None = None,
@@ -185,7 +169,7 @@ def next_decision_board_refresh(
     while True:
         decision = calendar.decision(candidate)
         if decision.is_trade_day:
-            for slot in _SLOT_CLOCKS:
+            for slot in SLOT_CLOCKS:
                 if candidate != today or current < slot:
                     return datetime.combine(candidate, slot, tzinfo=SHANGHAI)
         candidate += timedelta(days=1)

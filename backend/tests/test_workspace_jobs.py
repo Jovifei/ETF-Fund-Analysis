@@ -26,7 +26,25 @@ def result_for(row):
     )
 
 
-def test_research_idempotency_and_human_review(bootstrapped):
+@pytest.fixture
+def daily_board(bootstrapped, monkeypatch):
+    # Other tests commit large snapshots. Pin the input for this queue protocol.
+    board = {
+        "snapshot_id": "daily-fixture",
+        "generated_at": "2026-08-31T07:00:00Z",
+        "rows": [{"ts_code": "510300.SH", "name": "Fixture ETF", "grade": "watch"}],
+    }
+    monkeypatch.setattr(jobs.DecisionBoardService, "read_latest", lambda self, db: board)
+    return board
+
+
+def test_daily_board_still_rejects_oversized_evidence(daily_board):
+    daily_board["rows"][0]["grade_reason"] = "x" * 800_001
+    with session_scope() as db, pytest.raises(jobs.WorkspaceError, match="evidence_bundle_too_large"):
+        jobs.build_bundle(db, get_settings(), ResearchRequest(kind="daily", request_key=uuid4().hex), None)
+
+
+def test_research_idempotency_and_human_review(daily_board):
     request = ResearchRequest(kind='daily', request_key=uuid4().hex)
     with session_scope() as db:
         row, created = jobs.enqueue(db, get_settings(), request, None)
@@ -45,7 +63,7 @@ def test_research_idempotency_and_human_review(bootstrapped):
             jobs.review(db, row, row.result_hash, 'rejected', '')
 
 
-def test_research_rejects_hash_unknown_evidence_and_wrong_owner(bootstrapped):
+def test_research_rejects_hash_unknown_evidence_and_wrong_owner(daily_board):
     with session_scope() as db:
         row, _ = jobs.enqueue(db, get_settings(), ResearchRequest(kind='daily', request_key=uuid4().hex), None)
         output = result_for(row)
@@ -61,7 +79,7 @@ def test_research_rejects_hash_unknown_evidence_and_wrong_owner(bootstrapped):
             jobs.accept_result(db, row, output)
 
 
-def test_workspace_job_http_does_not_execute_a_model(bootstrapped):
+def test_workspace_job_http_does_not_execute_a_model(daily_board):
     with TestClient(app) as client:
         response = client.post('/api/workspace/research-jobs', json={'kind': 'daily', 'request_key': uuid4().hex})
         assert response.status_code == 202

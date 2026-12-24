@@ -552,7 +552,7 @@ def test_worker_dispatches_chan_before_runtime_resolution_and_task_or_provider_c
             return "partial", expected_result
 
     monkeypatch.setattr(worker, "session_scope", fake_session_scope)
-    monkeypatch.setattr(worker, "TaskService", lambda *_args, **_kwargs: pytest.fail("ordinary TaskService must not be built"))
+    monkeypatch.setattr("app.services.task_service.TaskService", lambda *_args, **_kwargs: pytest.fail("ordinary TaskService must not be built"))
     monkeypatch.setattr(RuntimeService, "resolve_settings", lambda *_args, **_kwargs: pytest.fail("Chan does not resolve provider settings"))
     monkeypatch.setattr("app.services.chan_structure_service.ChanStructureService", FakeChanService)
 
@@ -606,7 +606,7 @@ def test_worker_keeps_existing_prices_task_service_route(monkeypatch):
 
     monkeypatch.setattr(worker, "get_settings", lambda: settings)
     monkeypatch.setattr(worker, "session_scope", fake_session_scope)
-    monkeypatch.setattr(worker, "TaskService", FakeTaskService)
+    monkeypatch.setattr("app.services.task_service.TaskService", FakeTaskService)
     monkeypatch.setattr(worker, "task_sequence", lambda *_args: [("refresh_quotes", {"codes": ["510300.SH"]})])
     monkeypatch.setattr(RuntimeService, "resolve_settings", lambda *_args, **_kwargs: settings)
 
