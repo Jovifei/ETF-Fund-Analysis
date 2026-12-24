@@ -24,7 +24,7 @@ def test_identity_frame_preserves_history_and_skips_indicator_calculation(monkey
 
     def forbidden(*args,**kwargs):
         raise AssertionError('snapshot identity read must not calculate indicators')
-    monkeypatch.setattr('app.services.support_resistance_service.calculate_indicators',forbidden)
+    monkeypatch.setattr('app.utils.indicators.calculate_indicators',forbidden)
     raw=service._sr_frame(db,999032,as_of=now,include_indicators=False)
     pd.testing.assert_frame_equal(raw,enriched[list(raw.columns)])
     assert raw.attrs==enriched.attrs

@@ -1,0 +1,5 @@
+# Only after check_display_overlay.py display confirms an already disabled scheduler.
+# The existing API, Worker and Scheduler retain all their original settings.
+services:
+  scheduler:
+    profiles: [scheduled]

@@ -9,7 +9,6 @@ from app.core.config import Settings, get_settings
 from app.core.security import optional_current_user, require_private_access
 from app.db.session import get_db
 from app.models import AuthUser
-from app.services.etf_1430_service import ETF1430WorkbenchService
 
 router = APIRouter(
     prefix="/api/workbench/1430",
@@ -24,6 +23,8 @@ def summary(
     settings: Annotated[Settings, Depends(get_settings)],
     user: Annotated[AuthUser | None, Depends(optional_current_user)],
 ) -> dict[str, Any]:
+    from app.services.etf_1430_service import ETF1430WorkbenchService
+
     return ETF1430WorkbenchService(settings).summary(db, user_id=user.id if user is not None else None)
 
 
@@ -33,6 +34,8 @@ def generate(
     settings: Annotated[Settings, Depends(get_settings)],
     user: Annotated[AuthUser | None, Depends(optional_current_user)],
 ) -> dict[str, Any]:
+    from app.services.etf_1430_service import ETF1430WorkbenchService
+
     result = ETF1430WorkbenchService(settings).generate_report(db, user_id=user.id if user is not None else None)
     db.commit()
     return result
@@ -45,6 +48,8 @@ def detail(
     settings: Annotated[Settings, Depends(get_settings)],
     user: Annotated[AuthUser | None, Depends(optional_current_user)],
 ) -> dict[str, Any]:
+    from app.services.etf_1430_service import ETF1430WorkbenchService
+
     result = ETF1430WorkbenchService(settings).detail(db, ts_code, user_id=user.id if user is not None else None)
     if result is None:
         raise HTTPException(status_code=404, detail="未找到ETF/LOF标的")

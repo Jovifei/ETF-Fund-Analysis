@@ -10,10 +10,6 @@ import json
 import math
 from functools import lru_cache
 
-import pandas as pd
-
-from app.utils.indicators import calculate_indicators
-
 CORE_FIELDS = ("ma5", "ma10", "ma20", "ma30", "ma60", "macd_dif", "macd_dea", "macd_hist", "kdj_k", "kdj_d", "kdj_j", "rsi6", "rsi12", "rsi14", "td_buy_setup", "td_sell_setup", "atr", "atr_pct", "boll_upper", "boll_mid", "boll_lower")
 
 
@@ -28,6 +24,10 @@ def number(value):
 def build_indicator_series(rows: list[dict], config: dict) -> list[dict]:
     if not rows:
         return []
+    import pandas as pd
+
+    from app.utils.indicators import calculate_indicators
+
     frame = pd.DataFrame(rows).rename(columns={"date": "trade_date"})
     result = calculate_indicators(frame, config)
     ordered = sorted(rows, key=lambda row: row["date"])

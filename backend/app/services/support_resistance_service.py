@@ -12,19 +12,18 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, time, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import PROJECT_ROOT, Settings, get_settings
 from app.models import DailyBar, Instrument, SupportResistanceSnapshot, SupportResistanceSnapshotRevision
 from app.utils.hashing import stable_hash
-from app.utils.indicators import calculate_indicators
-from app.utils.price_structure import ALGORITHM_VERSION, build_price_structures
-from app.utils.support_resistance import build_support_resistance
+
+if TYPE_CHECKING:
+    import pandas as pd
 
 logger = logging.getLogger(__name__)
 
@@ -38,6 +37,8 @@ def _with_canonical_indicators(frame: pd.DataFrame, indicator_config: dict[str, 
     if frame.empty or frame.attrs.get("history_issue"):
         return frame
     attrs = dict(frame.attrs)
+    from app.utils.indicators import calculate_indicators
+
     enriched = calculate_indicators(frame, indicator_config).frame
     enriched.attrs.update(attrs)
     return enriched
@@ -166,6 +167,8 @@ class SupportResistanceService:
                 "low": row.low, "close": row.close,
                 "volume": row.volume if units_ok and finite(row.volume) and row.volume >= 0 else None,
                 "amount": row.amount if units_ok and finite(row.amount) and row.amount >= 0 else None})
+        import pandas as pd
+
         frame = pd.DataFrame(records)
         frame.attrs["history_issue"] = price_history_issue(research_rows)
         frame.attrs["input_hash"] = stable_hash({"raw_history_hash": history_digest(rows), "price_basis_id": basis_id})
@@ -268,6 +271,11 @@ class SupportResistanceService:
         """显式任务计算并落库；页面读取不触发本方法。"""
         from app.services.research_write_guard import require_research_write
         require_research_write(self.settings, "support_resistance.compute")
+        import pandas as pd
+
+        from app.utils.price_structure import ALGORITHM_VERSION, build_price_structures
+        from app.utils.support_resistance import build_support_resistance
+
         frame = self._sr_frame(db, instrument_id, as_of=as_of)
         bars = len(frame)
         issue = frame.attrs.get("history_issue")

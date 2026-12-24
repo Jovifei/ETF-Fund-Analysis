@@ -15,7 +15,6 @@ from threading import Lock
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from fastapi.encoders import jsonable_encoder
 from sqlalchemy import Text, case, cast, func, or_, select
 from sqlalchemy.orm import Session
@@ -37,7 +36,6 @@ from app.models import (
     UserWatchlistEntry,
 )
 from app.services.decision_board_service import DecisionBoardService
-from app.services.factor_analysis_service import DEFAULT_FACTORS
 from app.services.report_artifact_contract import (
     latest_system_report,
     read_system_json_report,
@@ -736,6 +734,8 @@ def _chart_data(db: Session, settings: Settings, code: str, interval: str, limit
 
 def factor_view(db: Session, settings: Settings) -> dict:
     strategy = settings.load_strategy()
+    from app.services.factor_analysis_service import DEFAULT_FACTORS
+
     configured = list(strategy.get("factor_analysis", {}).get("factors", DEFAULT_FACTORS))
     artifact = latest_system_report(db, "factor_effectiveness")
     report = None
@@ -845,6 +845,8 @@ def portfolio_risk(db: Session, settings: Settings, user_id: int | None) -> dict
                      "reason": "history_not_qualified"} for i, left in enumerate(codes)
                     for right in codes[i+1:] if left in history_issues or right in history_issues]
     if records:
+        import pandas as pd
+
         prices = pd.DataFrame(records).pivot(index="date", columns="code", values="close").sort_index().tail(121)
         returns = prices.pct_change(fill_method=None)
         for i, left in enumerate(codes):

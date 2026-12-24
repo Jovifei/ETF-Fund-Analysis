@@ -89,7 +89,6 @@ from app.services.review_service import CandidateNotFoundError, ReviewService
 from app.services.runtime_service import RuntimeService
 from app.services.signal_center_service import SignalCenterService
 from app.services.signal_grade_service import SignalGradeService
-from app.services.task_service import DisplayOnlyTaskRejected, TaskBusyError, TaskExecutionError, TaskService, UnknownTaskError
 
 router = APIRouter(prefix="/api")
 private_router = APIRouter(dependencies=[Depends(require_private_access)])
@@ -1133,6 +1132,8 @@ def run_task(
     settings: Annotated[Settings, Depends(get_settings)],
     user: Annotated[AuthUser | None, Depends(require_admin)],
 ) -> dict:
+    from app.services.task_service import DisplayOnlyTaskRejected, TaskBusyError, TaskExecutionError, TaskService, UnknownTaskError
+
     service = TaskService(settings)
     try:
         arguments = payload.compact()
