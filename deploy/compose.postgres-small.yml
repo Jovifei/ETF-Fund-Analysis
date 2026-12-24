@@ -1,0 +1,15 @@
+# Only for a separately approved change to the existing PG16 service.
+# Replaces the entire command. Require check_display_overlay.py postgres first.
+# Keep the original image, cluster volume, network, and authentication.
+services:
+  db:
+    command:
+      - postgres
+      - -c
+      - shared_buffers=32MB
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - autovacuum_work_mem=16MB

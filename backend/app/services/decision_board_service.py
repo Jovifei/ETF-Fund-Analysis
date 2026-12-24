@@ -14,7 +14,6 @@ from math import isfinite
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
-import pandas as pd
 from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -45,9 +44,7 @@ from app.services.signal_grade_service import GRADE_ORDER, SignalGradeService, c
 from app.services.support_resistance_service import SupportResistanceService
 from app.services.trading_calendar_service import TradingCalendarService
 from app.workspace.refresh_policy import lunch_close_quote_fresh
-from app.utils.indicators_v05 import calculate_indicators
 from app.utils.numbers import finite_or_none
-from app.utils.support_resistance import build_support_resistance
 from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 from app.research.structure_decision import DECISION_VERSION, apply_structure_decision
 from app.research.structure_shadow import compute_structure_shadow
@@ -1119,6 +1116,11 @@ class DecisionBoardService:
         research_rows = source_rows if self.settings.market_provider == "mock" else research_history_rows(
             source_rows, instrument.ts_code, effective_through=observed_market.date(),
         )
+        import pandas as pd
+
+        from app.utils.indicators_v05 import calculate_indicators
+        from app.utils.support_resistance import build_support_resistance
+
         raw = pd.DataFrame(
             [
                 {

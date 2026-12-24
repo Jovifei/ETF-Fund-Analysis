@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import threading
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
 from sqlalchemy import create_engine, func, select
@@ -26,7 +26,9 @@ from app.services.board_service import BoardService
 from app.services.dashboard_service import DashboardService
 from app.services.execution_policy import TaskExecutionPolicy
 from app.services.signal_grade_service import SignalGradeService
-from app.services.task_service import TaskService
+
+if TYPE_CHECKING:
+    from app.services.task_service import TaskService
 
 
 @dataclass
@@ -59,6 +61,8 @@ class DemoService:
 
     @classmethod
     def _new_runtime(cls, settings: Settings) -> _DemoRuntime:
+        from app.services.task_service import TaskService
+
         # This settings copy is only used by isolated services.  In particular,
         # its mock provider cannot be rebound to RuntimeSetting values because
         # TaskService's runtime binding is bypassed for market_provider=mock.
