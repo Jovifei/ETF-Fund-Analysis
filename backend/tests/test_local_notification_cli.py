@@ -455,3 +455,55 @@ function Register-ScheduledTask { throw 'must never register a task in this test
     arguments=json.loads(result.stdout.splitlines()[-1])
     assert arguments.endswith(" --slots "+" ".join(slots))
     assert "PREVIEW ONLY" in result.stdout and "Registered DISABLED" not in result.stdout
+
+
+@pytest.mark.parametrize("command", ["preview", "dispatch"])
+def test_default_mail_identity_uses_registered_pair(cli, tmp_path, monkeypatch, command):
+    from app.workspace import bundle_identity
+    active = {"code_sha": "a"*40, "config_hash": "b"*64}
+    monkeypatch.setattr(bundle_identity, "current_identity", lambda: active)
+    seen = []
+
+    def capture(root, **options):
+        seen.append((options["code_sha"], options["config_hash"], options["dry_run"]))
+        return {"state": "OK"}
+
+    module = cli()
+    monkeypatch.setattr(module, "dispatch", capture)
+    assert module.main([command, "--root", str(tmp_path)]) == 0
+    assert seen == [(active["code_sha"], active["config_hash"], command == "preview")]
+
+
+@pytest.mark.parametrize("flags", [
+    ["--code-sha", "a"*40],
+    ["--config-hash", "b"*64],
+    ["--code-sha", "0"*40, "--config-hash", "0"*64],
+    [],
+])
+def test_dispatch_refuses_incomplete_unapproved_or_unavailable_identity(cli, tmp_path, monkeypatch, flags):
+    from app.workspace import bundle_identity
+    module = cli()
+
+    def unavailable():
+        raise ValueError("registry unavailable")
+
+    monkeypatch.setattr(bundle_identity, "current_identity", unavailable)
+    monkeypatch.setattr(module, "dispatch", lambda *a, **kw: pytest.fail("invalid identity reached dispatch"))
+    assert module.main(["dispatch", "--root", str(tmp_path), *flags]) == 1
+
+
+def test_dispatch_accepts_an_explicit_approved_pair(cli, tmp_path, monkeypatch):
+    from app.workspace.bundle_identity import current_identity
+    active = current_identity()
+    module = cli()
+    seen = []
+
+    def capture(root, **options):
+        seen.append((options["code_sha"], options["config_hash"]))
+        return {"state": "OK"}
+
+    monkeypatch.setattr(module, "dispatch", capture)
+    args = ["dispatch", "--root", str(tmp_path), "--code-sha", active["code_sha"],
+            "--config-hash", active["config_hash"]]
+    assert module.main(args) == 0
+    assert seen == [(active["code_sha"], active["config_hash"])]
