@@ -27,7 +27,7 @@ def render(overlay, services, tmp_path, *, profile=""):
     return json.loads(result.stdout)["services"]
 
 
-def test_display_overlay_excludes_scheduler_and_keeps_worker(tmp_path):
+def test_display_overlay_only_tunes_api_and_retains_all_observed_roles(tmp_path):
     services = {role: {"image": "local:fixture"} for role in ("api", "worker", "scheduler")}
     for role in services.values():
         role["environment"] = {
@@ -36,16 +36,13 @@ def test_display_overlay_excludes_scheduler_and_keeps_worker(tmp_path):
         }
     services["worker"]["healthcheck"] = {"test": ["CMD", "python", "scripts/workspace_worker_health.py"]}
     rendered = render("compose.display-only.yml", services, tmp_path)
-    assert set(rendered) == {"api", "worker"}
+    assert set(rendered) == set(services)
+    for name, role in rendered.items():
+        expected = dict(services[name]["environment"])
+        if name == "api":
+            expected.update(MALLOC_TRIM_THRESHOLD_="131072", MALLOC_ARENA_MAX="2")
+        assert role["environment"] == expected
     assert rendered["worker"]["healthcheck"]["test"] == services["worker"]["healthcheck"]["test"]
-    for role in rendered.values():
-        assert role["environment"]["KEEP_EXISTING"] == "ok"
-        assert role["environment"]["WORKSPACE_RESEARCH_SOURCE"] == "local_bundle"
-        assert role["environment"]["SCHEDULER_ENABLED"] == "false"
-        assert role["environment"]["LOCAL_DISPLAY_V2_CACHE_ENTRIES"] == "1"
-    opted_in = render("compose.display-only.yml", services, tmp_path, profile="scheduled")
-    assert set(opted_in) == {"api", "worker", "scheduler"}
-    assert opted_in["scheduler"]["environment"]["SCHEDULER_ENABLED"] == "false"
 
 
 def test_postgres_overlay_retains_data_mount_and_image(tmp_path):

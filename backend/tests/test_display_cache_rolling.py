@@ -114,3 +114,66 @@ def test_chunk_commit_reclaims_old_cache_without_discounting_staged_bytes(tmp_pa
     assert domain.held_bytes == 0  # 1024 B chunk-commit hold released
     assert domain.used_bytes() <= domain.max_bytes
     assert peaks
+
+
+@pytest.mark.parametrize("limit,expected", [(20, [5, 4]), (5, [5, 4, 1])])
+def test_budget_reads_only_protected_and_required_files(tmp_path, monkeypatch, limit, expected):
+    store = LocalDisplayStore(tmp_path, max_generations=limit)
+    for number in range(1, 6):
+        store.publish(candidate(number))
+    loaded = []
+    original = store._load_file
+
+    def record(path, **kwargs):
+        loaded.append(int(path.name.split("_")[1]))
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(store, "_load_file", record)
+    assert store.publish(candidate(6))["status"] == "accepted"
+    assert loaded == expected
+    assert store.load_bundle(6) and store.load_bundle(5)
+
+
+def test_cleanup_skips_invalid_oldest_and_future_and_refuses_broken_rollback(tmp_path):
+    store = LocalDisplayStore(tmp_path, max_generations=5)
+    for number in range(1, 6):
+        store.publish(candidate(number))
+    damaged, = tmp_path.glob("bundle_1_*.json")
+    damaged.write_bytes(b"{}")
+    future = tmp_path / ("bundle_99_" + "f" * 16 + ".json")
+    future.write_bytes(b"{}")
+    store.publish(candidate(6))
+    assert damaged.read_bytes() == future.read_bytes() == b"{}"
+    assert not store.load_bundle(2) and not store.load_bundle(3)
+    assert all(store.load_bundle(n) for n in (4, 5, 6))
+    latest = store.latest_link.read_bytes()
+    previous, = tmp_path.glob("bundle_5_*.json")
+    previous.write_bytes(b"{}")
+    with pytest.raises(ValueError, match="previous generation"):
+        store.publish(candidate(7))
+    assert store.latest_link.read_bytes() == latest
+    assert store.load_bundle(4) and store.load_bundle(6)
+
+
+def test_single_entry_cache_releases_old_bundle_before_parsing_next(tmp_path, monkeypatch):
+    from app.workspace import local_display_read as module
+
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", 1)
+    store = LocalDisplayStore(tmp_path)
+    for number in (1, 2):
+        store.publish(candidate(number))
+    module.clear_bundle_cache()
+    assert store.load_bundle(1)
+    original = module.json.loads
+    observed = []
+
+    def loads(raw, *args, **kwargs):
+        if isinstance(raw, bytes) and b'"parts":' in raw:
+            observed.append(len(module._BUNDLE_CACHE))
+        return original(raw, *args, **kwargs)
+
+    monkeypatch.setattr(module.json, "loads", loads)
+    assert store.load_bundle(2)
+    assert observed == [0]
+    assert store.load_bundle(2)
+    assert observed == [0]

@@ -151,7 +151,12 @@ class LocalDisplayStore:
                     if path.is_symlink() or (after.st_dev, after.st_ino, after.st_size,
                                             after.st_mtime_ns, after.st_ctime_ns) != key[1:]:
                         return None
+                    # In one-entry mode avoid holding two parsed generations
+                    # during a miss. Only the in-memory copy is evicted.
+                    if _BUNDLE_CACHE_MAX == 1:
+                        _BUNDLE_CACHE.clear()
                     value = json.loads(raw)
+                    del raw
                     if not verify_bundle_integrity(value):
                         return None
                     manifest = value["manifest"]
@@ -250,22 +255,19 @@ class LocalDisplayStore:
         cutoff = min((p["sequence"] for p in (current, previous) if p), default=0)
         # Only complete, validated cache generations older than BOTH rollback pointers
         # are reclaimable. Unknown files, orphan future candidates and evidence remain.
-        reclaimable = []
-        for path in files:
-            if path.name in protected:
-                continue
-            value = self._load_file(path)
-            if value is not None and value["manifest"]["sequence"] < cutoff:
-                reclaimable.append(path)
-        reclaimable.sort(key=lambda p: int(self.FILE_RE.fullmatch(p.name)[1]))
         total = self.domain.used_bytes() + self.domain.held_bytes + extra
         count = len(files) + (0 if target.exists() else 1)
         evict = []
         # Keep enough generations for a full trading day of slots (~12–20).
         max_keep = getattr(self, "max_generations", 20)
-        for path in reclaimable:
+        for path in sorted(files, key=lambda p: int(self.FILE_RE.fullmatch(p.name)[1])):
             if total <= self.domain.max_bytes and count <= max_keep:
                 break
+            if path.name in protected or int(self.FILE_RE.fullmatch(path.name)[1]) >= cutoff:
+                continue
+            # The name only determines inspection order. Never evict by name alone.
+            if self._load_file(path) is None:
+                continue
             total -= path.stat().st_size
             count -= 1
             evict.append(path)

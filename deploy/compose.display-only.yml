@@ -1,5 +1,7 @@
-# Only after check_display_overlay.py display confirms an already disabled scheduler.
-# The existing API, Worker and Scheduler retain all their original settings.
+# Opt in only for the glibc display image after check_display_overlay.py display.
+# Keep the three monitored roles, existing health checks, and scheduler state.
 services:
-  scheduler:
-    profiles: [scheduled]
+  api:
+    environment:
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      MALLOC_ARENA_MAX: "2"
