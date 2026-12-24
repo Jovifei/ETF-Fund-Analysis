@@ -216,22 +216,17 @@ def main(argv=None):
         else:
             from app.core.config import Settings
             from app.services.analysis_service import AnalysisService
-            from app.utils.hashing import stable_hash
+            from app.workspace.bundle_identity import check_expected_identity, current_identity
+
+            sha, chash = args.code_sha, args.config_hash
+            if sha is None and chash is None:
+                identity = current_identity()
+                sha, chash = identity["code_sha"], identity["config_hash"]
+            elif not sha or not chash:
+                raise ValueError("provide both producer identity arguments")
+            elif args.command == "dispatch" and check_expected_identity(sha, chash)["status"] != "approved":
+                raise ValueError("unregistered notification producer")
             settings = Settings(_env_file=None)
-            sha = args.code_sha
-            if not sha:
-                import subprocess
-                try:
-                    repo_dir = str(Path(__file__).resolve().parents[1])
-                    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo_dir, text=True).strip()
-                except Exception as exc:
-                    sha = "0" * 40
-            chash = args.config_hash
-            if not chash:
-                try:
-                    chash = stable_hash(settings.load_strategy())
-                except Exception as exc:
-                    chash = "0" * 64
             with AnalysisService(settings) as service:
                 result=dispatch(args.root,now=datetime.now(timezone.utc),code_sha=sha,
                     config_hash=chash,dry_run=args.command=="preview",analyzer=service.analyze,slots=args.slots,
