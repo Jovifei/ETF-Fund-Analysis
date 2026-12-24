@@ -5,20 +5,22 @@ import logging
 import signal
 import time
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import select
 
-from app.core.clock import MarketClock, MarketPhase
+from app.core.clock import SLOT_TIMES, MarketClock, MarketPhase, decision_board_due_slot
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import init_db, session_scope
 from app.models import DecisionBoardSlotRun, TaskRun
 from app.providers.factory import create_provider
-from app.services.decision_board_service import SLOT_TIMES, decision_board_due_slot
 from app.services.runtime_service import RuntimeService
-from app.services.task_service import TaskBusyError, TaskExecutionError, TaskService
 from app.services.trading_calendar_service import TradingCalendarService
+
+if TYPE_CHECKING:
+    from app.services.task_service import TaskService
 
 logger = logging.getLogger(__name__)
 STOP = False
@@ -149,6 +151,8 @@ def _run_guarded(
     if STOP:
         return False
     from app.services.runtime_observation import stage_sample
+    from app.services.task_service import TaskBusyError, TaskExecutionError
+
     started_clock = time.monotonic()
     logger.info("scheduler_stage %s", json.dumps(stage_sample(task_name, "started")))
     terminal_state = "failed"
@@ -227,6 +231,8 @@ def tick() -> dict:
 
 
 def _tick_impl(settings, provider, task_holder: list[object | None]) -> dict:
+    from app.services.task_service import TaskService
+
     clock = MarketClock(settings.timezone)
     now = clock.now()
     calendar_decision = TradingCalendarService(settings, provider).decision(now.date())

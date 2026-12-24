@@ -151,7 +151,7 @@ def _run_fake_tick(
         seed(db)
     monkeypatch.setattr(scheduler, "session_scope", fake_scope)
     monkeypatch.setattr(scheduler, "TradingCalendarService", FakeCalendar)
-    monkeypatch.setattr(scheduler, "TaskService", FakeTasks)
+    monkeypatch.setattr("app.services.task_service.TaskService", FakeTasks)
     monkeypatch.setattr(scheduler.MarketClock, "now", lambda self: now)
     monkeypatch.setattr(
         scheduler,
@@ -337,3 +337,29 @@ def test_tick_after_close_runs_board_when_upstream_succeeded_and_only_intraday_b
     assert claims == set()
     assert result["trade_day"] is True
     assert result["failures"] == []
+
+
+def test_enabled_scheduler_dispatches_one_tick_and_closes(monkeypatch) -> None:
+    settings = get_settings().model_copy(update={
+        "scheduler_enabled": True, "auto_create_schema": False, "workspace_research_source": "database",
+    })
+    calls = []
+
+    def one_tick():
+        # Stop after this turn even if the daemon catches a task failure.
+        try:
+            result, tasks, _ = _run_fake_tick(
+                monkeypatch, now=datetime(2026, 8, 31, 14, 50, 5, tzinfo=SHANGHAI),
+            )
+            calls.extend(name for name, _ in tasks)
+            return result
+        finally:
+            scheduler._stop()
+
+    monkeypatch.setattr(scheduler, "STOP", False)
+    monkeypatch.setattr(scheduler, "get_settings", lambda: settings)
+    monkeypatch.setattr(scheduler, "configure_logging", lambda level: None)
+    monkeypatch.setattr(scheduler.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(scheduler, "tick", one_tick)
+    scheduler.main()
+    assert calls.count("refresh_decision_board") == 1

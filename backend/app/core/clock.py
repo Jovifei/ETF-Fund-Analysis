@@ -6,6 +6,26 @@ from enum import StrEnum
 from zoneinfo import ZoneInfo
 
 
+# Must match docs/INTRADAY_REFRESH_CADENCE.md and refresh_policy windows.
+# Lunch 11:31–12:59 is intentionally absent.  14:50–15:00 is every 2 minutes.
+SLOT_TIMES = (
+    "09:30", "10:30", "11:30", "13:00", "13:30", "14:00",
+    "14:30", "14:40", "14:50", "14:52", "14:54", "14:56", "14:58", "15:00",
+)
+SLOT_CLOCKS = tuple(time.fromisoformat(value) for value in SLOT_TIMES)
+SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def decision_board_due_slot(now: datetime, *, is_trade_day: bool) -> str | None:
+    local = now.astimezone(SHANGHAI) if now.tzinfo is not None else now.replace(tzinfo=SHANGHAI)
+    if not is_trade_day or local.weekday() >= 5:
+        return None
+    current = local.time().replace(tzinfo=None, second=0, microsecond=0)
+    if current not in SLOT_CLOCKS:
+        return None
+    return f"{local:%Y%m%d}-{current:%H%M}"
+
+
 class MarketPhase(StrEnum):
     PRE_OPEN = "pre_open"
     OPEN_AUCTION = "open_auction"
