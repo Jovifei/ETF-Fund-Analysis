@@ -78,6 +78,16 @@ def test_grade_add_entry_probe_watch_reduce_are_mutually_exclusive():
     assert len(set(grades)) == 5
 
 
+@pytest.mark.parametrize("field", ["kdj_k", "kdj_d", "kdj_j"])
+@pytest.mark.parametrize("bad", [None, float("nan"), float("inf")])
+def test_partial_current_kdj_cannot_give_direction(field, bad):
+    values = _base_values(volume_ratio=1.6, **{field: bad})
+    row = classify_row(values, pct_change=0.02, previous=_base_values())
+    assert row["kdj"]["kind"] == "unknown"
+    assert row["grade"] == "数据异常"
+    assert row["grade_reason"] == "核心指标缺失，停止分级"
+
+
 def test_missing_core_indicators_are_anomaly_not_a_grade_bucket():
     row = classify_row({"close": 1.0}, pct_change=None, cfg={})
     assert row["grade"] == "数据异常"
@@ -90,10 +100,10 @@ def test_missing_core_indicators_are_anomaly_not_a_grade_bucket():
     [
         ({"kdj_k": 40, "kdj_d": 55}, "KDJ死叉"),
         ({"macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01}, "MACD死叉"),
-        ({"macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005}, "MACD将死叉"),
+        ({"macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005}, "MACD正柱缩短，未确认死叉"),
         (
             {"kdj_k": 40, "kdj_d": 55, "macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005},
-            "KDJ死叉 · MACD将死叉",
+            "KDJ死叉 · MACD正柱缩短，未确认死叉",
         ),
         (
             {"kdj_k": 40, "kdj_d": 55, "macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01},
@@ -118,6 +128,28 @@ def test_kdj_without_both_previous_values_preserves_grade_but_does_not_claim_a_c
     assert row["grade_reason"] == row["kdj"]["note"]
 
 
+@pytest.mark.parametrize(
+    ("prior", "current", "kind", "label"),
+    [
+        (0.03, 0.02, "approach_death", "正柱缩短"),
+        (0.0003, 0.0005, "approach_death", "正柱接近零"),
+        (-0.03, -0.02, "approach_gold", "负柱缩短"),
+        (-0.0003, -0.0005, "approach_gold", "负柱接近零"),
+    ],
+)
+def test_macd_near_zero_and_shrinking_do_not_predict_a_cross(prior, current, kind, label):
+    previous = _base_values(macd_dif=prior, macd_dea=0, macd_hist=prior)
+    row = classify_row(_base_values(macd_dif=current, macd_dea=0, macd_hist=current),
+                       pct_change=0.02, previous=previous)
+    assert row["macd"]["kind"] == kind
+    assert row["macd"]["label"] == label
+    if current > 0:
+        assert row["grade"] == "减仓"
+        assert row["grade_reason"] == "MACD" + label + "，未确认死叉"
+    else:
+        assert row["grade"] == "可入场"
+
+
 @pytest.mark.parametrize("previous_k", [54, 56], ids=["equal", "above"])
 def test_kdj_reasons_confirm_the_cross_with_both_previous_values(previous_k):
     row = classify_row(_base_values(kdj_k=40, kdj_d=55), pct_change=0.02,
@@ -131,6 +163,8 @@ def test_kdj_already_below_d_does_not_claim_a_new_cross():
     row = classify_row(_base_values(kdj_k=40, kdj_d=55), pct_change=0.02,
                        previous={"kdj_k": 40, "kdj_d": 54})
     assert row["kdj"]["death"] is False and row["kdj"]["kind"] == "healthy"
+    assert row["kdj"]["label"] == "K低于D"
+    assert "K<D" in row["kdj"]["note"]
     assert row["grade"] == "可入场"
     assert "死叉" not in row["grade_reason"]
 
@@ -162,7 +196,7 @@ def test_grade_view_does_not_write_holdings(db_session):
     after = HoldingService().list(db_session)
     assert payload["writes_holdings"] is False
     assert payload["research_only"] is True
-    assert payload["version"] == "signal-grade-v0.3.6-structure-weight"
+    assert payload["version"] == "signal-grade-v0.3.7-kdj-input-guard"
     assert before == after
     assert all(not row["actionable"] for row in payload["rows"])
     assert set(payload["groups"]) == set(GRADE_ORDER)

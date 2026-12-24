@@ -84,7 +84,7 @@ def _grade_and_reason(
     cfg: dict[str, Any],
 ) -> tuple[str, str]:
     j = kdj.get("j")
-    if j is None or ma["kind"] == "unknown" or macd["kind"] == "unknown" or volume["kind"] == "unknown":
+    if j is None or any(factor["kind"] == "unknown" for factor in (kdj, ma, macd, volume)):
         return "数据异常", GRADE_REASONS["数据异常"]
     rising_expand = pct_change is not None and pct_change > 0 and volume["kind"] == "expand"
     stall = volume["kind"] == "expand" and (pct_change is None or pct_change <= float(cfg["stall_return"]))
@@ -94,7 +94,7 @@ def _grade_and_reason(
         if kdj.get("death"):
             reasons.append(kdj["note"] if kdj.get("label") == KDJ_CROSS_UNCONFIRMED_LABEL else "KDJ死叉")
         if bearish_macd:
-            reasons.append("MACD死叉" if macd["kind"] == "death" else "MACD将死叉")
+            reasons.append("MACD死叉" if macd["kind"] == "death" else f"MACD{macd.get('label') or '正柱预警'}，未确认死叉")
         return "减仓", " · ".join(reasons)
     if kdj["kind"] in {"overbought", "high"} or stall:
         reasons = []

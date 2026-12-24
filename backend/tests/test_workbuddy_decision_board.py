@@ -86,13 +86,28 @@ def test_reference_legend_matches_company_thresholds() -> None:
     root = Path(__file__).parents[1] / "app" / "static"
     html = (root / "decision_board_workbuddy.html").read_text(encoding="utf-8")
     assert "放量≥1.15" in html
-    assert "平量0.9~1.15" in html
-    assert "缩量&lt;0.9" in html
-    assert "RSI≥70" in html
-    assert "J&gt;100" in html
-    assert "J 90~100" in html
-    assert "J 20~90" in html
+    assert "0.9&lt;平量&lt;1.15" in html
+    assert "缩量≤0.9" in html
+    assert "RSI≥70" in html and "RSI≤30" in html
+    assert "J≥100" in html and "J≤20" in html
+    assert "90≤J&lt;100" in html
+    assert "20&lt;J&lt;90" in html
     assert "conf≥60" in html
+
+
+def test_legend_boundaries_match_the_active_classifiers() -> None:
+    import json
+
+    from app.core.config import PROJECT_ROOT
+    from app.utils.indicator_state import classify_kdj, classify_rsi, classify_volume
+
+    cfg = json.loads((PROJECT_ROOT / "config/strategy.json").read_text(encoding="utf-8"))["signal_grade"]
+    for ratio, expected in [(0.9, "缩量"), (0.901, "平量"), (1.149, "平量"), (1.15, "放量")]:
+        assert classify_volume(ratio, cfg["volume_expand"], cfg["volume_contract"])["label"] == expected
+    for j, expected in [(20, "低位"), (20.1, "健康"), (89.9, "健康"), (90, "偏高"), (99.9, "偏高"), (100, "超买")]:
+        assert classify_kdj({"kdj_k": 55, "kdj_d": 50, "kdj_j": j}, None, cfg)["label"] == expected
+    for rsi, expected in [(30, "超卖"), (30.1, "偏弱"), (69.9, "正常偏强"), (70, "超买")]:
+        assert classify_rsi(rsi, cfg)["label"].startswith(expected)
 
 
 def test_reference_board_keeps_multi_user_session_auth():

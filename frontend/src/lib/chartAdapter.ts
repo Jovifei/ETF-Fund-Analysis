@@ -1,8 +1,13 @@
 /** Only projects server numbers: no financial formula is implemented in the browser. */
 import { init, dispose, registerIndicator, registerOverlay, ActionType, type Chart, type KLineData, type OverlayCreate } from 'klinecharts'
 import type { ChartBar, ChartData, ChanObservation, PriceBox, SupportLevel } from './types'
+import type { TradeSignal } from './tradeSignal'
 import { levelDirection, levelDirectionLabel, levelPrice } from './format'
 import { serverStudies, studyAvailable, volumeAvailable } from './chartStudies'
+// Match the chart's red-up / green-down convention. Conflicting evidence has no direction.
+const upColor = '#f3737c'
+const downColor = '#4dba90'
+type TradeMarker = { kind: TradeSignal['kind'] | 'conflict'; reason: string; warning: boolean }
 let registered = false
 const STUDY_GROUPS = ['PIVOT', 'MA', 'BOLL', 'ATR', 'FIB', 'DERIVED', 'MACD', 'KDJ', 'RSI', 'CHAN']
 export const nearestLevelGroup = 'NEAREST'
@@ -12,7 +17,7 @@ export function projectBars(bars: ChartBar[]): KLineData[] {
 }
 // Match the calendar date supplied by the server, never reinterpret an offset or
 // invent a candle for a missing trading day. Coordinates come from the bar itself.
-function candleDay(value: unknown): string | undefined {
+export function candleDay(value: unknown): string | undefined {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:[ T](?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/.test(value)) return undefined
   const day = value.slice(0, 10)
   const [year, month, date] = day.split('-').map(Number)
@@ -138,17 +143,18 @@ function register() {
 registerOverlay({ name: 'tradeSignalPoint', totalStep: 1, needDefaultPointFigure: false, needDefaultXAxisFigure: false, needDefaultYAxisFigure: false, createPointFigures: ({ coordinates, bounding, overlay }) => {
     if (!coordinates.length) return []
     const p = coordinates[0]
-    const extra = overlay.extendData as { kind: 'buy' | 'sell' | 'atr_warning'; reason: string }
-    const color = extra.kind === 'buy' ? '#3fb950' : extra.kind === 'sell' ? '#f85149' : '#d4a72c'
-    const marker = extra.kind === 'buy' ? '▲' : extra.kind === 'sell' ? '▼' : '◆'
-    const label = extra.kind === 'buy' ? '研究买点' : extra.kind === 'sell' ? '研究卖点' : '高波动'
-    const offset = extra.kind === 'sell' ? 14 : -16
+    const { kind, warning } = overlay.extendData as TradeMarker
+    const color = kind === 'buy' ? upColor : kind === 'sell' ? downColor : '#d4a72c'
+    const marker = kind === 'buy' ? '▲' : kind === 'sell' ? '▼' : kind === 'conflict' ? '◇' : '◆'
+    const title = { buy: '研究买点', sell: '研究卖点', conflict: '多空分歧', atr_warning: '高波动' }[kind]
+    const label = warning && kind !== 'atr_warning' ? title + ' ◆' : title
+    const offset = kind === 'buy' ? 14 : -14
     const clampY = (value: number) => Math.max(14, Math.min(value, bounding.height - 14))
-    const x = Math.max(30, Math.min(p.x, bounding.width - 30))
+    const x = p.x
     const y = clampY(p.y + offset)
     return [
       { type: 'text', attrs: { x, y, text: marker, align: 'center', baseline: 'middle' }, styles: { color, size: 12, backgroundColor: 'transparent', borderSize: 0 } },
-      { type: 'text', attrs: { x, y: clampY(y + (extra.kind === 'sell' ? 12 : -12)), text: label, align: 'center', baseline: 'middle' }, styles: { color, size: 10, backgroundColor: '#11181e', borderSize: 0 } },
+      { type: 'text', attrs: { x, y: clampY(y + offset), text: label, align: 'center', baseline: 'middle' }, styles: { color, size: 10, backgroundColor: '#11181e', borderSize: 0 } },
     ]
   } })
   registerOverlay({ name: 'tradeAnchorText', totalStep: 1, needDefaultPointFigure: false, needDefaultXAxisFigure: false, needDefaultYAxisFigure: false, createPointFigures: ({ coordinates, bounding, overlay }) => {
@@ -163,10 +169,10 @@ export class ChartAdapter {
   private data: ChartData
   private activeIndicators = new Set<string>()
   private listener: (event: { dataIndex?: number }) => void
-  constructor(private el: HTMLElement, data: ChartData, cost: number | null, onCursor: (bar: ChartBar | undefined) => void, selected: string[] = ["MA","MACD","KDJ","RSI","PIVOT"], signals: Array<{ date: string; kind: 'buy' | 'sell' | 'atr_warning'; reason: string }> = []) {
+  constructor(private el: HTMLElement, data: ChartData, cost: number | null, onCursor: (bar: ChartBar | undefined) => void, selected: string[] = ["MA","MACD","KDJ","RSI","PIVOT"], signals: TradeSignal[] = []) {
     register()
     this.data=data
-    const chart = init(el, { timezone: 'Asia/Shanghai', locale: 'zh-CN', styles: { grid: { horizontal: { color: '#242b32' }, vertical: { color: '#1b2228' } }, candle: { bar: { upColor: '#f3737c', downColor: '#4dba90', upBorderColor: '#f3737c', downBorderColor: '#4dba90', upWickColor: '#f3737c', downWickColor: '#4dba90' } }, xAxis: { tickText: { color: '#82919f' } }, yAxis: { tickText: { color: '#82919f' } }, separator: { color: '#2a3038' }, crosshair: { horizontal: { line: { color: '#71818e' } }, vertical: { line: { color: '#71818e' } } } } })
+    const chart = init(el, { timezone: 'Asia/Shanghai', locale: 'zh-CN', styles: { grid: { horizontal: { color: '#242b32' }, vertical: { color: '#1b2228' } }, candle: { bar: { upColor, downColor, upBorderColor: '#f3737c', downBorderColor: '#4dba90', upWickColor: '#f3737c', downWickColor: '#4dba90' } }, xAxis: { tickText: { color: '#82919f' } }, yAxis: { tickText: { color: '#82919f' } }, separator: { color: '#2a3038' }, crosshair: { horizontal: { line: { color: '#71818e' } }, vertical: { line: { color: '#71818e' } } } } })
     if (!chart) throw new Error('chart_initialization_failed')
     this.chart = chart
     chart.setPriceVolumePrecision(3, 0)
@@ -337,21 +343,36 @@ export class ChartAdapter {
   }
   range(bars: number) { this.chart.setBarSpace(Math.max(2, Math.min(30, (this.el.clientWidth - 65) / bars))); this.chart.scrollToRealTime(); }
   /** 在历史 K 线上叠加研究用买卖点/警示标注。仅日/周/月线；清除旧标注后重画。 */
-  tradeSignals(signals: Array<{ date: string; kind: 'buy' | 'sell' | 'atr_warning'; reason: string }>) {
+  tradeSignals(signals: TradeSignal[]) {
     this.chart.removeOverlay({ groupId: 'server_trade_signals' })
     if (!Array.isArray(signals) || !['1d', '1w', '1mo'].includes(this.data.interval)) return
-    const lastTime = projectBars(this.data.bars.slice(-1))[0]?.timestamp
-    if (!lastTime) return
+    // A date must identify exactly one candle. Never choose a close from a different day.
+    const candles = new Map<string, ChartBar | null>()
+    for (const bar of this.data.bars) {
+      const day = candleDay(bar.date)
+      if (day) candles.set(day, candles.has(day) ? null : bar)
+    }
+    const grouped = new Map<string, TradeSignal[]>()
     for (const sig of signals) {
       const day = candleDay(sig.date)
-      if (!day) continue
-      // 同日多根属歧义，不任选其一冒充满足证据（与 fractals() 同口径）。
-      const candles = this.data.bars.filter(b => candleDay(b.date) === day)
-      if (candles.length !== 1) continue
-      const ts = projectBars(candles)[0].timestamp
-      if (!Number.isFinite(ts)) continue
+      if (!day || !candles.get(day)) continue
+      const group = grouped.get(day) ?? []
+      group.push(sig)
+      grouped.set(day, group)
+    }
+    for (const [day, group] of grouped) {
+      const candle = candles.get(day)!
+      const ts = projectBars([candle])[0].timestamp
+      const kinds = new Set(group.map(sig => sig.kind))
+      const kind = kinds.has('buy') && kinds.has('sell') ? 'conflict'
+        : kinds.has('buy') ? 'buy' : kinds.has('sell') ? 'sell' : 'atr_warning'
+      const value = kind === 'buy' ? candle.low : candle.high
+      if (!Number.isFinite(ts) || !Number.isFinite(value)) continue
+      const extendData: TradeMarker = {
+        kind, warning: kinds.has('atr_warning'), reason: group.map(sig => sig.reason).join('；'),
+      }
       this.chart.createOverlay({ name: 'tradeSignalPoint', groupId: 'server_trade_signals', lock: true,
-        points: [{ timestamp: ts, value: candles[0].low }], extendData: { kind: sig.kind, reason: sig.reason } })
+        points: [{ timestamp: ts, value }], extendData })
     }
   }
   reset() { this.range(100) }
@@ -361,7 +382,7 @@ export class ChartAdapter {
     if (!score || typeof score.score !== 'number') return
     const last = projectBars(this.data.bars.slice(-1))[0]
     if (!last) return
-    const color = score.tier === '可加' ? '#3fb950' : score.tier === '可减' ? '#f85149' : '#d4a72c'
+    const color = score.tier === '可加' ? upColor : score.tier === '可减' ? downColor : '#d4a72c'
     // projectBars 展开的 KLineData 只有 close，没有 value 字段。
     this.chart.createOverlay({ name: 'priceLine', groupId: 'server_trade_anchor', lock: true,
       points: [{ timestamp: last.timestamp, value: last.close }],
