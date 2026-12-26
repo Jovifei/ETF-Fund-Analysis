@@ -25,7 +25,12 @@ def pool(monkeypatch):
     Base.metadata.create_all(engine)
     monkeypatch.setattr("app.services.settlement.settled_session", lambda *a, **k: TARGET_DAY)
     monkeypatch.setattr("app.providers.data_contract.history_issues", lambda *a, **k: {})
-    monkeypatch.setattr("app.providers.corporate_action_contract.research_history_rows", lambda rows, code: rows)
+    def research_rows(rows, code, *, effective_through=None):
+        if effective_through is not None:
+            assert rows and effective_through == rows[-1].trade_date
+        return rows
+
+    monkeypatch.setattr("app.providers.corporate_action_contract.research_history_rows", research_rows)
     with Session(engine) as db:
         instruments = [Instrument(ts_code=f"{510000+i:06}.SH", symbol=str(510000+i), name="synthetic", enabled=True)
                        for i in range(52)]

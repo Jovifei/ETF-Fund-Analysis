@@ -25,7 +25,31 @@ class TradingDayDecision:
 def _xshg_calendar() -> Any:
     import exchange_calendars as xcals
 
-    return xcals.get_calendar("XSHG")
+    calendar = xcals.get_calendar("XSHG")
+    if calendar.bound_max().year != 2026:
+        return calendar
+
+    # https://www.sse.com.cn/disclosure/announcement/general/c/c_20261223_10841920.shtml
+    # Extend only a complete 2026 calendar. Weekend closures already follow XSHG.
+    # Prefer the package's own calendar once it ships 2027. Do not register globally.
+    import pandas as pd
+    from exchange_calendars.exchange_calendar_xshg import XSHGExchangeCalendar
+
+    class XSHGThrough2027(XSHGExchangeCalendar):
+        notice_2027 = "SSE:XSHG:20261223-10841920"
+
+        @classmethod
+        def precomputed_holidays(cls):
+            closures = pd.DatetimeIndex([
+                "2027-01-01",
+                "2027-02-05", "2027-02-08", "2027-02-09", "2027-02-10", "2027-02-11", "2027-02-12",
+                "2027-04-05", "2027-05-03", "2027-05-04", "2027-05-05",
+                "2027-06-09", "2027-09-15",
+                "2027-10-01", "2027-10-04", "2027-10-05", "2027-10-06", "2027-10-07",
+            ])
+            return super().precomputed_holidays().union(closures)
+
+    return XSHGThrough2027(end="2027-12-31")
 
 
 class TradingCalendarService:
@@ -47,7 +71,8 @@ class TradingCalendarService:
                 day=day,
                 is_trade_day=bool(calendar.is_session(day.isoformat())),
                 verified=True,
-                source="exchange_calendars:XSHG",
+                source=(getattr(calendar, "notice_2027", "exchange_calendars:XSHG")
+                        if day.year == 2027 else "exchange_calendars:XSHG"),
             )
         except Exception as calendar_error:
             if self.provider is not None and callable(getattr(self.provider, "is_trade_day", None)):

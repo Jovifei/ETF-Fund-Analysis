@@ -27,6 +27,19 @@ const chartView=computed(()=>{
   return detail.generation == null || chart.generation === detail.generation ? chart : null
 })
 const chart={...chartQuery,data:chartView}
+const boardReference = computed(() => {
+  const detail = q.data.value
+  const row = detail?.decision
+  const current = chartView.value
+  if (!current || !detail?.indicator_as_of || !row || row.ts_code !== code.value
+      || current.generation !== detail.generation
+      || detail.daily_as_of !== detail.indicator_as_of
+      || !detail.chart_series_id || detail.chart_series_id !== current.series_id
+      || !detail.indicator_input_hash || detail.indicator_input_hash !== current.input_hash
+      || detail.indicator_basis === 'intraday_provisional_research'
+      || (row.grade_final != null && row.grade_final !== row.grade)) return null
+  return { ts_code: row.ts_code, grade: row.grade, as_of: detail.indicator_as_of }
+})
 useVisibleRefresh(()=>q.refresh())
 const chartPeriods=computed(()=>[{id:'1d',name:'日 K'},{id:'1w',name:'周 K'},{id:'1mo',name:'月 K'},{id:'30m',name:'30 分钟'},{id:'60m',name:'小时 K'}].filter(p=>q.data.value?.research_source!=='local_bundle'||['1d','1w','1mo'].includes(p.id)))
 const chartBasis = ref<'raw' | 'research'>('raw')
@@ -96,7 +109,7 @@ const supportLevelContext = computed(() => {
   <button :class="{active:tab==='ai'}" @click="tab='ai'">🤖 AI 研究与证据</button>
 </div>
 <template v-if="tab==='chart'">
-  <div class="card"><div class="card-header"><div><h2>K 线与技术指标</h2><p>默认显示当前图表口径的最近支撑线和压力线，价位可能早于最后报价。</p></div></div><HistoryLoader :code="code" :read-only="q.data.value.research_source==='local_bundle'" @updated="q.reload();chart.reload()"/><div v-if="!chart.data.value?.available" class="toolbar" aria-label="切换K线周期"><button class="button" v-for="p in chartPeriods" :key="p.id" @click="interval=p.id">{{p.name}}</button></div><PageState :loading="chart.loading.value" :error="chart.error.value" :empty="!chart.data.value?.available" title="该周期暂无合格数据" :description="chart.data.value?.reason??'日线不会冒充分钟线；请检查数据同步状态。'" @retry="chart.reload"><EtfChart v-if="chart.data.value?.available" :key="code + ':' + interval" :data="chart.data.value" focus-nearest-levels @basis="chartBasis=$event" :cost="q.data.value.holding?.cost_price" :trade-structure="q.data.value.decision?.structure_v1 ?? null" :allow-minutes="q.data.value.research_source!=='local_bundle'" @period="interval=$event"/></PageState></div>
+  <div class="card"><div class="card-header"><div><h2>K 线与技术指标</h2><p>默认显示当前图表口径的最近支撑线和压力线，价位可能早于最后报价。</p></div></div><HistoryLoader :code="code" :read-only="q.data.value.research_source==='local_bundle'" @updated="q.reload();chart.reload()"/><div v-if="!chart.data.value?.available" class="toolbar" aria-label="切换K线周期"><button class="button" v-for="p in chartPeriods" :key="p.id" @click="interval=p.id">{{p.name}}</button></div><PageState :loading="chart.loading.value" :error="chart.error.value" :empty="!chart.data.value?.available" title="该周期暂无合格数据" :description="chart.data.value?.reason??'日线不会冒充分钟线；请检查数据同步状态。'" @retry="chart.reload"><EtfChart v-if="chart.data.value?.available" :key="code + ':' + interval" :data="chart.data.value" focus-nearest-levels @basis="chartBasis=$event" :cost="q.data.value.holding?.cost_price" :trade-structure="q.data.value.decision?.structure_v1 ?? null" :board-reference="boardReference" :allow-minutes="q.data.value.research_source!=='local_bundle'" @period="interval=$event"/></PageState></div>
   <div v-if="chart.data.value?.core_snapshot_match===false||chart.data.value?.history_truncated" class="notice warning-notice">图表历史与最新指标快照未完全对齐或历史已截断，请核对数据版本；不能把它当作决策快照的精确历史回放。</div>
   <div v-if="chart.data.value?.history_issue||chart.data.value?.qualification==='mock'" class="notice warning-notice">{{chart.data.value?.history_issue?`价格连续性/单位问题：${chart.data.value.history_issue}`:'图表来源为 Mock'}}。未用于操作级信号。</div><div v-if="chart.data.value?.indicator_note" class="notice" role="status">{{chart.data.value.indicator_note}}</div><div v-if="q.data.value.holding&&!chart.data.value?.cost_overlay_allowed" class="notice">当前价格基准不允许直接叠加持仓成本线，避免复权口径混淆。</div>
   <div class="card"><div class="card-header"><div><h2>指标快照数值</h2><p>{{q.data.value.indicator_version}} · {{q.data.value.indicator_as_of}} · 不由 AI 计算</p></div></div><div class="card-body"><IndicatorReadings :readings="chart.data.value?.studies?.readings??[]"/></div></div>

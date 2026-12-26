@@ -134,6 +134,7 @@ def classify_row(
     pct_change: float | None,
     previous: dict[str, Any] | None = None,
     cfg: dict[str, Any] | None = None,
+    require_confirmed_prior: bool = False,
 ) -> dict[str, Any]:
     cfg = cfg or {}
     volume = classify_volume(_f(values, "volume_ratio"), float(cfg.get("volume_expand", 1.35)), float(cfg.get("volume_contract", 0.85)))
@@ -161,6 +162,11 @@ def classify_row(
         "j_add_cap": cfg.get("j_add_cap", 90),
         "stall_return": cfg.get("stall_return", 0.002),
     })
+    if require_confirmed_prior:
+        from app.utils.indicator_history import has_comparison
+        if not has_comparison(previous):
+            grade = "数据异常"
+            grade_reason = "前一交易日的同口径指标未确认，停止分级"
     return {
         "volume": volume,
         "ma": ma,
@@ -297,6 +303,9 @@ class SignalGradeService:
         ).all()
         latest_indicators = self._latest_indicators(db, as_of=reference)
         previous_indicators = self._previous_indicators(db, latest_indicators)
+        from app.services.settlement import settled_session
+        # An explicitly stale historical display is not a new settlement.
+        current_day = settled_session(self.settings, reference) if self.settings.market_provider != "mock" else None
         latest_quotes = self._latest_quotes(db, as_of=reference)
         latest_scales = self._latest_share_scales(db, as_of=reference)
         latest_forecasts = self._latest_horizon_forecasts(db, 1, as_of=reference)
@@ -314,7 +323,11 @@ class SignalGradeService:
                 observation = observed_returns(db, self.settings, instrument.id, None, reference)
                 pct = observation["value"] if observation["as_of_date"] == research_input.base["target_trade_date"] else None
             previous = previous_indicators.get(instrument.id)
-            row = classify_row(values, pct_change=pct, previous=previous, cfg=self.config)
+            row = classify_row(
+                values, pct_change=pct, previous=previous, cfg=self.config,
+                require_confirmed_prior=(research_input is not None or
+                                         (indicator is not None and indicator.as_of_date == current_day)),
+            )
             forecast = latest_forecasts.get(instrument.id)
             classified.append({
                 "ts_code": instrument.ts_code,

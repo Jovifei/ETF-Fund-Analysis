@@ -38,7 +38,7 @@ async function openDetail(pageStateStub = true, path = '/etf/510300.SH') {
   const stubs = {
     PageState: pageStateStub ? { template: '<div><slot /></div>' } : false,
     Badge: true, FavoriteButton: true,
-    EtfChart: { props: ['data', 'tradeStructure', 'tradeScore'], template: '<div data-testid="chart-as-of" :data-structure="tradeStructure?.wyckoff_score ?? \'\'" :data-score="tradeScore?.score ?? \'\'">{{data.as_of}}</div>' },
+    EtfChart: { props: ['data', 'tradeStructure', 'tradeScore', 'boardReference'], template: '<div data-testid="chart-as-of" :data-board="boardReference?.grade" :data-structure="tradeStructure?.wyckoff_score ?? \'\'" :data-score="tradeScore?.score ?? \'\'">{{data.as_of}}</div>' },
     HistoryLoader: true, IndicatorReadings: true, OutlookPanel: true, ResearchPanel: true,
   }
   const wrapper = mount(Detail, {
@@ -71,6 +71,25 @@ afterEach(() => {
 })
 
 describe('detail data refresh lifecycle', () => {
+  it.each([
+    ['完整同批次', {}, '减仓'],
+    ['缺少详情批次', { generation: undefined }, null],
+    ['评级冲突', { decision: { ts_code: '510300.SH', grade: '减仓', grade_final: '可入场' } }, null],
+    ['输入冲突', { indicator_input_hash: 'newer' }, null],
+    ['序列冲突', { chart_series_id: 'other' }, null],
+    ['盘中预估', { indicator_basis: 'intraday_provisional_research' }, null],
+    ['日期冲突', { daily_as_of: '2026-09-22' }, null],
+    ['不同标的', { decision: { ts_code: '512480.SH', grade: '减仓' } }, null],
+  ] as const)('passes only the aligned board reference to the chart (%s)', async (_, extra, expected) => {
+    vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
+      ? { ...chart, generation: 42 }
+      : { ...detail, generation: 42, indicator_as_of: '2026-09-23', daily_as_of: '2026-09-23',
+          indicator_input_hash: chart.input_hash, chart_series_id: chart.series_id,
+          decision: { ts_code: '510300.SH', grade: '减仓' }, ...extra })
+    const wrapper = await openDetail()
+    expect(wrapper.get('[data-testid="chart-as-of"]').attributes('data-board') ?? null).toBe(expected)
+  })
+
   it('presents price and key levels before detailed research explanations', async () => {
     const wrapper = await openDetail()
     const values = wrapper.get('[data-testid="detail-result-cards"]')
