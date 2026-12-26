@@ -28,6 +28,8 @@ export const availabilityReasonLabels: Record<string, string> = {
   feature_or_sample_shortage: '预测特征或样本不足。',
   history_too_short: '预测历史样本不足。',
   forecast_values_unavailable: '预测快照没有可读数值。',
+  insufficient_independent_windows: '相似样本的后续行情重叠，独立区间不足。',
+  not_enough_neighbors: '可比较的历史样本不足。',
   feature_shortage: '预测特征不足。',
   price_only_research: '仅价格研究，量额资格尚未满足。',
   support_resistance_overlay_blocked: '已有结构证据，当前叠加受限。',

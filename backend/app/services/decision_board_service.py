@@ -45,7 +45,7 @@ from app.services.support_resistance_service import SupportResistanceService
 from app.services.trading_calendar_service import TradingCalendarService
 from app.workspace.refresh_policy import lunch_close_quote_fresh
 from app.utils.numbers import finite_or_none
-from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
+from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS, forecast_evidence
 from app.research.structure_decision import DECISION_VERSION, apply_structure_decision
 from app.research.structure_shadow import compute_structure_shadow
 from app.research.structure_v1 import resolve_structure_v1
@@ -1154,6 +1154,8 @@ class DecisionBoardService:
 
     @staticmethod
     def _forecast_payload(row) -> dict:
+        expected = finite_or_none(row.expected_return) if row is not None else None
+        p_up = finite_or_none(row.p_up) if row is not None else None
         return {
             "source": "persisted_forecast_snapshot" if row is not None else "unavailable",
             "model_version": row.model_version if row is not None else None,
@@ -1162,18 +1164,14 @@ class DecisionBoardService:
             "input_hash": row.input_hash if row is not None else None,
             "feature_basis": "settled_daily_bars" if row is not None else "unavailable",
             "intraday_provisional_used": False,
-            "expected_return": finite_or_none(row.expected_return) if row is not None else None,
+            "expected_return": expected,
             "q10": finite_or_none(row.q10) if row is not None else None,
             "q50": finite_or_none(row.q50) if row is not None else None,
             "q90": finite_or_none(row.q90) if row is not None else None,
-            "p_up": finite_or_none(row.p_up) if row is not None else None,
+            "p_up": p_up,
             "sample_count": row.sample_count if row is not None else None,
-            "unavailable_reason": (
-                "forecast_snapshot_missing" if row is None
-                else ((row.diagnostics_json or {}).get("reason") or "forecast_value_missing")
-                if finite_or_none(row.expected_return) is None or finite_or_none(row.p_up) is None
-                else None
-            ),
+            "unavailable_reason": None,
+            **forecast_evidence(row, available=expected is not None and p_up is not None),
             "confidence": finite_or_none(row.confidence) if row is not None else None,
             "calibration_status": row.calibration_status if row is not None else "not_calibrated",
             "as_of_date": row.as_of_date.isoformat() if row is not None else None,

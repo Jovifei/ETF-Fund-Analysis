@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 
+from app.utils.horizons import forecast_shortage
+
 
 DETAIL_AVAILABILITY_VERSION = "detail-availability-v1"
 
@@ -67,9 +69,8 @@ def forecast_availability(snapshot, reasons, *, history_issue=None):
         return _module("blocked", history_issue or reasons[0])
     if snapshot is None:
         return _module("unavailable", "forecast_not_generated")
-    diagnostics = snapshot.diagnostics_json or {}
-    reason = diagnostics.get("reason") if isinstance(diagnostics, dict) else None
-    if reason in {"feature_shortage", "feature_or_sample_shortage", "history_too_short"}:
+    reason = forecast_shortage(snapshot.diagnostics_json)
+    if reason:
         return _module("unavailable", reason)
     if not any(getattr(snapshot, name, None) is not None for name in ("p_up", "expected_return", "q10", "q50", "q90")):
         return _module("unavailable", "forecast_values_unavailable")

@@ -173,7 +173,8 @@ test('snapshot detail renders all forecast horizons while emphasizing the select
       20: { horizon: 20, expected_return: 0.01, p_up: 0.6, q10: -0.04, q50: 0.01, q90: 0.06, confidence: 34, calibration_status: 'not_calibrated' },
     },
   });
-  for (const marker of ['明日预测', '3日预测', '7日预测', '一个月预测', '3个月预测', '预测涨幅', '上涨概率', 'q10/q50/q90', '置信度', 'not_calibrated', '研究情景 · 非实际结果']) assert.match(html, new RegExp(marker));
+  for (const marker of ['明日预测', '3日预测', '7日预测', '一个月预测', '3个月预测', '预测涨幅', '历史相似样本上涨频率', 'q10/q50/q90', '置信度', 'not_calibrated', '研究情景 · 非实际结果']) assert.match(html, new RegExp(marker));
+  assert.doesNotMatch(html, /上涨概率/);
   assert.match(html, /detail-forecast-card--selected[\s\S]*7日预测/);
   assert.equal((html.match(/<article class="detail-forecast-card(?: |")/g) || []).length, 5);
   assert.match(html, /3个月预测[\s\S]*当前未提供/);  // 60-day absent -> honest placeholder, not interpolated

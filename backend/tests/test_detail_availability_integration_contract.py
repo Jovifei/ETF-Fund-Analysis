@@ -41,3 +41,15 @@ def test_sr_history_guard_and_unknown_overlay_are_closed():
     from app.workspace.detail_availability import build_detail_availability
     assert build_detail_availability({}, chart={"history_issue": "invalid_ohlc"})["modules"]["support_resistance"]["reason_code"] == "invalid_ohlc"
     assert build_detail_availability({}, support_resistance={"levels": []})["modules"]["support_resistance"]["status"] == "blocked"
+
+
+def test_independent_window_shortage_does_not_bypass_detail_time_guards():
+    from types import SimpleNamespace
+    from app.workspace.detail_availability import forecast_availability
+    signal = SimpleNamespace(diagnostics_json={"reason": "insufficient_independent_windows"})
+    assert forecast_availability(signal, []) == {"status": "unavailable", "reason_code": "insufficient_independent_windows"}
+    assert forecast_availability(signal, [], history_issue="invalid_ohlc")["reason_code"] == "invalid_ohlc"
+    assert forecast_availability(signal, ["future_snapshot"])["reason_code"] == "future_snapshot"
+    for value in (["invalid"], {"untrusted": True}, "untrusted_text"):
+        signal.diagnostics_json = {"reason": value}
+        assert forecast_availability(signal, [])["reason_code"] == "forecast_values_unavailable"

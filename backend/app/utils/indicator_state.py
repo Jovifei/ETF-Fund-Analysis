@@ -165,9 +165,9 @@ def classify_kdj(values: dict[str, Any], previous: dict[str, Any] | None, cfg: d
     elif j >= float(cfg["j_overbought"]):
         kind, label, note = "overbought", "超买", "短期过热 · 回调风险"
     elif j >= float(cfg["j_high"]):
-        kind, label, note = "high", "偏高", "动能偏弱 · 谨慎追高"
+        kind, label, note = "high", "偏高", "J 值偏高，单凭位置无法判断动能方向"
     elif j <= float(cfg["j_low"]):
-        kind, label, note = "low", "低位", "超卖 · 反弹概率升高"
+        kind, label, note = "low", "低位", "J 值偏低，反弹尚需确认"
     elif k < d:
         # Keep the existing grade bucket, but do not claim a crossover or a bullish position.
         kind, label, note = "healthy", "K低于D", "K<D，当前未确认新下穿"

@@ -13,6 +13,7 @@ import IndicatorReadings from '../components/IndicatorReadings.vue'
 import AvailabilityMatrix from '../components/AvailabilityMatrix.vue'
 import { availabilityReason } from '../lib/availability'
 import {withGeneration} from '../lib/generation'
+import ForecastCards from '../components/ForecastCards.vue'
 const EtfChart = defineAsyncComponent(() => import('../components/EtfChart.vue'))
 const OutlookPanel = defineAsyncComponent(() => import('../components/OutlookPanel.vue'))
 const ResearchPanel = defineAsyncComponent(() => import('../components/ResearchPanel.vue'))
@@ -87,7 +88,7 @@ const supportLevelContext = computed(() => {
 <template><div v-if="typeof route.query.generation==='string'" class="toolbar"><span class="small-note">当前查看固定批次；批次过期或已回收时可主动读取最新数据。</span><RouterLink class="button" data-testid="read-latest-generation" :to="latestLocation">读取最新批次</RouterLink></div><PageState :loading="q.loading.value&&!q.data.value" :error="q.data.value?'':q.error.value" :empty="!q.data.value" @retry="q.reload"><template v-if="q.data.value"><div v-if="q.error.value" class="notice warning-notice" role="status">详情刷新失败，下面保留上次成功读取的数据：{{q.error.value}}</div><div class="page-heading"><div><p class="eyebrow">{{q.data.value.instrument.kind}} / {{code}} / {{q.data.value.instrument.theme_l1}}</p><h1>{{q.data.value.instrument.name}} <span class="grade" :data-grade="q.data.value.decision?.grade">{{q.data.value.decision?.grade??'研究决策未生成'}}</span></h1><div data-testid="detail-research-summary">
   <p v-if="decisionExplanation?.primary_basis || q.data.value.decision?.grade_reason">{{decisionExplanation?.primary_basis || q.data.value.decision?.grade_reason}}</p>
   <p>指标截至 {{q.data.value.indicator_as_of??'未知'}}</p>
-</div></div><div class="heading-actions"><FavoriteButton :code="code"/><RouterLink class="button" :to="{path:'/holdings',query:{code}}">录入持仓</RouterLink><button class="button primary" @click="tab='ai'">AI 研究</button></div></div><div v-if="q.data.value.instrument.enabled===false" class="notice" role="status">{{reasonLabel(q.data.value.availability?.instrument.reason_code)}}</div><div v-if="q.data.value.quote.is_mock||q.data.value.quote.status==='mock'" class="notice warning-notice" role="status">演示/Mock 报价，不可操作。</div>
+</div></div><div class="heading-actions"><FavoriteButton :code="code"/><RouterLink class="button" :to="{path:'/holdings',query:{code}}">录入持仓</RouterLink><button class="button primary" @click="tab='ai'">AI 研究</button></div></div><div v-if="q.data.value.instrument.enabled===false" class="notice" role="status">{{reasonLabel(q.data.value.availability?.instrument?.reason_code)}}</div><div v-if="q.data.value.quote.is_mock||q.data.value.quote.status==='mock'" class="notice warning-notice" role="status">演示/Mock 报价，不可操作。</div>
  <p v-if="q.data.value.is_stale" class="notice warning-notice" data-testid="local-bundle-status" role="status">当前为历史数据，仅供回看。</p>
 <div class="cards detail-result-cards" data-testid="detail-result-cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>{{stamp(q.data.value.quote.source_time)}} · {{q.data.value.quote.source??'无报价'}}</small></article><article class="stat-card"><div class="label">支撑带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{String(entry.position??'unknown')}}</small><small>{{supportLevelContext}}</small></article><article class="stat-card"><div class="label">压力带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small><small>{{supportLevelContext}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small>持仓盈亏 <span :class="direction(q.data.value.holding?.pnl_ratio)">{{pct(q.data.value.holding?.pnl_ratio)}}</span> · 未录入不估算</small></article></div>
   <details class="detail-meta-toggle">
@@ -97,12 +98,12 @@ const supportLevelContext = computed(() => {
     </summary>
     <p class="small-note" data-testid="detail-freshness">决策快照 {{stamp(q.data.value.decision_time)}} · 报价源时间 {{q.data.value.quote.source_time??'未知'}} · 抓取 {{q.data.value.quote.fetched_at??'未知'}} · 指标截至 {{q.data.value.indicator_as_of??'未知'}} · 快照 {{q.data.value.snapshot_id??'未生成'}} · 详情读取 {{q.data.value.read_as_of??'未知'}} · K线源日期 {{chart.data.value?.source_as_of??'未知'}} · K线读取 {{chart.data.value?.as_of??'未知'}} · 计算完成 {{chart.data.value?.computed_at??'未知'}} · 显示口径 {{chart.data.value?.display_price_basis??'未知'}} · 研究口径 {{chart.data.value?.research_price_basis??'未知'}} · 指标口径 {{chart.data.value?.indicator_basis??'未知'}} · 输入 {{chart.data.value?.input_hash??'未知'}} · 序列 {{chart.data.value?.series_id??'未知'}}</p>
   </details>
-  <section v-if="decisionExplanation" class="card" data-testid="decision-explanation"><div class="card-header"><h2>研究决策说明</h2></div><div class="card-body"><p><strong>当前结论：</strong>{{decisionExplanation.conclusion??'研究决策未生成'}}</p><p><strong>依据：</strong>{{decisionExplanation.primary_basis??reasonLabel(q.data.value.availability?.decision.reason_code)}}</p><p><strong>与上次：</strong>{{decisionDeltaText()}}</p><p><strong>数据限制：</strong>{{evidenceCaveatText()}}</p><small>计算截止 {{stamp(decisionExplanation.computed_at)}} · actionable=false</small></div></section>
+  <section v-if="decisionExplanation" class="card" data-testid="decision-explanation"><div class="card-header"><h2>研究决策说明</h2></div><div class="card-body"><p><strong>当前结论：</strong>{{decisionExplanation.conclusion??'研究决策未生成'}}</p><p><strong>依据：</strong>{{decisionExplanation.primary_basis??reasonLabel(q.data.value.availability?.decision?.reason_code)}}</p><p><strong>与上次：</strong>{{decisionDeltaText()}}</p><p><strong>数据限制：</strong>{{evidenceCaveatText()}}</p><small>计算截止 {{stamp(decisionExplanation.computed_at)}} · actionable=false</small></div></section>
   <AvailabilityMatrix :availability="q.data.value.availability" />
   <div v-if="q.data.value.history_issue" class="notice warning-notice" role="status">历史资格阻断：{{q.data.value.history_issue}}。原始 K 线未改写。</div>
 <div v-if="['stale','degraded','unverified','historical_close'].includes(String(q.data.value.quote.status))" class="notice" role="status">报价状态 {{q.data.value.quote.status}}，不是实时可操作行情。</div>
-<div v-if="q.data.value.availability?.history.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.history.reason_code)}}</div>
-<div v-if="q.data.value.availability?.forecasts.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.forecasts.reason_code)}}</div>
+<div v-if="q.data.value.availability?.history?.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.history.reason_code)}}</div>
+<div v-if="q.data.value.availability?.forecasts?.status==='unavailable'" class="notice" role="status">{{reasonLabel(q.data.value.availability.forecasts.reason_code)}}</div>
 <div class="section-tabs" aria-label="详情内容分栏">
   <button :class="{active:tab==='chart'}" @click="tab='chart'">📈 技术图表与指标</button>
   <button :class="{active:tab==='forecast'}" @click="tab='forecast'">🎯 未来情景预测</button>
@@ -115,7 +116,11 @@ const supportLevelContext = computed(() => {
   <div class="card"><div class="card-header"><div><h2>指标快照数值</h2><p>{{q.data.value.indicator_version}} · {{q.data.value.indicator_as_of}} · 不由 AI 计算</p></div></div><div class="card-body"><IndicatorReadings :readings="chart.data.value?.studies?.readings??[]"/></div></div>
 </template>
 <template v-else-if="tab==='forecast'">
-  <div class="card"><div class="card-header"><div><h2>未来研究情景</h2><p>预测与真实 K 线分离；区间不代表承诺，历史频率不等于校准概率。</p></div></div><div class="card-body"><OutlookPanel :code="code" :forecasts="q.data.value.forecasts"/></div></div>
+  <div class="card"><div class="card-header"><div><h2>未来研究情景</h2><p>预测与真实 K 线分离；区间不代表承诺，历史频率不等于校准概率。</p></div></div><div class="card-body"><template v-if="q.data.value.research_source === 'local_bundle'">
+    <p class="small-note">本地计算，同一批次内的研究结果。各期限的样本分别核验。</p>
+    <ForecastCards :forecasts="q.data.value.forecasts ?? {}"/>
+  </template>
+  <OutlookPanel v-else :code="code" :forecasts="q.data.value.forecasts"/></div></div>
 </template>
 <ResearchPanel v-else :code="code"/></template></PageState></template>
 <style scoped>

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from sqlalchemy import select
@@ -110,16 +110,26 @@ class SignalService:
         return signal_forecast_score_weights(self.strategy)
 
     def _news_theme_score(self, db: Session, instrument: Instrument, now: datetime) -> tuple[float, list[str]]:
-        cutoff = now - timedelta(hours=72)
+        # SQLite stores local publication times and UTC capture times without offsets.
+        now = now.replace(tzinfo=self.settings.timezone) if now.tzinfo is None else now.astimezone(self.settings.timezone)
         rows = db.scalars(
-            select(NewsItem).where(NewsItem.published_at >= cutoff).order_by(NewsItem.published_at.desc())
+            select(NewsItem)
+            .where(
+                NewsItem.published_at.between(now - timedelta(hours=72), now),
+                NewsItem.fetched_at <= now.astimezone(UTC),
+            )
+            .order_by(NewsItem.published_at.desc(), NewsItem.id.desc())
         ).all()
         themes = {value for value in (instrument.theme_l1, instrument.theme_l2) if value}
         impacts: list[float] = []
         evidence: list[str] = []
         for row in rows:
+            affected_themes = row.affected_themes_json
+            if not isinstance(affected_themes, list):
+                continue
             matched = any(
-                any(theme in affected or affected in theme for affected in row.affected_themes_json)
+                theme in affected or affected in theme
+                for affected in affected_themes if isinstance(affected, str) and affected.strip()
                 for theme in themes
             )
             if not matched:

@@ -649,3 +649,30 @@ def test_llm_compatibility_facade_uses_verified_input_and_preserves_ownership(mo
     internally_owned = OpenAICompatibleClient(_enabled_settings())
     internally_owned.close()
     assert owned.close_calls == 1
+
+
+def test_revised_news_cannot_inherit_an_older_capture_time(db_session):
+    from dataclasses import replace
+
+    initial = replace(_record("corrected-evidence"), summary=None)
+    provider = FakeProvider(initial)
+    service = NewsService(provider, _settings())
+    service.refresh(db_session)
+    row = db_session.scalar(select(NewsItem).where(NewsItem.source_id == initial.source_id))
+    assert row is not None
+    db_session.refresh(row)
+    assert row.published_at.replace(tzinfo=None) == initial.published_at.astimezone(
+        service.settings.timezone
+    ).replace(tzinfo=None)
+    old_capture = datetime.now(UTC) - timedelta(hours=1)
+    row.fetched_at = old_capture
+    db_session.flush()
+    provider.records = [replace(initial, summary="")]
+    service.refresh(db_session)
+    db_session.refresh(row)
+    assert row.fetched_at.replace(tzinfo=UTC) == old_capture
+    cutoff = datetime.now(UTC)
+    provider.records = [replace(initial, title="科技行业增长数据修订")]
+    service.refresh(db_session)
+    db_session.refresh(row)
+    assert row.fetched_at.replace(tzinfo=UTC) >= cutoff
