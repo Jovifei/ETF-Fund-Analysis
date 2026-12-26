@@ -307,3 +307,41 @@ def test_signed_timeout_never_falls_back_or_changes_the_first_acceptance(env, mo
     monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "gzip")
     assert upload_bundle_auto(url, value, opener=env.opener)["status"] == "already_accepted"
     assert latest.read_bytes() == original
+
+
+@pytest.mark.parametrize("fmt", ["identity", "gzip", "xz"])
+def test_single_request_enforces_protocol_ceiling_over_server_settings(fmt):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.workspace.shadow_api import _decode_single
+    from app.workspace.shadow_chunks import CHUNK_MAX_DECODED_BYTES
+    import gzip
+    import lzma
+
+    encode = {"identity": lambda data: data, "gzip": gzip.compress, "xz": lzma.compress}[fmt]
+    cap = CHUNK_MAX_DECODED_BYTES
+    settings = SimpleNamespace(shadow_sync_max_request_bytes=2 * cap, local_display_v2_max_decompressed_bytes=2 * cap)
+    assert len(_decode_single(encode(b"x" * cap), fmt, settings)) == cap
+    with pytest.raises(HTTPException) as exc:
+        _decode_single(encode(b"x" * (cap + 1)), fmt, settings)
+    assert exc.value.status_code == 413
+
+
+def test_chunk_upload_shares_one_budget_including_commit(env, monkeypatch):
+    from app.workspace import shadow_client
+
+    now = [0.0]
+    monkeypatch.setattr(shadow_client, "monotonic", lambda: now[0], raising=False)
+    budgets = []
+
+    def slow(request, **kwargs):
+        budgets.append(kwargs["timeout"])
+        result = env.opener(request, **kwargs)
+        now[0] += 31
+        return result
+
+    with pytest.raises(TimeoutError):
+        shadow_client.upload_bundle_auto("https://etf.example/api/shadow/sync", _bundle(),
+                                         opener=slow, chunk_size=CHUNK)
+    assert budgets == [60, 29]
+    assert not any(p.endswith("/commit") for p, _ in env.sent)

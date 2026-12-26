@@ -41,7 +41,8 @@ def _plan():
 @pytest.mark.parametrize("phase,change", [
     ("before", ""), ("after", ""), ("after", "worker_file"), ("before", "wrong_id"),
     ("after", "swapped"), ("after", "writable"), ("before", "missing_config"),
-    ("after", "wrong_project"), ("before", "unknown"),
+    ("after", "wrong_project"), ("before", "unknown"), ("after", "extra_replica"),
+    ("before", "late_replica"), ("before", "changed_contents"), ("after", "conflict"),
 ])
 def test_three_roles_must_match_the_selected_phase(monkeypatch, phase, change):
     plan = _plan()
@@ -66,19 +67,28 @@ def test_three_roles_must_match_the_selected_phase(monkeypatch, phase, change):
             fields[3] = "4" * 64
         if role == "scheduler" and change == "writable":
             fields.remove("readonly")
-        if role == "scheduler" and change == "unknown":
-            fields.append("extra")
+        if role == "scheduler" and change in ("unknown", "conflict"):
+            fields.append(change)
         return fields
 
     def registry_hash(container):
+        if change == "changed_contents" and container in seen:
+            return "e" * 64
         seen.append(container)
         return "e" * 64 if container == ids["worker"] and change == "worker_file" else "d" * 64
+
+    def running(project):
+        assert project == "demo"
+        extra = change == "extra_replica" or (change == "late_replica" and seen)
+        return sorted([*ids.items(), *([("worker", "7" * 64)] if extra else [])])
+
+    monkeypatch.setattr(guard, "running_roles", running, raising=False)
 
     monkeypatch.setattr(guard, "inspect", inspect)
     monkeypatch.setattr(guard, "registry_hash", registry_hash)
     assert guard.producers_ok("demo", phase, plan) is (not change)
     if not change:
-        assert set(seen) == set(ids.values())
+        assert set(seen) == set(ids.values()) and len(seen) == 6
 
 
 @pytest.mark.parametrize("change", ["status", "registry_sha256", "rollback", "target", "phase"])
@@ -88,3 +98,57 @@ def test_invalid_plan_never_calls_docker(monkeypatch, change):
         plan[change] = "untrusted"
     monkeypatch.setattr(guard, "inspect", lambda *args: pytest.fail("invalid plan used"))
     assert not guard.producers_ok("demo", None if change == "phase" else "before", plan)
+
+
+def test_execution_revalidates_both_identities_plan_digest_and_duplicate_keys(tmp_path):
+    import hashlib
+    import json
+    from app.workspace.bundle_identity import DEFAULT_REGISTRY
+
+    raw = DEFAULT_REGISTRY.read_bytes()
+    path = tmp_path / "reviewed.json"
+    path.write_bytes(raw)
+    target, rollback = json.loads(raw)["identities"][-2:]
+    plan = {"status": "registry_matched", "registry_sha256": hashlib.sha256(raw).hexdigest(),
+            "target": [target["code_sha"], target["config_hash"]],
+            "rollback": [rollback["code_sha"], rollback["config_hash"]]}
+    data = json.dumps(plan).encode()
+    pin = hashlib.sha256(data).hexdigest()
+    assert guard.checked_plan(data, pin, path) == plan
+    for supplied_pin, registry in ((pin, None), (None, path)):
+        with pytest.raises(ValueError):
+            guard.checked_plan(data, supplied_pin, registry)
+    for wrong in ("target", "rollback", "registry_sha256"):
+        changed = {**plan, wrong: "f" * 64 if wrong == "registry_sha256" else ["a" * 40, "b" * 64]}
+        bad = json.dumps(changed).encode()
+        with pytest.raises(ValueError):
+            guard.checked_plan(bad, hashlib.sha256(bad).hexdigest(), path)
+    duplicate = b'{"status":"fake",' + data[1:]
+    with pytest.raises(ValueError):
+        guard.checked_plan(duplicate, hashlib.sha256(duplicate).hexdigest(), path)
+    switched = json.dumps({**plan, "target": plan["rollback"], "rollback": plan["target"]}).encode()
+    with pytest.raises(ValueError):
+        guard.checked_plan(switched, pin, path)
+    path.write_bytes(raw + b"\n")
+    with pytest.raises(ValueError):
+        guard.checked_plan(data, pin, path)
+
+
+def test_running_roles_uses_only_project_service_labels(monkeypatch):
+    from types import SimpleNamespace
+
+    def docker(args, **kwargs):
+        assert "label=com.docker.compose.project=demo" in args
+        assert "--no-trunc" in args and "--all" not in args
+        return SimpleNamespace(stdout=b"api|a\nworker|b\nworker|c\nscheduler|s\ndb|d\n")
+
+    monkeypatch.setattr(guard.subprocess, "run", docker)
+    assert guard.running_roles("demo") == [("api", "a"), ("scheduler", "s"), ("worker", "b"), ("worker", "c")]
+
+
+def test_every_monitored_environment_key_emits_unexpected_value_marker():
+    projection = guard.producer_projection("a" * 40, "b" * 64)
+    for key in ("SHADOW_SYNC_CODE_SHA", "SHADOW_SYNC_CONFIG_HASH", "SHADOW_SYNC_ENABLED",
+                "SCHEDULER_ENABLED", "WORKSPACE_RESEARCH_SOURCE"):
+        assert f'upper (index (split . "=") 0)) "{key}"' in projection
+    assert "|conflict" in projection

@@ -32,8 +32,8 @@ def unique_fields(pairs):
     return result
 
 
-def cutover_plan(args):
-    path = Path(args.registry) if args.registry is not None else DEFAULT_REGISTRY
+def registered_plan(registry, target, rollback):
+    path = Path(registry) if registry is not None else DEFAULT_REGISTRY
     if path.is_symlink() or not path.is_file():
         raise ValueError("invalid registry file")
     with path.open("rb") as stream:
@@ -42,12 +42,10 @@ def cutover_plan(args):
         raise ValueError("registry too large")
     entries = validate_registry(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields))
     approved = {(entry["code_sha"], entry["config_hash"]) for entry in entries}
-    target = (args.code_sha, args.config_hash)
-    rollback = (args.rollback_code_sha, args.rollback_config_hash)
     if target not in approved or rollback not in approved:
         raise ValueError("unregistered target or rollback")
     return {"status": "registry_matched", "registry_sha256": hashlib.sha256(raw).hexdigest(),
-            "target": target, "rollback": rollback}
+            "target": list(target), "rollback": list(rollback)}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -60,7 +58,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.rollback_code_sha is not None or args.rollback_config_hash is not None:
         try:
-            result = cutover_plan(args)
+            result = registered_plan(args.registry, (args.code_sha, args.config_hash),
+                                     (args.rollback_code_sha, args.rollback_config_hash))
         except (OSError, TypeError, ValueError, RecursionError):
             print(json.dumps({"status": "blocked"}))
             return 1

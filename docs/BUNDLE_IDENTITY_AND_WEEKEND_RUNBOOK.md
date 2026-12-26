@@ -38,20 +38,28 @@ python scripts/check_bundle_identity.py \
 只更新网站时，目标与回退都填当前已批准的生产者身份。应用镜像提交与生产者提交分别记录。更换生产者时，先完成上面的交易日资格审查。新身份的首次验证要在隔离接收端完成，正式接收端持续校验现用身份。隔离回执不计入正式时效。
 
 1. 从已批准的发布材料取目标和回退的完整提交及配置摘要，以及将实际挂载的登记表文件。用本机 Python 3.11 或更新版本生成检查输入。输入只含两个身份对和原文件的 SHA-256。旧的单对查询只回答登记问题。
-2. 在同一受控窗口，把第一条命令的标准输出直接交给执行机检查。两条命令都必须退出 0。下面的 Bash 示例假定执行机已具备两端依赖，分机执行时只传递这段已核对的 JSON。在 Windows 上保留发布文件原字节，换行转换也会造成摘要不符。
+2. 先把双身份检查结果写入本次发布专用的新文件，复核后把其 SHA-256 单独固定到发布记录。分机执行需要同版项目工具、已审登记表和原计划。执行机从独立发布记录取 `REVIEWED_PLAN_SHA256`，不从待验输入重新生成。所有命令必须退出 0。示例使用 Bash。Windows 上保留两个文件原字节，换行转换也会造成摘要不符。
 3. `before` 检查三个容器仍使用回退身份，`after` 检查目标身份。两次都要求同一份已审登记表已经只读挂载，覆盖原生产者和回退所需身份。若挂载落后，先停止切换，在隔离栈验证补齐的登记表。正式修复挂载须在具备备份、还原和回退能力的获准窗口独立完成，不能拿旧表摘要替代已审摘要。
-4. 两阶段都核对项目、容器角色和运行状态、展示模式、禁用调度、启用接收、完整身份、只读绑定文件摘要及容器 ID 稳定性。检查只读 Docker 的指定字段和登记表摘要。不要输出完整容器配置、凭据或带签名的地址。
+4. 两阶段都核对项目、容器角色和运行状态、展示模式、禁用调度、启用接收、完整身份、只读绑定文件摘要及容器 ID 稳定性。检查仅读取 Docker 的指定字段和登记表摘要。按 Compose 标签确认运行角色各一份。重复或大小写冲突的环境变量、额外副本、前后摘要变化均须阻断。这里要求文件级只读绑定，目录级挂载不能通过这项检查。不要输出完整容器配置、凭据或带签名的地址。
 
 ```bash
 set -euo pipefail
+set -C
 python scripts/check_bundle_identity.py \
   --registry "$REVIEWED_REGISTRY" \
   --code-sha "$TARGET_CODE_SHA" --config-hash "$TARGET_CONFIG_HASH" \
-  --rollback-code-sha "$PREVIOUS_CODE_SHA" --rollback-config-hash "$PREVIOUS_CONFIG_HASH" |
-  python3 scripts/check_display_overlay.py producers "$DISPLAY_PROJECT" --phase before
+  --rollback-code-sha "$PREVIOUS_CODE_SHA" --rollback-config-hash "$PREVIOUS_CONFIG_HASH" > "$NEW_PLAN_FILE"
+sha256sum "$NEW_PLAN_FILE"
 ```
 
-通过只代表登记和运行配置相符。按 [发布清单](../OPERATIONS.md) 另核同提交 CI、制品、两次容量、时钟、迁移、隔离恢复和切换窗口。保留原任务、队列、上次受理指针和发布材料，避免两个生产者同时运行。采用后再运行上面的命令，把最后的 `before` 改成 `after`。核对后台心跳、登录隔离、工作台首页与静态资源、默认页同批 34 只，确认来源审计和新鲜度。身份检查通过仍需独立执行 `scripts/workspace_image_smoke.py`。任一不符，恢复旧镜像、登记表、身份、指针和唯一旧任务，重新验旧版，留存失败记录。
+复核并固定上述摘要后，用发布记录中的摘要和同一个文件执行以下步骤。
+
+```bash
+python3 scripts/check_display_overlay.py producers "$DISPLAY_PROJECT" --phase before \
+  --registry "$REVIEWED_REGISTRY" --plan-sha256 "$REVIEWED_PLAN_SHA256" < "$NEW_PLAN_FILE"
+```
+
+通过只代表登记和运行配置相符。按 [发布清单](../OPERATIONS.md) 另核同提交 CI、制品、两次容量、时钟、迁移、隔离恢复和切换窗口。保留原任务、队列、上次受理指针和发布材料，避免两个生产者同时运行。采用后仅重跑最后的检查，把 `before` 改成 `after`。保留原输入与固定的摘要。核对后台心跳、登录隔离、工作台首页与静态资源、默认页同批 34 只，确认来源审计和新鲜度。身份检查通过仍需独立执行 `scripts/workspace_image_smoke.py`。任一不符，恢复旧镜像、登记表、身份、指针和唯一旧任务，重新验旧版，留存失败记录。
 
 ### 慢链路传输
 

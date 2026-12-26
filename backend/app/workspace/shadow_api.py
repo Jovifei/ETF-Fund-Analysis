@@ -6,6 +6,7 @@ from app.core.config import get_settings
 from app.core.security import require_current_user, require_private_access
 from app.workspace.shadow_bundle import ShadowStore
 from app.workspace.shadow_auth import verify_request
+from app.workspace.shadow_chunks import CHUNK_MAX_DECODED_BYTES, CHUNK_MAX_WIRE_BYTES
 router=APIRouter(prefix='/api/shadow',tags=['shadow'])
 def store():
     settings=get_settings()
@@ -27,7 +28,7 @@ def _verify(body, request, settings, domain, *, path='/api/shadow/sync'):
 
 
 def _decode_single(raw, encoding, settings):
-    limit = min(getattr(settings, "local_display_v2_max_decompressed_bytes", 67108864),
+    limit = min(CHUNK_MAX_DECODED_BYTES, getattr(settings, "local_display_v2_max_decompressed_bytes", 67108864),
                 settings.shadow_sync_max_request_bytes)
     if type(limit) is not int or limit <= 0:
         raise HTTPException(413, "invalid decompressed bundle limit")
@@ -64,7 +65,7 @@ async def sync(request: Request):
     import json
 
     target=store();settings=get_settings();_producer_auth(request,settings)
-    raw=await _read_bounded(request,settings.shadow_sync_max_request_bytes)
+    raw=await _read_bounded(request,min(CHUNK_MAX_WIRE_BYTES, settings.shadow_sync_max_request_bytes))
     domain=sync_domain(settings)
     try:
         with domain.locked():

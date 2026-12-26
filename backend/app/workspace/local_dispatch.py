@@ -195,6 +195,16 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
 
         # A newer due observation takes priority over retrying an old generation.
         if slot is None and pending:
+            # Replays hold the same lock as fresh observations. Defer without
+            # consuming a retry when the next scheduled wake is too close.
+            from app.workspace.shadow_client import UPLOAD_BUDGET_SECONDS
+            started = current.astimezone(SHANGHAI)
+            observed = now().astimezone(SHANGHAI)
+            for planned in slots:
+                hour, minute = map(int, planned.split(":"))
+                wake = started.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if started < wake and (wake - observed).total_seconds() <= UPLOAD_BUDGET_SECONDS:
+                    return 1 if recovery_failed else 0
             attempt = pending
             uploads = [j for j in ledger.summary()['jobs']
                        if j['attempt_id'] == attempt['attempt_id'] and j['job_name'].startswith('upload_')]

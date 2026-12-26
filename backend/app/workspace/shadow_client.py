@@ -1,12 +1,16 @@
 """Versioned HTTPS producer delivery; receipt identity is independent of compression."""
 import json, os, ssl
 from datetime import datetime
+from time import monotonic
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, HTTPSHandler, HTTPRedirectHandler
 from app.workspace.shadow_bundle import canonical, digest
 from app.workspace.shadow_auth import signed_headers
 
 RECEIPT_VALIDATION_VERSION = "shadow-receipt-validation-v1.1-v2.1"
+
+UPLOAD_BUDGET_SECONDS = 60
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self,*args,**kwargs):
@@ -83,13 +87,18 @@ def upload_bundle(url, bundle, *, opener=None, compress=True):
                         encoding="gzip" if compress else None)
 
 
-def _post(url,body,headers,opener):
+def _post(url,body,headers,opener,*,deadline=None):
     request=Request(url,data=body,headers=headers,method="POST")
     context = ssl.create_default_context()
+    # urllib applies a timeout per operation. Never start a further chunk or
+    # commit after the shared allowance is spent. Keep late final receipts.
+    timeout = UPLOAD_BUDGET_SECONDS if deadline is None else deadline - monotonic()
+    if timeout <= 0:
+        raise TimeoutError("bundle upload budget exhausted")
     if opener is None:
-        response_context = build_opener(HTTPSHandler(context=context), NoRedirect()).open(request, timeout=60)
+        response_context = build_opener(HTTPSHandler(context=context), NoRedirect()).open(request, timeout=timeout)
     else:
-        response_context = opener(request, timeout=60, context=context)
+        response_context = opener(request, timeout=timeout, context=context)
     with response_context as response:
         status=getattr(response,"status",None)
         if status is None and callable(getattr(response,"getcode",None)):
@@ -130,6 +139,7 @@ def upload_bundle_auto(url,bundle,*,opener=None,chunk_size=None):
     upload_id=hashlib.sha256(body).hexdigest()
     parts=split_canonical(body,chunk_size=size)
     base=f"{parsed.scheme}://{parsed.netloc}/api/shadow/sync"
+    deadline = monotonic() + UPLOAD_BUDGET_SECONDS
     for index,part in enumerate(parts):
         wire=gzip.compress(part)
         if len(wire)>CHUNK_MAX_WIRE_BYTES:
@@ -138,10 +148,10 @@ def upload_bundle_auto(url,bundle,*,opener=None,chunk_size=None):
         headers={"Authorization":"Bearer "+token,"Content-Type":"application/octet-stream","Content-Encoding":"identity",
                  "X-Chunk-Upload-Id":upload_id,"X-Chunk-Index":str(index),"X-Chunk-Total":str(len(parts)),"X-Chunk-Sha256":sha}
         headers.update(signed_headers(chunk_meta(upload_id,index,len(parts),sha)+b"\n"+wire,key_id,secret,path="/api/shadow/sync/chunk"))
-        staged=_post(base+"/chunk",wire,headers,opener)
+        staged=_post(base+"/chunk",wire,headers,opener, deadline=deadline)
         if not isinstance(staged,dict) or staged.get("status")!="staged" or staged.get("index")!=index or staged.get("upload_id")!=upload_id:
             raise ValueError("chunk staging not acknowledged")
     cbody=commit_body(upload_id,len(parts))
     headers={"Authorization":"Bearer "+token,"Content-Type":"application/json"}
     headers.update(signed_headers(cbody,key_id,secret,path="/api/shadow/sync/commit"))
-    return _validate_receipt(_post(base+"/commit",cbody,headers,opener),manifest,contract)
+    return _validate_receipt(_post(base+"/commit",cbody,headers,opener, deadline=deadline),manifest,contract)

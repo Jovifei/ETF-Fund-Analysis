@@ -526,3 +526,26 @@ def test_dispatch_rejects_a_skip_candidate_with_incomplete_scope(tmp_path):
                          now=lambda: at, universe_size=len(APPROVED)) == 1
     attempt = LocalJobLedger(tmp_path).summary()['attempts'][0]
     assert attempt['status'] == 'FAILED' and attempt['reason'] == 'expected_skip_unqualified'
+
+
+def test_near_due_slot_defers_old_export_without_burning_retry(tmp_path):
+    start = datetime(2026, 10, 16, 14, 50, tzinfo=TZ)
+    manifest = manifest_for(start)
+    ident = {**IDENTITY, 'scope_hash': digest(manifest['universe'])}
+
+    def compute(mode, **hooks):
+        hooks['on_export']({'manifest': manifest}, 'bundle_99.json')
+        return 1
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('late replay would block the next observation')
+
+    assert dispatch_once(tmp_path, ident, calendar=Calendar(), run_job=compute,
+                         replay=None, now=lambda: start) == 1
+    ledger = LocalJobLedger(tmp_path)
+    previous = ledger.summary()['jobs']
+    for seconds in (240, 243, 299):
+        assert dispatch_once(tmp_path, ident, calendar=Calendar(), run_job=forbidden,
+                             replay=forbidden, now=lambda: start + timedelta(seconds=seconds)) == 0
+    assert ledger.summary()['jobs'] == previous
+    assert ledger.summary()['attempts'][0]['status'] == 'EXPORTED'

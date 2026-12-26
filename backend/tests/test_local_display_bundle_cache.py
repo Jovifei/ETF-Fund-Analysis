@@ -181,3 +181,74 @@ def test_missing_generation_during_proof_lookup_is_not_reclaimed(tmp_path, monke
 
     monkeypatch.setattr(ldr, "_GENERATION_PROOFS", ConcurrentRemoval(ldr._GENERATION_PROOFS))
     assert store._budget_manifest(path) is None
+
+
+def test_publish_rejects_changed_parts_while_waiting_for_lock(tmp_path, monkeypatch):
+    store = _store(tmp_path)
+    original_pointer = store.latest_link.read_bytes()
+    candidate = _bundle(2)
+    acquire = ldr.LocalRunLock.acquire
+
+    def wait_then_change(lock, *args, **kwargs):
+        if lock.lock_path == store.lock_file:
+            candidate["parts"]["overview"]["total"] = 77
+        return acquire(lock, *args, **kwargs)
+
+    monkeypatch.setattr(ldr.LocalRunLock, "acquire", wait_then_change)
+    with pytest.raises(ValueError, match="integrity"):
+        store.publish(candidate, now=datetime(2026, 10, 12, 7, tzinfo=timezone.utc))
+    assert store.latest_link.read_bytes() == original_pointer
+    assert not list(store.store_dir.glob("bundle_2_*"))
+    assert not any(str(tmp_path) in k[0] and "bundle_2_" in k[0] for k in ldr._GENERATION_PROOFS)
+
+
+def test_changed_bytes_do_not_reuse_same_metadata_parse(tmp_path, monkeypatch):
+    monkeypatch.setattr(ldr, "_BUNDLE_CACHE_MAX", 2)
+    store = _store(tmp_path)
+    path = next(store.store_dir.glob("bundle_1_*"))
+    assert store._load_file(path)
+    stat = path.stat()
+    old = path.read_bytes()
+    changed = old.replace(b'300ETF', b'600ETF')
+    assert changed != old and len(changed) == len(old)
+    path.write_bytes(changed)
+    real_stat = type(path).stat
+
+    def same_attributes(p, *args, **kwargs):
+        if p == path and kwargs.get("follow_symlinks", True):
+            return stat
+        return real_stat(p, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "stat", same_attributes)
+    assert store._budget_manifest(path) is None
+    assert store._load_file(path) is None
+
+
+def test_replacement_after_eviction_plan_is_preserved(tmp_path, monkeypatch):
+    now = datetime(2026, 10, 12, 7, tzinfo=timezone.utc)
+    store = LocalDisplayStore(tmp_path, max_generations=3)
+    for seq in (1, 2, 3):
+        store.publish(_bundle(seq), now=now)
+    originals = (store.latest_link.read_bytes(), store.previous_link.read_bytes())
+    target = next(store.store_dir.glob("bundle_1_*"))
+    original = store._budget_plan
+
+    def replace(*args, **kwargs):
+        result = original(*args, **kwargs)
+        replacement = tmp_path / "replacement"
+        replacement.write_bytes(b"unrelated contents")
+        os.replace(replacement, target)
+        return result
+
+    monkeypatch.setattr(store, "_budget_plan", replace)
+    with pytest.raises(ValueError, match="generation changed"):
+        store.publish(_bundle(4), now=now)
+    assert target.read_bytes() == b"unrelated contents"
+    assert originals == (store.latest_link.read_bytes(), store.previous_link.read_bytes())
+
+
+@pytest.mark.parametrize(("minute", "stale"), [(389, True), (390, False), (509, False), (510, True)])
+def test_store_read_time_window_including_clock_rollback(minute, stale):
+    now = datetime(2026, 10, 12, minute // 60, minute % 60, tzinfo=timezone.utc)
+    assert ldr.bundle_expired(_bundle(), now=now) is stale
+    assert ldr.bundle_is_stale(_bundle(), now=now) is stale
