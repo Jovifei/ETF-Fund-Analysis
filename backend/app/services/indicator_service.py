@@ -49,6 +49,26 @@ class IndicatorService:
         ranks = series.rank(method="average", pct=True) * 100
         return {instrument_id: round(float(ranks.get(instrument_id, 50.0)), 2) for instrument_id in results}
 
+    def _settled_comparison(self, frame, code):
+        """Use the normal indicator implementation on a prefix, before dropping the history."""
+        from app.utils.indicator_history import COMPARISON_FIELDS, has_comparison, prior_session, same_comparison_basis
+
+        if len(frame) < 31:
+            return None
+        day = frame["trade_date"].iloc[-1]
+        prior = prior_session(day)
+        if prior is None or frame["trade_date"].iloc[-2] != prior:
+            return None
+        # Never compare price-based indicators across different split vintages.
+        if not same_comparison_basis(code, prior, day):
+            return None
+        if not (frame[["volume", "amount"]].iloc[-2:] > 0).all().all():
+            return None
+        previous = calculate_indicators(frame.iloc[:-1].copy(), self.strategy["indicator"]).values
+        if not has_comparison(previous):
+            return None
+        return prior.isoformat(), {key: previous.get(key) for key in COMPARISON_FIELDS}
+
     def refresh_all(self, db: Session, run_id: str | None = None, *, codes: list[str] | None = None) -> dict:
         from app.services.research_write_guard import require_research_write
         require_research_write(self.settings, "IndicatorService.refresh_all")
@@ -64,6 +84,7 @@ class IndicatorService:
         skipped = 0
         failures: list[dict] = []
         computed: dict[int, IndicatorResult] = {}
+        comparisons = {}
         metadata: dict[int, tuple[Instrument, date, str]] = {}
         for instrument in instruments:
             raw_rows = db.scalars(
@@ -74,7 +95,8 @@ class IndicatorService:
             rows = (
                 raw_rows
                 if self.settings.market_provider == "mock"
-                else research_history_rows(raw_rows, instrument.ts_code)
+                else research_history_rows(raw_rows, instrument.ts_code,
+                                           effective_through=raw_rows[-1].trade_date if raw_rows else None)
             )
             stale_scope = trailing_unverified_history(rows) if instrument.id in issues else None
             if instrument.id in issues and stale_scope is None:
@@ -107,6 +129,9 @@ class IndicatorService:
             input_hash = history_digest(rows)
             try:
                 result = calculate_indicators(frame, self.strategy["indicator"])
+                if (instrument.id in target_ids and self.settings.market_provider != "mock"
+                        and instrument.id not in issues):
+                    comparisons[instrument.id] = self._settled_comparison(frame, instrument.ts_code)
             except Exception as exc:
                 if instrument.id in target_ids:
                     failures.append({"ts_code": instrument.ts_code, "reason": type(exc).__name__})
@@ -201,6 +226,9 @@ class IndicatorService:
                 snapshot.config_hash = reproducibility["config_hash"]
                 snapshot.git_commit_sha = reproducibility["git_commit_sha"]
                 snapshot.reproducibility_json = reproducibility
+            if instrument_id in comparisons:
+                from app.utils.indicator_history import bind_comparison
+                bind_comparison(snapshot, comparisons[instrument_id])
         db.flush()
         emit_event(
             db,

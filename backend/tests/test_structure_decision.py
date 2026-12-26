@@ -96,7 +96,7 @@ def test_strategy_config_declares_structure_decision():
     assert cfg["enabled"] is True
     assert 0 < cfg["weight"] <= 1
     assert cfg["max_shift"] == 1
-    assert strategy["signal_grade_version"] == "signal-grade-v0.3.7-kdj-input-guard"
+    assert strategy["signal_grade_version"] == "signal-grade-v0.3.8-confirmed-prior"
 
 
 def test_recommended_weight_shifts_only_on_strong_scores():

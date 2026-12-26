@@ -23,6 +23,7 @@ from app.research.structure_shadow import compute_structure_shadow
 from app.research.structure_v1 import structure_v1_from_history
 from app.services.signal_grade_service import classify_row
 from app.services.trading_calendar_service import _xshg_calendar
+from app.utils.indicator_history import same_comparison_basis
 from app.utils.indicators_v05 import calculate_indicators
 from app.workspace.bundle_identity import current_identity
 from app.workspace.display_scope import ApprovedScopeError, assert_approved_display_universe
@@ -98,10 +99,12 @@ def recompute(code, day, rows, config):
     """Recompute from dated history, without borrowing future splits or a published score."""
     bars = _series(rows, code, day)
     prior = _series(rows[:-1], code, rows[-2].trade_date)
+    if not same_comparison_basis(code, prior[-1].trade_date, day):
+        raise IncompleteHistory("comparison_price_basis_changed")
     change = bars[-1].close / bars[-2].close - 1
     rule = config["signal_grade"]
     verdict = classify_row(_inputs(bars, config), previous=_inputs(prior, config),
-                           pct_change=change, cfg=rule)
+                           pct_change=change, cfg=rule, require_confirmed_prior=True)
     base = verdict["grade"]
     # Structure consumes a dated window. Keep every price in this view on the same basis.
     window = [dict(date=str(b.trade_date), open=b.open, high=b.high, low=b.low,

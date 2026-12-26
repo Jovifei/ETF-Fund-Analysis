@@ -60,6 +60,23 @@ def test_recompute_uses_prior_session_and_leaves_input_unchanged():
     assert before == [vars(r) for r in rows]
 
 
+def test_offline_review_does_not_cross_split_price_bases(monkeypatch):
+    from app.providers import corporate_action_contract as actions
+
+    rows = history()
+    current = actions.CorporateActionEvent(CODE, rows[-2].trade_date, END, "1:2", "test_split")
+    future = actions.CorporateActionEvent(CODE, END, END + timedelta(days=3), "1:2", "future_split")
+    monkeypatch.setattr(actions, "official_corporate_actions", lambda code: (future,))
+    assert audit.recompute(CODE, END, rows, audit.strategy())["last_day"] == END.isoformat()
+    monkeypatch.setattr(actions, "official_corporate_actions", lambda code: (current, future))
+    # Raw prices halve, volume doubles and turnover stays comparable across the split.
+    for field in ("open", "high", "low", "close"):
+        setattr(rows[-1], field, getattr(rows[-1], field) / 2)
+    rows[-1].volume *= 2
+    with pytest.raises(audit.IncompleteHistory, match="comparison_price_basis_changed"):
+        audit.recompute(CODE, END, rows, audit.strategy())
+
+
 def test_no_attempt_to_synthesize_first_acceptance():
     assert audit.first_receipt({"status": "already_accepted", "received_at": "2026-10-30T09:45:00Z"}) is None
     assert audit.first_receipt({"status": "accepted", "received_at": "2026-10-30T09:50:00Z"}) == "2026-10-30T09:50:00Z"

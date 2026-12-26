@@ -681,7 +681,9 @@ class DecisionBoardService:
              *, research_input: SettledDailyInput | None = None) -> dict:
         grade_row = grade_row or {}
         independent_sector = grade_row.get("sector")
-        comparison_basis = "previous_saved_confirmed_date_not_intraday_quote"
+        comparison_basis = ("recomputed_previous_session"
+                            if (previous_values or {}).get("_comparison_basis") == "recomputed_previous_session"
+                            else "previous_saved_confirmed_date_not_intraday_quote")
         from app.providers.corporate_action_contract import research_history_rows
         from app.providers.data_contract import history_issues, trailing_unverified_history
         blocked = history_issues(db, self.settings, [instrument.id]).get(instrument.id)
@@ -784,6 +786,7 @@ class DecisionBoardService:
                     pct_change=today_return,
                     previous=previous_values,
                     cfg=SignalGradeService(self.settings).config,
+                    require_confirmed_prior=True,
                 ),
             }
             freshness, data_status = "stale", "provisional_unverified_research_only" if not provisional.timestamp_verified else "provisional_research_only"
