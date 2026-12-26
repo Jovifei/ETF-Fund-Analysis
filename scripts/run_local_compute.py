@@ -130,6 +130,45 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     return 0 if all(result.get(key) for key in ("root_exists", "marker_exists", "database_exists", "disk_sufficient")) else 1
 
 
+def save_receipt(path: Path, manifest: dict, receipt: dict) -> dict:
+    """Keep a durable first receipt if the process stopped before ledger commit."""
+    from datetime import datetime
+    from app.workspace.shadow_client import _unique_object, _validate_receipt
+
+    def linked(item):
+        return item.is_symlink() or (hasattr(item, "is_junction") and item.is_junction())
+
+    if linked(path) or linked(path.parent):
+        raise ValueError("unsafe receipt path")
+    _validate_receipt(receipt, manifest, "local-display-v2")
+    if not path.exists():
+        # The client has validated the response. A duplicate alone proves no first time.
+        write_json_atomic(path, receipt)
+        return receipt
+    if not path.is_file() or path.stat().st_size > 4096:
+        raise ValueError("invalid stored receipt")
+    with path.open("rb") as stream:
+        data = stream.read(4097)
+    if len(data) > 4096:
+        raise ValueError("invalid stored receipt")
+    original = json.loads(data.decode("utf-8"), object_pairs_hook=_unique_object)
+    _validate_receipt(original, manifest, "local-display-v2")
+    if original == receipt:
+        return original
+    recorded = datetime.fromisoformat(original["received_at"])
+    if (receipt["status"] != "already_accepted"
+            or recorded > datetime.fromisoformat(receipt["received_at"])
+            or (original["status"] == "accepted" and not (
+                datetime.fromisoformat(manifest["generated_at"]) <= recorded
+                < datetime.fromisoformat(manifest["expires_at"])))):
+        raise ValueError("conflicting delivery evidence")
+    retry = path.with_name("retry-" + path.name)
+    if linked(retry):
+        raise ValueError("unsafe replay receipt path")
+    write_json_atomic(retry, receipt)
+    return original
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     import time
     from datetime import datetime
@@ -409,7 +448,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 with phase_diagnostic(args, 'transport_receipt'):
                     receipt = upload_bundle_auto(sync_url, bundle)
                     receipt_path = outbox / f"bundle_{bundle['manifest']['sequence']}.receipt.json"
-                    write_json_atomic(receipt_path, receipt)
+                    receipt = save_receipt(receipt_path, bundle["manifest"], receipt)
                     if callback := getattr(args, '_on_receipt', None):
                         callback(bundle['manifest'], receipt)
                 print(json.dumps({"status": "uploaded", "receipt": receipt}, indent=2, ensure_ascii=False))
@@ -511,7 +550,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                               SHADOW_SIGNING_KEY_ID=auth_data['key_id'], SHADOW_SIGNING_SECRET=auth_data['signing_secret'])
         with phase_diagnostic(replay_args, 'transport_receipt'):
             receipt = upload_bundle_auto(args.sync_url, bundle)
-            write_json_atomic(bundle_path.with_suffix('.receipt.json'), receipt)
+            receipt = save_receipt(bundle_path.with_suffix('.receipt.json'), manifest, receipt)
             on_receipt(manifest, receipt)
 
     result = dispatch_once(root, identity, calendar=TradingCalendarService(settings),

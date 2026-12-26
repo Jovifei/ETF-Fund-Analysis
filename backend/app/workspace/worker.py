@@ -23,12 +23,10 @@ from sqlalchemy.exc import OperationalError
 from app.core.config import get_settings
 from app.core.logging import configure_logging
 from app.db.session import init_db, session_scope
+# Register the worker preference FK target even when schema creation is external.
 from app.models import AuthUser, Instrument
-from app.providers.catalog import catalog_records
-from app.services.audit_service import AuditTimer, record_provider_audit
 from app.services.research_write_guard import display_only, require_research_write
 from app.services.trading_calendar_service import TradingCalendarService
-from app.services.watchlist_service import WatchlistService, classify_theme
 from app.workspace.config import workspace_settings
 from app.workspace.models import WorkspaceDataJob, WorkspacePreference
 
@@ -48,8 +46,18 @@ def _stop(*_):
     STOP = True
 
 
+def catalog_records(provider):
+    # Preserve the catalog entry point without importing providers at startup.
+    from app.providers.catalog import catalog_records as fetch_catalog
+
+    return fetch_catalog(provider)
+
+
 def sync_catalog(db, provider, *, enable_codes=(), settings=None):
     require_research_write(settings or get_settings(), "sync_catalog")
+    from app.services.audit_service import AuditTimer, record_provider_audit
+    from app.services.watchlist_service import classify_theme
+
     wanted = set(enable_codes)
     known = {row.ts_code: row for row in db.scalars(select(Instrument))}
     if wanted and wanted.issubset(known):
@@ -212,7 +220,6 @@ def execute(job_id: str) -> int:
     try:
         kind = request["task"]
         if owner_id and kind in {"factors", "research_outlook"}:
-            from app.models import AuthUser
             from app.workspace.memberships import check_feature
             with session_scope() as db:
                 check_feature(db, db.get(AuthUser, owner_id), "factor_research" if kind == "factors" else "monthly_research")
@@ -250,6 +257,8 @@ def execute(job_id: str) -> int:
                 with session_scope() as db:
                     outcome = sync_catalog(db, tasks.provider, settings=settings, enable_codes=request.get("codes", []) if kind in {"onboard", "prepare_history"} else ())
                     if kind == "onboard":
+                        from app.services.watchlist_service import WatchlistService
+
                         for code in request["codes"]:
                             WatchlistService(settings).add(db, code=code, user_id=owner_id)
                     steps.append({"task": "catalog", "status": outcome_state(outcome), "summary": outcome})

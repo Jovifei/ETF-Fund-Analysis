@@ -187,3 +187,161 @@ def test_legacy_signature_domain_unchanged():
     assert message(b"b", "k", "t", "n") == DOMAIN + b"k\x00t\x00n\x00" + hashlib.sha256(b"b").digest()
     with pytest.raises(ValueError):
         message(b"b", "k", "t", "n", "/api/other")
+
+
+@pytest.mark.parametrize("encoding", ["gzip", "xz"])
+def test_single_v2_one_pack_per_attempt_and_stable_receipt(env, monkeypatch, encoding):
+    import lzma
+    from app.workspace import shadow_client
+
+    value = _bundle(pad=10)
+    calls, sent = [], []
+
+    def pack(item):
+        calls.append(item is value)
+        return canonical(item)
+
+    def send(request, **kwargs):
+        wire = request.data
+        method = request.get_header("Content-encoding")
+        sent.append(method)
+        assert (lzma.decompress(wire) if method == "xz" else gzip.decompress(wire)) == canonical(value)
+        return env.opener(request, **kwargs)
+
+    monkeypatch.setattr(shadow_client, "canonical", pack)
+    monkeypatch.delenv("SHADOW_SYNC_COMPRESSION", raising=False)
+    if encoding == "xz":
+        monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "xz")
+    url = "https://etf.example/api/shadow/sync"
+    first = shadow_client.upload_bundle_auto(url, value, opener=send)
+    assert first["status"] == "accepted"
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "gzip")
+    again = shadow_client.upload_bundle_auto(url, value, opener=send)
+    assert again["status"] == "already_accepted"
+    assert again["bundle_id"] == first["bundle_id"]
+    assert calls == [True, True] and sent == [encoding, "gzip"]
+
+
+def test_unknown_compression_does_not_send(env, monkeypatch):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "xy")
+    with pytest.raises(ValueError, match="compression"):
+        upload_bundle_auto("https://etf.example/api/shadow/sync", _bundle(pad=10), opener=env.opener)
+    assert env.sent == []
+
+
+def test_xz_does_not_change_chunk_protocol(env, monkeypatch):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "xz")
+    result = upload_bundle_auto("https://etf.example/api/shadow/sync", _bundle(), opener=env.opener)
+    assert result["status"] == "accepted"
+    assert env.sent[-1][0] == "/api/shadow/sync/commit"
+
+
+def test_xz_bounded_single_stream_and_auth_before_decoder(env, monkeypatch):
+    import lzma
+
+    raw = canonical(_bundle(pad=10))
+    good = lzma.compress(raw)
+    path = "/api/shadow/sync"
+
+    def post(wire, encoding="xz", signed=None):
+        headers = {"Authorization": "Bearer " + "x" * 32, "Content-Encoding": encoding,
+                   **signed_headers(wire if signed is None else signed, "test-1", "s" * 32)}
+        return env.client.post(path, content=wire, headers=headers).status_code
+
+    with monkeypatch.context() as patch:
+        patch.setattr(lzma, "LZMADecompressor", lambda **kw: pytest.fail("unauthenticated decode"))
+        assert post(good, signed=b"other") == 401
+    assert post(good, "br") == 415
+    assert post(good, "gzip, xz") == 415
+    assert post(good + b"trailing") == 400
+    assert post(good + good) == 400
+    assert post(good[:-1]) == 400
+    assert post(lzma.compress(raw, filters=[{"id": lzma.FILTER_LZMA2, "dict_size": 16 << 20}])) == 400
+    assert post(lzma.compress(b"x" * (CHUNK + 1))) == 413
+    env.settings.local_display_v2_max_decompressed_bytes = len(raw) - 1
+    assert post(good) == 413
+    assert not (env.tmp / "v2" / "latest.json").exists()
+    env.settings.local_display_v2_max_decompressed_bytes = len(raw)
+    assert post(good) == 200
+
+
+def test_malformed_xz_envelope_and_duplicate_encoding_are_rejected(env):
+    import lzma
+
+    def post(raw, *, duplicate=False):
+        wire = lzma.compress(raw)
+        headers = [("Authorization", "Bearer " + "x" * 32),
+                   ("Content-Encoding", "xz"), *signed_headers(wire, "test-1", "s" * 32).items()]
+        if duplicate:
+            headers.append(("Content-Encoding", "xz"))
+        return env.client.post("/api/shadow/sync", content=wire, headers=headers)
+
+    assert post(b"{").status_code == 409
+    assert post(b"\xff").status_code == 409
+    assert post(canonical(_bundle(pad=10)), duplicate=True).status_code == 415
+    assert not (env.tmp / "v2" / "latest.json").exists()
+
+
+def test_signed_timeout_never_falls_back_or_changes_the_first_acceptance(env, monkeypatch):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    value = _bundle(pad=10)
+    url = "https://etf.example/api/shadow/sync"
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "xz")
+
+    def lose_receipt(request, **kwargs):
+        assert request.get_header("Content-encoding") == "xz"
+        with env.opener(request, **kwargs) as response:
+            assert response.status == 200
+        raise TimeoutError("lost acknowledgment")
+
+    with pytest.raises(TimeoutError):
+        upload_bundle_auto(url, value, opener=lose_receipt)
+    assert len(env.sent) == 1
+    latest = env.tmp / "v2" / "latest.json"
+    original = latest.read_bytes()
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "gzip")
+    assert upload_bundle_auto(url, value, opener=env.opener)["status"] == "already_accepted"
+    assert latest.read_bytes() == original
+
+
+@pytest.mark.parametrize("fmt", ["identity", "gzip", "xz"])
+def test_single_request_enforces_protocol_ceiling_over_server_settings(fmt):
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from app.workspace.shadow_api import _decode_single
+    from app.workspace.shadow_chunks import CHUNK_MAX_DECODED_BYTES
+    import gzip
+    import lzma
+
+    encode = {"identity": lambda data: data, "gzip": gzip.compress, "xz": lzma.compress}[fmt]
+    cap = CHUNK_MAX_DECODED_BYTES
+    settings = SimpleNamespace(shadow_sync_max_request_bytes=2 * cap, local_display_v2_max_decompressed_bytes=2 * cap)
+    assert len(_decode_single(encode(b"x" * cap), fmt, settings)) == cap
+    with pytest.raises(HTTPException) as exc:
+        _decode_single(encode(b"x" * (cap + 1)), fmt, settings)
+    assert exc.value.status_code == 413
+
+
+def test_chunk_upload_shares_one_budget_including_commit(env, monkeypatch):
+    from app.workspace import shadow_client
+
+    now = [0.0]
+    monkeypatch.setattr(shadow_client, "monotonic", lambda: now[0], raising=False)
+    budgets = []
+
+    def slow(request, **kwargs):
+        budgets.append(kwargs["timeout"])
+        result = env.opener(request, **kwargs)
+        now[0] += 31
+        return result
+
+    with pytest.raises(TimeoutError):
+        shadow_client.upload_bundle_auto("https://etf.example/api/shadow/sync", _bundle(),
+                                         opener=slow, chunk_size=CHUNK)
+    assert budgets == [60, 29]
+    assert not any(p.endswith("/commit") for p, _ in env.sent)

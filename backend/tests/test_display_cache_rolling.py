@@ -117,18 +117,30 @@ def test_chunk_commit_reclaims_old_cache_without_discounting_staged_bytes(tmp_pa
 
 
 @pytest.mark.parametrize("limit,expected", [(20, [5, 4]), (5, [5, 4, 1])])
-def test_budget_reads_only_protected_and_required_files(tmp_path, monkeypatch, limit, expected):
+@pytest.mark.parametrize("entries", [0, 1, 2])
+def test_budget_reads_only_protected_and_required_files(tmp_path, monkeypatch, limit, expected, entries):
+    from app.workspace import local_display_read as ldr
+
+    ldr.clear_bundle_cache()
+    monkeypatch.setattr(ldr, "_BUNDLE_CACHE_MAX", entries)
     store = LocalDisplayStore(tmp_path, max_generations=limit)
     for number in range(1, 6):
         store.publish(candidate(number))
     loaded = []
-    original = store._load_file
+    def observe(method):
+        original = getattr(store, method)
 
-    def record(path, **kwargs):
-        loaded.append(int(path.name.split("_")[1]))
-        return original(path, **kwargs)
+        def record(path, *args, **kwargs):
+            loaded.append(int(path.name.split("_")[1]))
+            return original(path, *args, **kwargs)
 
-    monkeypatch.setattr(store, "_load_file", record)
+        monkeypatch.setattr(store, method, record)
+
+    observe("_load_file")
+    if entries:
+        # A warm proof reads the file to hash it, without parsing a second tree.
+        # An unnecessary fallback would record the same generation twice.
+        observe("_budget_manifest")
     assert store.publish(candidate(6))["status"] == "accepted"
     assert loaded == expected
     assert store.load_bundle(6) and store.load_bundle(5)

@@ -265,3 +265,50 @@ def test_dispatch_exit_zero_does_not_claim_daily_acceptance(cli, run_args, monke
     summary = json.loads(capsys.readouterr().out.splitlines()[-1])
     assert summary['status'] == 'dispatch_finished' and summary['exit_code'] == 0
     assert summary['daily_acceptance'] == 'NOT_EVALUATED'
+
+
+def test_interrupted_ledger_preserves_first_matching_accepted_time(cli, tmp_path):
+    from app.workspace.shadow_bundle import digest
+    manifest = {'sequence': 11, 'generated_at': '2026-10-16T17:41:00+08:00',
+                'expires_at': '2026-10-16T19:40:00+08:00'}
+    first = {'sequence': 11, 'bundle_id': digest(manifest), 'manifest_hash': digest(manifest),
+             'received_at': '2026-10-16T17:49:59+08:00', 'status': 'accepted'}
+    duplicate = {**first, 'received_at': '2026-10-16T17:50:00+08:00', 'status': 'already_accepted'}
+    path = tmp_path / 'bundle_11.receipt.json'
+    # Simulate a crash after the file was flushed but before the ledger callback.
+    cli.write_json_atomic(path, first)
+    original = path.read_bytes()
+    recovered = cli.save_receipt(path, manifest, duplicate)
+    assert recovered == first and path.read_bytes() == original
+    assert json.loads((tmp_path / 'retry-bundle_11.receipt.json').read_bytes()) == duplicate
+    path.unlink()
+    assert cli.save_receipt(path, manifest, duplicate) == duplicate
+    assert json.loads(path.read_bytes())['status'] == 'already_accepted'
+
+
+@pytest.mark.parametrize('bad', ['identity', 'sequence', 'time', 'duplicate_key', 'too_large', 'new_acceptance'])
+def test_replay_does_not_overwrite_disputed_receipt(cli, tmp_path, bad):
+    from app.workspace.shadow_bundle import digest
+    manifest = {'sequence': 11, 'generated_at': '2026-10-16T17:41:00+08:00',
+                'expires_at': '2026-10-16T19:40:00+08:00'}
+    first = {'sequence': 11, 'bundle_id': digest(manifest), 'manifest_hash': digest(manifest),
+             'received_at': '2026-10-16T17:49:59+08:00', 'status': 'accepted'}
+    retry = {**first, 'received_at': '2026-10-16T17:50:00+08:00', 'status': 'already_accepted'}
+    if bad == 'identity':
+        first['manifest_hash'] = 'a' * 64
+    if bad == 'sequence':
+        first['sequence'] = 12
+    if bad == 'time':
+        first['received_at'] = '2026-10-16T17:40:59+08:00'
+    if bad == 'new_acceptance':
+        retry['status'] = 'accepted'
+    path = tmp_path / 'bundle_11.receipt.json'
+    data = json.dumps(first)
+    if bad == 'duplicate_key':
+        data = '{"sequence":7,' + data[1:]
+    if bad == 'too_large':
+        data += ' ' * 4096
+    path.write_text(data, encoding='utf8')
+    with pytest.raises(ValueError):
+        cli.save_receipt(path, manifest, retry)
+    assert path.read_text(encoding='utf8') == data

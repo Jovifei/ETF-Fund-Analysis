@@ -33,6 +33,9 @@ class LocalDisplayManifest:
     universe: list[str]
     parts_hashes: dict[str, str]
 
+    def valid_at(self, now: datetime) -> bool:
+        return _parse_iso(self.generated_at) <= now < _parse_iso(self.expires_at)
+
 
 def _parse_iso(ts_str: str) -> datetime:
     if not isinstance(ts_str, str) or not ts_str:
@@ -151,7 +154,7 @@ def verify_bundle_integrity(bundle: dict[str, Any], *, now: datetime | None = No
             if any(type(manifest_dict.get(key)) is not type(value) or manifest_dict.get(key) != value
                    for key, value in required.items()) or not _private_research_flags(bundle):
                 return False
-        if now is not None and not (_parse_iso(manifest.generated_at) <= now < _parse_iso(manifest.expires_at)):
+        if now is not None and not manifest.valid_at(now):
             return False
         if REQUIRED_PARTS - set(parts) or any(not isinstance(parts[key], dict) for key in REQUIRED_PARTS):
             return False

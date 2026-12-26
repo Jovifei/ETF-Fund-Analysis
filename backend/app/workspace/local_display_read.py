@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 from copy import deepcopy
+import hashlib
 import json
 import os
 import re
@@ -47,7 +48,9 @@ def bundle_expired(bundle: dict[str, Any] | None, *, now: datetime | None = None
     if not bundle:
         return None
     try:
-        return (now or datetime.now(timezone.utc)) >= _parse_iso(bundle["manifest"]["expires_at"])
+        manifest = bundle["manifest"]
+        reference = now or datetime.now(timezone.utc)
+        return not (_parse_iso(manifest["generated_at"]) <= reference < _parse_iso(manifest["expires_at"]))
     except (KeyError, TypeError, ValueError):
         return True
 
@@ -100,12 +103,14 @@ def _cache_entries_from_env() -> int:
 
 _BUNDLE_CACHE_MAX = _cache_entries_from_env()
 _BUNDLE_CACHE: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
+_GENERATION_PROOFS: OrderedDict[tuple[str, bytes], tuple[str, int, str, str]] = OrderedDict()
 _BUNDLE_CACHE_LOCK = threading.Lock()
 
 
 def clear_bundle_cache() -> None:
     with _BUNDLE_CACHE_LOCK:
         _BUNDLE_CACHE.clear()
+        _GENERATION_PROOFS.clear()
 
 
 
@@ -131,7 +136,8 @@ class LocalDisplayStore:
         self._own_domain = domain is None
         self.domain = domain or SyncDomain(self.store_dir, max_bytes=self.max_bytes)
 
-    def _load_file(self, path: Path, *, expected_id: str | None = None) -> dict[str, Any] | None:
+    def _load_file(self, path: Path, *, expected_id: str | None = None,
+                   force_disk: bool = False) -> dict[str, Any] | None:
         match = self.FILE_RE.fullmatch(path.name)
         if not match or path.parent != self.store_dir or path.is_symlink():
             return None
@@ -141,6 +147,9 @@ class LocalDisplayStore:
                 return None
             key = (str(path), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
             with _BUNDLE_CACHE_LOCK:
+                if force_disk:
+                    # A failed byte proof overrides even a matching stat tuple.
+                    _BUNDLE_CACHE.pop(key, None)
                 cached = _BUNDLE_CACHE.get(key) if _BUNDLE_CACHE_MAX else None
                 if cached is not None:
                     _BUNDLE_CACHE.move_to_end(key)
@@ -204,7 +213,49 @@ class LocalDisplayStore:
             raise ValueError("acceptance history does not match pointer")
         return records
 
-    def _load_pointer(self, path: Path) -> dict[str, Any] | None:
+    @staticmethod
+    def _remember_generation(path: Path, data: bytes, manifest, identity: str) -> None:
+        if not _BUNDLE_CACHE_MAX:
+            return
+        # Save only validated scalars. Never hold another chart tree for GC.
+        key = (str(path), hashlib.sha256(data).digest())
+        with _BUNDLE_CACHE_LOCK:
+            _GENERATION_PROOFS[key] = (identity, manifest.sequence, manifest.generated_at, manifest.expires_at)
+            _GENERATION_PROOFS.move_to_end(key)
+            while len(_GENERATION_PROOFS) > 100:
+                _GENERATION_PROOFS.popitem(last=False)
+
+    def _budget_manifest(self, path: Path, expected_id: str | None = None) -> dict | None:
+        """Recheck exact on-disk bytes before protecting or evicting a generation."""
+        if not self.FILE_RE.fullmatch(path.name) or path.parent != self.store_dir or path.is_symlink():
+            return None
+        if _BUNDLE_CACHE_MAX:
+            try:
+                before = path.stat()
+                if before.st_size > self.max_bytes or not path.is_file():
+                    return None
+                with path.open("rb") as handle:
+                    checksum = hashlib.file_digest(handle, "sha256").digest()
+                with _BUNDLE_CACHE_LOCK:
+                    proof = _GENERATION_PROOFS.get((str(path), checksum))
+                # Recheck after any wait for the shared cache lock.
+                after = path.stat()
+                if (path.is_symlink() or not os.path.samestat(before, after)
+                        or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                        or before.st_ctime_ns != after.st_ctime_ns):
+                    return None
+            except OSError:
+                return None
+            if proof is not None:
+                identity, sequence, generated, expires = proof
+                if expected_id is not None and identity != expected_id:
+                    return None
+                return {"sequence": sequence, "generated_at": generated, "expires_at": expires}
+        # Restart, cache miss or changed bytes: apply all original checks.
+        value = self._load_file(path, expected_id=expected_id, force_disk=True)
+        return value["manifest"] if value is not None else None
+
+    def _load_pointer(self, path: Path, *, for_budget: bool = False) -> dict[str, Any] | None:
         try:
             if path.is_symlink() or path.stat().st_size > 65536:
                 return None
@@ -217,10 +268,13 @@ class LocalDisplayStore:
                 return None
             if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
                 return None
-            value = self._load_file(self.store_dir / name, expected_id=identity)
-            if value is None:
+            if for_budget:
+                manifest = self._budget_manifest(self.store_dir / name, identity)
+            else:
+                value = self._load_file(self.store_dir / name, expected_id=identity)
+                manifest = value["manifest"] if value is not None else None
+            if manifest is None:
                 return None
-            manifest = value["manifest"]
             if any(pointer.get(key) != manifest[key] for key in ("sequence", "generated_at", "expires_at")):
                 return None
             self._acceptance_history(pointer)
@@ -241,11 +295,22 @@ class LocalDisplayStore:
         finally:
             temp.unlink(missing_ok=True)
 
-    def _budget_plan(self, target: Path, size: int, current: dict | None, extra: int) -> list[Path]:
+    @staticmethod
+    def _discard_obsolete(evictions: list[tuple[Path, os.stat_result]]) -> None:
+        for path, expected in evictions:
+            actual = path.lstat()
+            if (path.is_symlink() or not os.path.samestat(actual, expected)
+                    or actual.st_size != expected.st_size or actual.st_mtime_ns != expected.st_mtime_ns
+                    or actual.st_ctime_ns != expected.st_ctime_ns):
+                raise ValueError("generation changed during reclamation")
+            path.unlink()
+
+    def _budget_plan(self, target: Path, size: int, current: dict | None,
+                     extra: int) -> list[tuple[Path, os.stat_result]]:
         files = [p for p in self.store_dir.glob("bundle_*.json") if self.FILE_RE.fullmatch(p.name)]
         if any(p.is_symlink() for p in files):
             raise ValueError("symlink generation rejected")
-        previous = self._load_pointer(self.previous_link) if self.previous_link.exists() else None
+        previous = self._load_pointer(self.previous_link, for_budget=True) if self.previous_link.exists() else None
         if self.previous_link.exists() and previous is None:
             raise ValueError("invalid previous generation pointer")
         protected = {target.name}
@@ -266,11 +331,12 @@ class LocalDisplayStore:
             if path.name in protected or int(self.FILE_RE.fullmatch(path.name)[1]) >= cutoff:
                 continue
             # The name only determines inspection order. Never evict by name alone.
-            if self._load_file(path) is None:
+            snapshot = path.lstat()
+            if self._budget_manifest(path) is None:
                 continue
-            total -= path.stat().st_size
+            total -= snapshot.st_size
             count -= 1
-            evict.append(path)
+            evict.append((path, snapshot))
         if size > self.max_bytes or total > self.domain.max_bytes:
             raise ValueError("store capacity exceeded")
         return evict
@@ -289,13 +355,6 @@ class LocalDisplayStore:
     def _publish(self, bundle: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:
         if not isinstance(bundle, dict):
             raise ValueError("invalid bundle")
-        manifest = validate_bundle_manifest(bundle.get("manifest", {}))
-        if not verify_bundle_integrity(bundle):
-            raise ValueError("bundle parts integrity verification failed")
-        manifest_dict = bundle["manifest"]
-        identity = digest(manifest_dict)
-        data = canonical(bundle)
-        target = self.store_dir / f"bundle_{manifest.sequence}_{identity[:16]}.json"
         lock = LocalRunLock(self.lock_file)
         if not lock.acquire(reclaim_stale=False):
             import time
@@ -306,7 +365,7 @@ class LocalDisplayStore:
             else:
                 raise ValueError("publish lock contention timeout")
         try:
-            if any(path.is_symlink() for path in (target, self.latest_link, self.previous_link)):
+            if any(path.is_symlink() for path in (self.latest_link, self.previous_link)):
                 raise ValueError("symlink publication path rejected")
             current = self._load_pointer(self.latest_link) if self.latest_link.exists() else None
             if self.latest_link.exists() and current is None:
@@ -321,6 +380,17 @@ class LocalDisplayStore:
                     raise ValueError("invalid previous generation pointer")
                 if previous["sequence"] < current["sequence"]:
                     history = [{"sequence": previous["sequence"], "bundle_id": previous["bundle_id"]}, *history]
+            # Validate the caller's object only after both locks and potentially
+            # blocking pointer reads. The request owns this object. Freeze any
+            # bytes to be written now, before further filesystem operations.
+            manifest = validate_bundle_manifest(bundle.get("manifest", {}))
+            if not verify_bundle_integrity(bundle):
+                raise ValueError("bundle parts integrity verification failed")
+            manifest_dict = bundle["manifest"]
+            identity = digest(manifest_dict)
+            target = self.store_dir / f"bundle_{manifest.sequence}_{identity[:16]}.json"
+            if target.is_symlink():
+                raise ValueError("symlink publication path rejected")
             if current is not None:
                 if manifest.sequence < current["sequence"]:
                     if {"sequence": manifest.sequence, "bundle_id": identity} not in history:
@@ -332,13 +402,11 @@ class LocalDisplayStore:
                         if existing is None or digest(existing["manifest"]) != identity:
                             raise ValueError("immutable bundle collision")
                         return self._receipt(manifest_dict, identity, "already_accepted")
-                    if not verify_bundle_integrity(bundle):
-                        raise ValueError("bundle parts integrity verification failed")
                     # Structural-only check: expiry is irrelevant for historical evidence.
+                    data = canonical(bundle)
                     extra = len(data)
                     evict = self._budget_plan(target, len(data), current, extra)
-                    for path in evict:
-                        path.unlink()
+                    self._discard_obsolete(evict)
                     self.domain.reserve(extra)
                     try:
                         self._atomic(target, data)
@@ -353,8 +421,9 @@ class LocalDisplayStore:
             # A same-identity retry above is only a receipt lookup. Every new activation
             # uses receiver time; stored expired generations remain readable as STALE.
             activation_time = now or datetime.now(timezone.utc)
-            if not verify_bundle_integrity(bundle, now=activation_time):
+            if not manifest.valid_at(activation_time):
                 raise ValueError("bundle expired or generated in future")
+            data = canonical(bundle)
             if target.exists() and target.read_bytes() != data:
                 raise ValueError("immutable bundle collision")
             old_latest = self.latest_link.read_bytes() if self.latest_link.exists() else None
@@ -374,8 +443,7 @@ class LocalDisplayStore:
             # GC precedes the new temporary file: no transient budget overdraft.
             # On later publication failure only obsolete caches may be gone; the
             # pre-existing current/previous pair remains intact and recoverable.
-            for path in evict:
-                path.unlink()
+            self._discard_obsolete(evict)
             self.domain.reserve(extra)
             try:
                 if created:
@@ -392,6 +460,7 @@ class LocalDisplayStore:
                 if created:
                     target.unlink(missing_ok=True)
                 raise
+            self._remember_generation(target, data, manifest, identity)
             return self._receipt(manifest_dict, identity, "accepted")
         finally:
             lock.release()

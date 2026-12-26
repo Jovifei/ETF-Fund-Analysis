@@ -20,6 +20,10 @@ Public chart/study safety flags, when supplied, remain research-only/UNKNOWN/non
 
 Both wire contracts support gzip enabled/disabled. Bearer/HMAC/nonce handling is unchanged and authenticates wire bytes before parsing/decompression. The gzip reader requests at most max_decompressed_bytes + 1 output bytes, rejecting overflow before JSON parsing. Settings explicitly define decompressed and committed-generation budgets (default 64 MiB, configuration cannot raise them above 64 MiB).
 
+The default single-request sender uses gzip. A local-display-v2 producer using `upload_bundle_auto` can opt into XZ with `SHADOW_SYNC_COMPRESSION=xz` after receiver rollout. This option leaves v1 and chunk staging unchanged. The receiver authenticates the original wire bytes before decoding. It accepts a single XZ stream, with a 12 MiB decoder memory limit, and rejects trailing data, incomplete streams and unknown or ambiguous encodings. The decoded body must fit the smaller of the request and decompression limits. The configured request default is 16 MiB. The decoder cap covers only the decoder, separate from the decoded bytes, JSON objects, file cache and application memory.
+
+Compression does not change the manifest or receipt contract. Each explicit retry uses the original immutable bundle and a fresh nonce. An `already_accepted` response cannot establish the first successful acceptance time. There is no automatic encoding fallback after a timeout or rejection.
+
 Only HTTP 200 can acknowledge delivery. Receipts are objects with unique JSON keys and at most 4096 bytes.
 
 | Wire contract | Required and allowed receipt keys |
