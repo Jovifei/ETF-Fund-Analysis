@@ -268,3 +268,18 @@ def test_future_fetched_bar_not_used_even_if_session_already_elapsed(outcome_db)
     row = _outcome(outcome_db, datetime(2026, 1, 7, 8, tzinfo=timezone.utc))
     assert row["t1"]["state"] == "UNKNOWN"
 
+
+
+@pytest.mark.parametrize("through, expected", [(4, "UNKNOWN"), (5, "UNKNOWN"), (6, "PENDING_OUTCOME")])
+def test_unknown_calendar_tail_only_blocks_horizons_that_cross_it(outcome_db, through, expected):
+    from app.workspace.local_reconcile import realised_outcomes
+
+    class LimitedCalendar:
+        def decision(self, day):
+            return SimpleNamespace(verified=day <= date(2026, 1, through), is_trade_day=day.weekday() < 5)
+
+    row = realised_outcomes(outcome_db, ["510300.SH"], date(2026, 1, 5),
+                            as_of=datetime(2026, 1, 5, 10, tzinfo=timezone.utc),
+                            calendar=LimitedCalendar())[0]
+    assert row["t1"]["state"] == expected
+    assert row["t5"] == {"state": "UNKNOWN", "reason": "calendar_unverified"}

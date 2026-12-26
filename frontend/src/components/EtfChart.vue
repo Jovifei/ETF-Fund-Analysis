@@ -8,7 +8,7 @@ import { num, levelDirection, levelDirectionLabel, levelPrice } from '../lib/for
 import { signalSeries, tradeScore, type TradeSignal } from '../lib/tradeSignal'
 import type { ChartBar, ChartData, StructureV1 } from '../lib/types'
 import ChanEvidenceCard from './ChanEvidenceCard.vue'
-const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null;focusNearestLevels?:boolean}>()
+const props=defineProps<{data:ChartData;cost?:number|null;label?:string;allowMinutes?:boolean;tradeSignals?:TradeSignal[];tradeStructure?:StructureV1|null;boardReference?:{ts_code:string;as_of:string;grade:string}|null;focusNearestLevels?:boolean}>()
 const emit=defineEmits<{period:[value:string];basis:[value:'raw'|'research']}>()
 const root=ref<HTMLElement|null>(null),host=ref<HTMLElement|null>(null),cursor=ref<ChartBar>(),failed=ref(''),range=ref(100),expanded=ref(false),expandButton=ref<HTMLButtonElement|null>(null)
 const basisTransition=computed(()=>props.data.basis_transition===true&&!!props.data.research_bars?.length)
@@ -114,6 +114,25 @@ const chartSignals = computed(() => {
   if (!researchBasis.value && props.tradeSignals) return props.tradeSignals
   return signalSeries(displayData.value.bars)
 })
+const strength = computed(() => {
+ const data = displayData.value
+ const last = data.bars.at(-1)
+ const day = last?.date ?? ''
+ const dayUtc = /^\d{4}-\d{2}-\d{2}$/.test(day) ? Date.parse(`${day}T00:00:00Z`) : NaN
+ const matched = Number.isFinite(dayUtc) && new Date(dayUtc).toISOString().slice(0, 10) === day
+   && dayUtc - 8 * 60 * 60 * 1000 <= Date.now()
+   && data.interval === '1d' && /^\d{6}\.(SH|SZ|BJ)$/.test(data.ts_code)
+   && props.tradeStructure?.ts_code === data.ts_code && props.tradeStructure.as_of === day
+ return showMarkers.value && last && !last.is_partial && matched ? tradeScore(last, props.tradeStructure) : null
+})
+const disagreement = computed(() => {
+ const ref = props.boardReference
+ const score = strength.value
+ if (!ref || !score || ref.ts_code !== displayData.value.ts_code || ref.as_of !== displayData.value.bars.at(-1)?.date) return null
+ const opposite = (ref.grade === '减仓' && ['可试', '可加'].includes(score.tier))
+   || (['可试探', '可入场', '可加仓'].includes(ref.grade) && score.tier === '可减')
+ return opposite ? { ...ref, score: score.score, tier: score.tier } : null
+})
 const cursorReasons = computed(() => {
   const day = candleDay(cursor.value?.date)
   if (!day || displayData.value.bars.filter(bar => candleDay(bar.date) === day).length !== 1) return []
@@ -126,16 +145,12 @@ async function mount(){
  const revision=++mountRevision;await nextTick();if(revision!==mountRevision)return
  adapter?.destroy();adapter=null;failed.value='';cursor.value=displayData.value.bars.at(-1)
  if(!host.value||!displayData.value.available)return
- const allowed=markerBasisAllowed.value
  const signals=chartSignals.value
- const last=displayData.value.bars.at(-1)
- const day=last?.date??''
- const dayUtc=/^\d{4}-\d{2}-\d{2}$/.test(day)?Date.parse(`${day}T00:00:00Z`):NaN
- const matched=Number.isFinite(dayUtc)&&new Date(dayUtc).toISOString().slice(0,10)===day&&dayUtc-8*60*60*1000<=Date.now()
-  &&displayData.value.interval==='1d'&&/^\d{6}\.(SH|SZ|BJ)$/.test(displayData.value.ts_code)
-  &&props.tradeStructure?.ts_code===displayData.value.ts_code&&props.tradeStructure.as_of===day
- const score=allowed&&last&&matched?tradeScore(last,props.tradeStructure):null
- try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value,signals);adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value);if(score)adapter.tradeAnchor(score)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}
+ const score=strength.value
+ const anchor=score && disagreement.value
+   ? { score: score.score, tier: '方向分歧', label: `研究强度 ${score.score} · 方向分歧` }
+   : score
+ try{adapter=new ChartAdapter(host.value,displayData.value,props.cost??null,b=>cursor.value=b,selected.value,signals);adapter.setIndicatorSelection(activeIndicators.value,showVolume.value);adapter.range(range.value);if(anchor)adapter.tradeAnchor(anchor)}catch{failed.value='图表初始化失败，请重新读取。数值仍可在下方查看。'}
 }
 function reset(){range.value=100;adapter?.reset()}
 function dialogFocusable(){
@@ -183,7 +198,7 @@ function key(event:KeyboardEvent){
  else if(!event.shiftKey&&active===last){event.preventDefault();first.focus()}
 }
 onMounted(()=>{void mount();document.addEventListener('keydown',key);document.addEventListener('pointerdown',outside);window.addEventListener('resize',positionIndicators);window.addEventListener('scroll',positionIndicators,true);window.visualViewport?.addEventListener('resize',positionIndicators);window.visualViewport?.addEventListener('scroll',positionIndicators)})
-watch(()=>[props.data,props.cost,priceBasis.value,props.tradeSignals,props.tradeStructure],mount)
+watch(()=>[props.data,props.cost,priceBasis.value,props.tradeSignals,props.tradeStructure,props.boardReference],mount)
 watch(()=>selected.value.join(','),()=>adapter?.setStudySelection(selected.value))
 watch(()=>[activeIndicators.value.join(','),showVolume.value],()=>adapter?.setIndicatorSelection(activeIndicators.value,showVolume.value))
 onBeforeUnmount(()=>{++mountRevision;adapter?.destroy();adapter=null;releaseDialogScrollLock(scrollLockToken);scrollLockToken=null;document.removeEventListener('keydown',key);document.removeEventListener('pointerdown',outside);window.removeEventListener('resize',positionIndicators);window.removeEventListener('scroll',positionIndicators,true);window.visualViewport?.removeEventListener('resize',positionIndicators);window.visualViewport?.removeEventListener('scroll',positionIndicators)})
@@ -195,6 +210,11 @@ onBeforeUnmount(()=>{++mountRevision;adapter?.destroy();adapter=null;releaseDial
  <div class="study-controls" aria-label="辅助线与指标"><strong class="study-caption">研究图层</strong><label v-for="g in groups" :key="g"><input v-model="selected" type="checkbox" :value="g"/>{{names[g]}}</label><button class="button small" @click="selected=[...groups]">打开全部</button><button class="button small" @click="selected=[]">隐藏全部</button></div>
  <div class="chart-legend"><strong>{{label??data.ts_code}}</strong><span v-if="data.cost_overlay_allowed&&cost" style="color:#d8b776" data-testid="chart-cost-label">我的成本 {{num(cost,3)}}</span><span>{{cursor?.date??'—'}}</span><span>开 {{num(cursor?.open,3)}}</span><span>高 {{num(cursor?.high,3)}}</span><span>低 {{num(cursor?.low,3)}}</span><span>收 {{num(cursor?.close,3)}}</span><span v-if="cursor?.is_partial">本周期未结束</span></div>
  <div v-if="failed" class="notice error-notice">{{failed}}</div><div ref="host" class="chart" :class="{'chart-clickable':!expanded}" :role="expanded?'img':'button'" tabindex="0" :aria-label="expanded?(label??'ETF')+' K线大图，支持滚轮缩放、拖拽平移和双击复位':(label??'ETF')+' K线，点击放大；支持滚轮缩放和拖拽平移'" data-testid="etf-chart" @pointerdown.capture="chartPointerDown" @pointermove.capture="chartPointerMove" @pointercancel.capture="resetCompactPointer" @click="openCompactChart" @keydown.enter.prevent="openCompactChart" @keydown.space.prevent="openCompactChart" @dblclick.stop="reset"/>
+ <p v-if="disagreement" data-testid="score-disagreement" role="status" class="notice warning-notice">
+   <strong>{{ disagreement.as_of }} · 方向分歧</strong>
+   五档为「{{ disagreement.grade }}」，图表研究强度 {{ disagreement.score }} 分（{{ disagreement.tier }}）。
+   五档看量价、均线和结构，强度分另计超卖与波动。两者不能合成买卖指令。
+ </p>
  <p v-if="showMarkers" class="small-note" data-testid="research-marker-key">▲ 研究买点　▼ 研究卖点　◇ 多空分歧　◆ 高波动。标记反映当根 K 线的条件，五档评级另行计算。图标位置不代表成交价。</p>
  <div v-if="cursorReasons.length" class="chart-legend" data-testid="marker-reasons">
    <strong>{{cursor?.date}}</strong>

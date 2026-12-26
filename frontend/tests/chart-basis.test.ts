@@ -319,3 +319,79 @@ describe('raw and research chart price bases', () => {
     expect(JSON.stringify(data)).toBe(original)
   })
 })
+
+describe('same-session decision comparison', () => {
+  const structure = { schema_version: 'structure_v1', ts_code: '512480.SH', as_of: '2026-09-02', wyckoff_score: 1, dow_score: 1 }
+  const decision = { ts_code: structure.ts_code, as_of: structure.as_of, grade: '减仓' }
+  function daily(allowed = true) {
+    const data = splitChart({ raw_overlay_allowed: allowed })
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 15, rsi14: 65, macd_hist: 0, atr_pct: 1 } }))
+    return data
+  }
+  it('explains opposite directions without altering the score or inventing a trade', async () => {
+    const wrapper = mount(EtfChart, { props: { data: daily(), tradeStructure: structure, boardReference: decision } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const text = wrapper.get('[data-testid="score-disagreement"]').text()
+    expect(text).toContain('2026-09-02')
+    expect(text).toContain('减仓')
+    expect(text).toContain('62')
+    expect(text).toContain('可试')
+    expect(overlays().some(item => item.extendData?.label === '研究强度 62 · 方向分歧')).toBe(true)
+    expect(overlays().filter(item => item.groupId === 'server_trade_signals').map(item => item.extendData.kind))
+      .toEqual(['atr_warning', 'atr_warning'])
+    await wrapper.setProps({ boardReference: { ...decision, grade: '可入场' } })
+    await flushPromises()
+    expect(wrapper.find('[data-testid="score-disagreement"]').exists()).toBe(false)
+    expect(overlays().some(item => item.extendData?.label === 'trade_score 62 · 可试 · 研究参考')).toBe(true)
+  })
+
+  it.each([
+    { ...decision, as_of: '2026-09-01' }, { ...decision, ts_code: '510300.SH' },
+    { ...decision, grade: '数据异常' }, { ...decision, grade: '观望' },
+  ])('does not compare a different day, code or non-directional grade %o', async boardReference => {
+    const wrapper = mount(EtfChart, { props: { data: daily(), tradeStructure: structure, boardReference } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="score-disagreement"]').exists()).toBe(false)
+  })
+
+  it('drops the comparison on incomplete candles and out-of-date structure, then recomputes on refresh', async () => {
+    const data = daily()
+    data.bars.at(-1)!.is_partial = true
+    const wrapper = mount(EtfChart, { props: { data, tradeStructure: structure, boardReference: decision } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    const warning = () => wrapper.find('[data-testid="score-disagreement"]').exists()
+    expect(warning()).toBe(false)
+    await wrapper.setProps({ data: daily(), tradeStructure: { ...structure, as_of: '2026-09-01' } })
+    await flushPromises()
+    expect(warning()).toBe(false)
+    await wrapper.setProps({ tradeStructure: structure })
+    await flushPromises()
+    expect(warning()).toBe(true)
+    await wrapper.setProps({ data: daily(false) })
+    await flushPromises()
+    expect(warning()).toBe(false)
+    await wrapper.get('[data-testid="chart-basis-research"]').trigger('click')
+    await flushPromises()
+    expect(warning()).toBe(false) // No research indicators in this fixture.
+  })
+
+  it('hides both comparison and strength on a blocked raw basis', async () => {
+    const wrapper = mount(EtfChart, { props: { data: daily(false), tradeStructure: structure, boardReference: decision } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.find('[data-testid="score-disagreement"]').exists()).toBe(false)
+    expect(overlays().some(item => item.groupId === 'server_trade_anchor')).toBe(false)
+  })
+
+  it('keeps the original negative tier when the board leans positive', async () => {
+    const data = daily()
+    data.bars = data.bars.map(item => ({ ...item, indicators: { kdj_j: 98, rsi14: 20, macd_hist: -1, atr_pct: 2 } }))
+    const wrapper = mount(EtfChart, { props: { data, tradeStructure: structure, boardReference: { ...decision, grade: '可试探' } } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.get('[data-testid="score-disagreement"]').text()).toContain('可减')
+  })
+})

@@ -289,9 +289,9 @@ class SupportResistanceService:
             calendar_issue = None
             if not frame.attrs.get("contains_mock"):
                 try:
-                    import exchange_calendars as xcals
+                    from app.services.trading_calendar_service import _xshg_calendar
 
-                    calendar = xcals.get_calendar("XSHG")
+                    calendar = _xshg_calendar()
                     sessions = calendar.sessions_in_range(frame.iloc[0]["trade_date"].isoformat(), frame.iloc[-1]["trade_date"].isoformat())
                     expected_dates = [pd.Timestamp(day).date().isoformat() for day in sessions]
                 except Exception as exc:  # noqa: BLE001 - no verified calendar means no box certification

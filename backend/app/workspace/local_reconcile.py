@@ -26,7 +26,7 @@ from app.workspace.local_atomic import write_json_atomic
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 HORIZONS = (1, 5)
-REPORT_VERSION = "local-reconcile-v2"
+REPORT_VERSION = "local-reconcile-v3"
 
 
 def _session_of_sequence(sequence: int) -> date:
@@ -113,7 +113,7 @@ def realised_outcomes(db, universe: list[str], base_day: date, *, as_of: datetim
             day += timedelta(days=1)
             decision = calendar.decision(day)
             if not decision.verified:
-                calendar_verified = False
+                # Stop at the first unknown date. Earlier verified targets remain known.
                 break
             if decision.is_trade_day:
                 sessions.append(day)
