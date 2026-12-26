@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
 from copy import deepcopy
+import hashlib
 import json
 import os
 import re
@@ -100,12 +101,14 @@ def _cache_entries_from_env() -> int:
 
 _BUNDLE_CACHE_MAX = _cache_entries_from_env()
 _BUNDLE_CACHE: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
+_GENERATION_PROOFS: OrderedDict[tuple[str, bytes], tuple[str, int, str, str]] = OrderedDict()
 _BUNDLE_CACHE_LOCK = threading.Lock()
 
 
 def clear_bundle_cache() -> None:
     with _BUNDLE_CACHE_LOCK:
         _BUNDLE_CACHE.clear()
+        _GENERATION_PROOFS.clear()
 
 
 
@@ -204,7 +207,49 @@ class LocalDisplayStore:
             raise ValueError("acceptance history does not match pointer")
         return records
 
-    def _load_pointer(self, path: Path) -> dict[str, Any] | None:
+    @staticmethod
+    def _remember_generation(path: Path, data: bytes, manifest, identity: str) -> None:
+        if not _BUNDLE_CACHE_MAX:
+            return
+        # Save only validated scalars. Never hold another chart tree for GC.
+        key = (str(path), hashlib.sha256(data).digest())
+        with _BUNDLE_CACHE_LOCK:
+            _GENERATION_PROOFS[key] = (identity, manifest.sequence, manifest.generated_at, manifest.expires_at)
+            _GENERATION_PROOFS.move_to_end(key)
+            while len(_GENERATION_PROOFS) > 100:
+                _GENERATION_PROOFS.popitem(last=False)
+
+    def _budget_manifest(self, path: Path, expected_id: str | None = None) -> dict | None:
+        """Recheck exact on-disk bytes before protecting or evicting a generation."""
+        if not self.FILE_RE.fullmatch(path.name) or path.parent != self.store_dir or path.is_symlink():
+            return None
+        if _BUNDLE_CACHE_MAX:
+            try:
+                before = path.stat()
+                if before.st_size > self.max_bytes or not path.is_file():
+                    return None
+                with path.open("rb") as handle:
+                    checksum = hashlib.file_digest(handle, "sha256").digest()
+                with _BUNDLE_CACHE_LOCK:
+                    proof = _GENERATION_PROOFS.get((str(path), checksum))
+                # Recheck after any wait for the shared cache lock.
+                after = path.stat()
+                if (path.is_symlink() or not os.path.samestat(before, after)
+                        or before.st_size != after.st_size or before.st_mtime_ns != after.st_mtime_ns
+                        or before.st_ctime_ns != after.st_ctime_ns):
+                    return None
+            except OSError:
+                return None
+            if proof is not None:
+                identity, sequence, generated, expires = proof
+                if expected_id is not None and identity != expected_id:
+                    return None
+                return {"sequence": sequence, "generated_at": generated, "expires_at": expires}
+        # Restart, cache miss or changed bytes: apply all original checks.
+        value = self._load_file(path, expected_id=expected_id)
+        return value["manifest"] if value is not None else None
+
+    def _load_pointer(self, path: Path, *, for_budget: bool = False) -> dict[str, Any] | None:
         try:
             if path.is_symlink() or path.stat().st_size > 65536:
                 return None
@@ -217,10 +262,13 @@ class LocalDisplayStore:
                 return None
             if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
                 return None
-            value = self._load_file(self.store_dir / name, expected_id=identity)
-            if value is None:
+            if for_budget:
+                manifest = self._budget_manifest(self.store_dir / name, identity)
+            else:
+                value = self._load_file(self.store_dir / name, expected_id=identity)
+                manifest = value["manifest"] if value is not None else None
+            if manifest is None:
                 return None
-            manifest = value["manifest"]
             if any(pointer.get(key) != manifest[key] for key in ("sequence", "generated_at", "expires_at")):
                 return None
             self._acceptance_history(pointer)
@@ -245,7 +293,7 @@ class LocalDisplayStore:
         files = [p for p in self.store_dir.glob("bundle_*.json") if self.FILE_RE.fullmatch(p.name)]
         if any(p.is_symlink() for p in files):
             raise ValueError("symlink generation rejected")
-        previous = self._load_pointer(self.previous_link) if self.previous_link.exists() else None
+        previous = self._load_pointer(self.previous_link, for_budget=True) if self.previous_link.exists() else None
         if self.previous_link.exists() and previous is None:
             raise ValueError("invalid previous generation pointer")
         protected = {target.name}
@@ -266,7 +314,7 @@ class LocalDisplayStore:
             if path.name in protected or int(self.FILE_RE.fullmatch(path.name)[1]) >= cutoff:
                 continue
             # The name only determines inspection order. Never evict by name alone.
-            if self._load_file(path) is None:
+            if self._budget_manifest(path) is None:
                 continue
             total -= path.stat().st_size
             count -= 1
@@ -294,7 +342,6 @@ class LocalDisplayStore:
             raise ValueError("bundle parts integrity verification failed")
         manifest_dict = bundle["manifest"]
         identity = digest(manifest_dict)
-        data = canonical(bundle)
         target = self.store_dir / f"bundle_{manifest.sequence}_{identity[:16]}.json"
         lock = LocalRunLock(self.lock_file)
         if not lock.acquire(reclaim_stale=False):
@@ -332,9 +379,8 @@ class LocalDisplayStore:
                         if existing is None or digest(existing["manifest"]) != identity:
                             raise ValueError("immutable bundle collision")
                         return self._receipt(manifest_dict, identity, "already_accepted")
-                    if not verify_bundle_integrity(bundle):
-                        raise ValueError("bundle parts integrity verification failed")
                     # Structural-only check: expiry is irrelevant for historical evidence.
+                    data = canonical(bundle)
                     extra = len(data)
                     evict = self._budget_plan(target, len(data), current, extra)
                     for path in evict:
@@ -353,8 +399,9 @@ class LocalDisplayStore:
             # A same-identity retry above is only a receipt lookup. Every new activation
             # uses receiver time; stored expired generations remain readable as STALE.
             activation_time = now or datetime.now(timezone.utc)
-            if not verify_bundle_integrity(bundle, now=activation_time):
+            if not manifest.valid_at(activation_time):
                 raise ValueError("bundle expired or generated in future")
+            data = canonical(bundle)
             if target.exists() and target.read_bytes() != data:
                 raise ValueError("immutable bundle collision")
             old_latest = self.latest_link.read_bytes() if self.latest_link.exists() else None
@@ -392,6 +439,7 @@ class LocalDisplayStore:
                 if created:
                     target.unlink(missing_ok=True)
                 raise
+            self._remember_generation(target, data, manifest, identity)
             return self._receipt(manifest_dict, identity, "accepted")
         finally:
             lock.release()

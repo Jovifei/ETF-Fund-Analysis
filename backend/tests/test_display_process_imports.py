@@ -19,6 +19,15 @@ def test_display_process_does_not_load_research_stack(role, tmp_path):
         AUTO_CREATE_SCHEMA="true",
         MARKET_PROVIDER="mock",
     )
+    if role == "worker":
+        # Production migrates separately. A warm metadata registry created by
+        # init_db() inside the worker can hide a missing foreign key mapping.
+        subprocess.run(
+            [sys.executable, "-B", "-c",
+             "import app.workspace.models; from app.db.session import init_db; init_db()"],
+            env=env, check=True, timeout=60,
+        )
+        env["AUTO_CREATE_SCHEMA"] = "false"
     probe = """
 import sys
 if sys.argv[1] == "worker":
@@ -37,6 +46,9 @@ else:
     scheduler.STOP = True
     scheduler.main()
 blocked = {"pandas", "numpy", "app.services.task_service", "app.services.decision_board_service", "app.workspace.jobs"}
+blocked.update({"app.providers.factory", "app.services.watchlist_service", "app.services.runtime_service"})
+if "app.scheduler" in sys.modules:
+    blocked.update({"sqlalchemy", "app.db.session", "app.models"})
 assert not blocked.intersection(sys.modules), sorted(blocked.intersection(sys.modules))
 """
     subprocess.run([sys.executable, "-B", "-c", probe, role], env=env, check=True, timeout=60)

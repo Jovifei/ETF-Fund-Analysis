@@ -8,15 +8,9 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
-
 from app.core.clock import SLOT_TIMES, MarketClock, MarketPhase, decision_board_due_slot
 from app.core.config import get_settings
 from app.core.logging import configure_logging
-from app.db.session import init_db, session_scope
-from app.models import DecisionBoardSlotRun, TaskRun
-from app.providers.factory import create_provider
-from app.services.runtime_service import RuntimeService
 from app.services.trading_calendar_service import TradingCalendarService
 
 if TYPE_CHECKING:
@@ -35,7 +29,24 @@ def _stop(*_: object) -> None:
     STOP = True
 
 
+# A disabled display host still handles stop signals. Leave its database
+# engine, mappings and providers uninitialized until a real job needs them.
+def session_scope():
+    from app.db.session import session_scope as open_session
+
+    return open_session()
+
+
+def create_provider(settings):
+    from app.providers.factory import create_provider as factory
+
+    return factory(settings)
+
+
 def _last_success(db, task_name: str) -> datetime | None:
+    from sqlalchemy import select
+    from app.models import TaskRun
+
     return db.scalar(
         select(TaskRun.finished_at)
         .where(TaskRun.task_name == task_name, TaskRun.status == "succeeded")
@@ -46,6 +57,9 @@ def _last_success(db, task_name: str) -> datetime | None:
 
 def _last_terminal_attempt(db, task_name: str) -> datetime | None:
     """Return the last completed attempt, regardless of success or failure."""
+    from sqlalchemy import select
+    from app.models import TaskRun
+
     return db.scalar(
         select(TaskRun.finished_at)
         .where(
@@ -109,6 +123,8 @@ def decision_board_due_slot_with_grace(
 
 def claim_decision_board_slot(db, slot_key: str, now: datetime) -> bool:
     """Durably claim one Shanghai decision-board slot; safe across restarts."""
+    from app.models import DecisionBoardSlotRun
+
     if db.get(DecisionBoardSlotRun, slot_key) is not None:
         return False
     try:
@@ -124,6 +140,8 @@ def claim_decision_board_slot(db, slot_key: str, now: datetime) -> bool:
 
 def _release_decision_board_slot(db, slot_key: str) -> None:
     """Release a failed claim so the same slot can retry inside its grace window."""
+
+    from app.models import DecisionBoardSlotRun
 
     claim = db.get(DecisionBoardSlotRun, slot_key)
     if claim is not None:
@@ -231,6 +249,9 @@ def tick() -> dict:
 
 
 def _tick_impl(settings, provider, task_holder: list[object | None]) -> dict:
+    from sqlalchemy import select
+    from app.models import TaskRun
+    from app.services.runtime_service import RuntimeService
     from app.services.task_service import TaskService
 
     clock = MarketClock(settings.timezone)
@@ -470,6 +491,8 @@ def main() -> None:
             time.sleep(5)
         return
     if settings.auto_create_schema:
+        from app.db.session import init_db
+
         init_db()
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)

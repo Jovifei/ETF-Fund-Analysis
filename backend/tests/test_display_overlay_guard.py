@@ -31,3 +31,60 @@ def test_rejects_wrong_database_or_custom_command(monkeypatch, field, value):
 
     monkeypatch.setattr(guard, "inspect", inspect)
     assert guard.postgres_ok("existing", "data") is (field is None)
+
+
+def _plan():
+    return {"status": "registry_matched", "registry_sha256": "d" * 64,
+            "target": ["a" * 40, "b" * 64], "rollback": ["c" * 40, "f" * 64]}
+
+
+@pytest.mark.parametrize("phase,change", [
+    ("before", ""), ("after", ""), ("after", "worker_file"), ("before", "wrong_id"),
+    ("after", "swapped"), ("after", "writable"), ("before", "missing_config"),
+    ("after", "wrong_project"), ("before", "unknown"),
+])
+def test_three_roles_must_match_the_selected_phase(monkeypatch, phase, change):
+    plan = _plan()
+    code, config = plan["rollback" if phase == "before" else "target"]
+    seen = []
+    ids = {"api": "1" * 64, "worker": "2" * 64, "scheduler": "3" * 64}
+
+    def inspect(name, projection):
+        role = name.split("-")[1]
+        assert "SHADOW_SYNC_CODE_SHA=" + code in projection
+        assert "SHADOW_SYNC_CONFIG_HASH=" + config in projection
+        assert "SHADOW_SYNC_ENABLED=true" in projection
+        assert "bundle_identity_registry.json" in projection and ".RW" in projection
+        fields = [role, "demo", "true", ids[role], "display", "disabled", "code", "config", "enabled", "readonly"]
+        if role == "api" and change == "wrong_id":
+            fields.remove("code")
+        if role == "worker" and change == "missing_config":
+            fields.remove("config")
+        if role == "api" and change == "wrong_project":
+            fields[1] = "other"
+        if role == "worker" and change == "swapped" and ids["worker"] in seen:
+            fields[3] = "4" * 64
+        if role == "scheduler" and change == "writable":
+            fields.remove("readonly")
+        if role == "scheduler" and change == "unknown":
+            fields.append("extra")
+        return fields
+
+    def registry_hash(container):
+        seen.append(container)
+        return "e" * 64 if container == ids["worker"] and change == "worker_file" else "d" * 64
+
+    monkeypatch.setattr(guard, "inspect", inspect)
+    monkeypatch.setattr(guard, "registry_hash", registry_hash)
+    assert guard.producers_ok("demo", phase, plan) is (not change)
+    if not change:
+        assert set(seen) == set(ids.values())
+
+
+@pytest.mark.parametrize("change", ["status", "registry_sha256", "rollback", "target", "phase"])
+def test_invalid_plan_never_calls_docker(monkeypatch, change):
+    plan = _plan()
+    if change != "phase":
+        plan[change] = "untrusted"
+    monkeypatch.setattr(guard, "inspect", lambda *args: pytest.fail("invalid plan used"))
+    assert not guard.producers_ok("demo", None if change == "phase" else "before", plan)

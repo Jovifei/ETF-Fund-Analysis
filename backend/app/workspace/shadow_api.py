@@ -26,29 +26,56 @@ def _verify(body, request, settings, domain, *, path='/api/shadow/sync'):
         raise HTTPException(401, 'request authentication rejected') from None
 
 
+def _decode_single(raw, encoding, settings):
+    limit = min(getattr(settings, "local_display_v2_max_decompressed_bytes", 67108864),
+                settings.shadow_sync_max_request_bytes)
+    if type(limit) is not int or limit <= 0:
+        raise HTTPException(413, "invalid decompressed bundle limit")
+    if encoding == "gzip":
+        import gzip
+        import zlib
+        from io import BytesIO
+
+        try:
+            with gzip.GzipFile(fileobj=BytesIO(raw)) as stream:
+                raw = stream.read(limit + 1)
+        except (OSError, EOFError, zlib.error):
+            raise HTTPException(400, "invalid gzip payload") from None
+    elif encoding == "xz":
+        import lzma
+
+        # Bound the decoder dictionary independently of the JSON output.
+        try:
+            decoder = lzma.LZMADecompressor(format=lzma.FORMAT_XZ, memlimit=12 * 1024 * 1024)
+            raw = decoder.decompress(raw, max_length=limit + 1)
+        except lzma.LZMAError:
+            raise HTTPException(400, "invalid xz payload") from None
+        if len(raw) <= limit and (not decoder.eof or decoder.unused_data):
+            raise HTTPException(400, "invalid xz stream")
+    elif encoding not in ("", "identity"):
+        raise HTTPException(415, "unsupported bundle encoding")
+    if len(raw) > limit:
+        raise HTTPException(413, "decompressed bundle too large")
+    return raw
+
+
 @router.post('/sync')
 async def sync(request: Request):
+    import json
+
     target=store();settings=get_settings();_producer_auth(request,settings)
     raw=await _read_bounded(request,settings.shadow_sync_max_request_bytes)
     domain=sync_domain(settings)
     try:
         with domain.locked():
             _verify(raw,request,settings,domain)
-            if request.headers.get('content-encoding','').lower() == 'gzip':
-                import gzip
-                from io import BytesIO
-                limit=min(getattr(settings,'local_display_v2_max_decompressed_bytes',67108864),
-                          settings.shadow_sync_max_request_bytes)
-                if type(limit) is not int or limit <= 0:
-                    raise HTTPException(413,'invalid decompressed bundle limit')
-                try:
-                    with gzip.GzipFile(fileobj=BytesIO(raw)) as stream:
-                        raw=stream.read(limit+1)
-                except Exception:
-                    raise HTTPException(400,'invalid gzip payload') from None
-                if len(raw)>limit:
-                    raise HTTPException(413,'decompressed bundle too large')
-            return _publish_decoded(raw,target,settings,domain)
+            encodings = request.headers.getlist("content-encoding")
+            if len(encodings) > 1:
+                raise HTTPException(415, "ambiguous bundle encoding")
+            raw = _decode_single(raw, encodings[0].lower() if encodings else "", settings)
+            value, size = json.loads(raw), len(raw)
+            del raw
+            return _publish_value(value, size, target, settings, domain)
     except HTTPException:
         raise
     except (ValueError,TypeError,KeyError,OSError,RecursionError):
@@ -58,7 +85,10 @@ async def sync(request: Request):
 def _publish_decoded(raw_body,target,settings,domain=None):
     """Shared atomic publish for single-request and reassembled chunked bundles."""
     import json
-    value = json.loads(raw_body)
+    return _publish_value(json.loads(raw_body), len(raw_body), target, settings, domain)
+
+
+def _publish_value(value, size, target, settings, domain):
     if not isinstance(value, dict) or not isinstance(value.get('manifest'), dict):
         raise ValueError('invalid bundle envelope')
     manifest = value.get('manifest', {})
@@ -104,7 +134,7 @@ def _publish_decoded(raw_body,target,settings,domain=None):
     if domain is not None:
         # V1 retains its own exact receipt/validation contract, but shares the disk
         # domain. This conservative peak allowance covers blobs, manifest and pointers.
-        domain.reserve(2 * len(raw_body) + 4096)
+        domain.reserve(2 * size + 4096)
     return target.publish(value)
 
 

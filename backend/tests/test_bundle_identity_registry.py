@@ -73,3 +73,30 @@ def test_new_producer_candidate_has_isolated_evidence_and_current_is_retained():
     assert entry["evidence_ref"] == "docs/变更记录/ETF-20261203-09.md"
     assert bundle_identity.approved_identity(CURRENT_CODE_SHA, CURRENT_CONFIG_HASH) is not None
     assert bundle_identity.current_identity()["code_sha"] == QUALIFIED_CODE_SHA
+
+
+def test_plan_checks_both_identities_and_hashes_exact_release_file(tmp_path, capsys):
+    import hashlib
+
+    cli = load_cli("check_bundle_identity")
+    path = tmp_path / "reviewed.json"
+    raw = bundle_identity.DEFAULT_REGISTRY.read_bytes()
+    path.write_bytes(raw)
+    args = ["--registry", str(path), "--code-sha", QUALIFIED_CODE_SHA, "--config-hash", CURRENT_CONFIG_HASH,
+            "--rollback-code-sha", CURRENT_CODE_SHA, "--rollback-config-hash", CURRENT_CONFIG_HASH]
+    assert cli.main(args) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result == {"status": "registry_matched", "registry_sha256": hashlib.sha256(raw).hexdigest(),
+                      "target": [QUALIFIED_CODE_SHA, CURRENT_CONFIG_HASH],
+                      "rollback": [CURRENT_CODE_SHA, CURRENT_CONFIG_HASH]}
+    for index, value in [(3, "a" * 40), (9, "b" * 64), (7, "a" * 40)]:
+        wrong = args.copy()
+        wrong[index] = value
+        assert cli.main(wrong) == 1
+        assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    assert cli.main(args[:-2]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "blocked"
+    for broken in [b"{", b'{"identities": [],' + raw.lstrip()[1:], b'{"registry_version":"invalid"}']:
+        path.write_bytes(broken)
+        assert cli.main(args) == 1
+        assert json.loads(capsys.readouterr().out) == {"status": "blocked"}

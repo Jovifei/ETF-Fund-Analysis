@@ -11,7 +11,7 @@ import app.models  # noqa: F401  # register all ORM tables on Base metadata
 import app.scheduler as scheduler
 from app.core.config import get_settings
 from app.db.base import Base
-from app.models import Instrument, TaskRun
+from app.models import DecisionBoardSlotRun, Instrument, TaskRun
 from app.services.task_service import TaskExecutionError
 from app.workspace.refresh_policy import intraday_refresh_minutes
 from sqlalchemy import create_engine, select
@@ -166,7 +166,7 @@ def _run_fake_tick(
     try:
         holder: list[object | None] = [None]
         result = scheduler._tick_impl(get_settings(), object(), holder)
-        claims = set(db.scalars(select(scheduler.DecisionBoardSlotRun.slot_key)).all())
+        claims = set(db.scalars(select(DecisionBoardSlotRun.slot_key)).all())
         return result, calls, claims
     finally:
         db.close()
