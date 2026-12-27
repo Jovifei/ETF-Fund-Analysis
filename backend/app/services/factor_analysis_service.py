@@ -388,6 +388,10 @@ class FactorAnalysisService:
         self.settings = settings or get_settings()
         self.strategy = self.settings.load_strategy()
 
+    @property
+    def _benchmark_code(self) -> str:
+        return str(self.strategy.get("signal", {}).get("regime_benchmark", "510300.SH"))
+
     def _panel(self, db: Session, *, instrument_ids: set[int] | None = None) -> pd.DataFrame:
         query = select(Instrument).where(Instrument.enabled.is_(True))
         if instrument_ids is not None:
@@ -468,7 +472,7 @@ class FactorAnalysisService:
         panel.attrs["research_input_contract"] = research_input_contract
         panel.attrs["universe_contract"] = universe_contract
         panel.attrs["classification_contract"] = classification_contract
-        benchmark_code = str(self.strategy["signal"].get("regime_benchmark", "510300.SH"))
+        benchmark_code = self._benchmark_code
         panel = add_oss_research_factor_diagnostics(panel, benchmark_code)
         # groupby/apply/concat/merge operations are not an evidence store;
         # reattach the explicit contract after enrichment instead of relying on
@@ -564,7 +568,7 @@ class FactorAnalysisService:
                 "horizon_contract": list(horizons),
                 "oss_research_factors": list(OSS_RESEARCH_FACTORS),
                 "oss_factor_scope": "factor-analysis-only; excluded from production forecast feature templates",
-                "benchmark_exposure": f"rolling 60-session beta/correlation versus {benchmark_code}",
+                "benchmark_exposure": f"rolling 60-session beta/correlation versus {self._benchmark_code}",
                 "promotion_policy": "manual review plus walk-forward/holdout/ablation required",
                 "price_basis_policy": "canonical_research_history_v1",
                 "point_in_time_revision_qualified": False,

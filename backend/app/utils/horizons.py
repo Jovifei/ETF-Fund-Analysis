@@ -55,3 +55,35 @@ def aligned_research_horizons(strategy: Mapping[str, Any]) -> tuple[int, ...]:
             f"got forecast={forecast}, factor_analysis={factors}"
         )
     return forecast
+
+
+FORECAST_SHORTAGES = frozenset({
+    "history_too_short", "feature_shortage", "feature_or_sample_shortage",
+    "not_enough_neighbors", "insufficient_independent_windows",
+})
+
+
+def forecast_shortage(diagnostics) -> str | None:
+    reason = diagnostics.get("reason") if isinstance(diagnostics, dict) else None
+    return reason if isinstance(reason, str) and reason in FORECAST_SHORTAGES else None
+
+
+def forecast_evidence(row, *, available: bool) -> dict:
+    """Expose only consistent historical counts. Never guess missing thresholds."""
+    if row is None:
+        return {"unavailable_reason": "forecast_snapshot_missing"}
+    diagnostics = getattr(row, "diagnostics_json", None)
+    if not isinstance(diagnostics, dict):
+        diagnostics = {}
+    reason = forecast_shortage(diagnostics)
+    result = {} if available else {"unavailable_reason": reason or "forecast_value_missing"}
+    count = diagnostics.get("effective_non_overlapping_neighbor_count")
+    if type(count) is not int or type(row.sample_count) is not int or not 0 <= count <= row.sample_count:
+        return result
+    if not available:
+        minimum = diagnostics.get("minimum_effective_windows")
+        if reason != "insufficient_independent_windows" or type(minimum) is not int or not count < minimum <= row.sample_count:
+            return result
+        result["minimum_effective_windows"] = minimum
+    result["effective_non_overlapping_neighbor_count"] = count
+    return result

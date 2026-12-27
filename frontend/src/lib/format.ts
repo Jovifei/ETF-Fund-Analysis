@@ -42,7 +42,35 @@ export function levelDirectionLabel(level: SupportLevel): string {
   const value = levelDirection(level)
   return value === 'support' ? '支撑' : value === 'resistance' ? '压力' : '方向未知'
 }
-export function frequency(forecast: Forecast | undefined) { return forecast && typeof forecast.p_up === 'number' ? `${num(forecast.p_up * 100, 0)}%` : '—' }
+export function forecastUsable(f?: Forecast): boolean {
+  const p = f?.p_up
+  return !!f && !f.unavailable_reason && typeof p === 'number' && p >= 0 && p <= 1
+    && typeof f.expected_return === 'number' && Number.isFinite(f.expected_return)
+}
+export function forecastEvidence(f?: Forecast): string {
+  const n = f?.effective_non_overlapping_neighbor_count
+  const min = f?.minimum_effective_windows
+  const raw = f?.sample_count
+  const hasCount = typeof n === 'number' && typeof raw === 'number'
+    && Number.isSafeInteger(n) && Number.isSafeInteger(raw) && n >= 0 && n <= raw
+  if (forecastUsable(f)) return hasCount ? `独立区间 ${n} 个` : ''
+  switch (f?.unavailable_reason) {
+    case 'insufficient_independent_windows':
+      return hasCount && typeof min === 'number' && Number.isSafeInteger(min) && n < min && min <= raw
+        ? `独立区间 ${n} 个，至少需要 ${min} 个。相似样本的后续行情有重叠。`
+        : '独立区间不足。相似样本的后续行情有重叠。'
+    case 'history_too_short': return '可用日线历史不足。'
+    case 'feature_shortage': return '缺少可比较的指标。'
+    case 'feature_or_sample_shortage':
+    case 'not_enough_neighbors': return '可比较的历史样本不足。'
+    case 'forecast_snapshot_missing': return '尚无这个期限的研究记录。'
+    default: return '没有可核验的完整结果。'
+  }
+}
+export function frequency(forecast: Forecast | undefined) {
+  const p = forecast?.p_up
+  return !forecast?.unavailable_reason && typeof p === 'number' && p >= 0 && p <= 1 ? `${num(p * 100, 0)}%` : '—'
+}
 // A calibrated string alone is not a profile-bound model/data/horizon proof.
 export function forecastLabel(_forecast?: Forecast) { return '历史相似样本上涨频率' }
 export function metricLabel(value: Metric | undefined) { return value?.label ?? '数据不足' }

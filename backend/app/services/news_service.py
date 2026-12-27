@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import uuid4
 
@@ -82,6 +83,7 @@ class NewsService:
         return HeuristicNewsAnalysis([title], [], ["仅基于标题与可用摘要，需结合行情验证"] if summary is None else [], [item.theme_l2 for item in matches], direction, "1w", float(score))
 
     def _analysis_input(self, record: NewsRecord) -> VerifiedAnalysisInput:
+        published = self._publication_time(record.published_at)
         source = record.source.strip().lower()
         source_is_mock = source in {"mock", "mock-news"} or source.startswith(("mock:", "mock-news:"))
         is_mock = isinstance(self.provider, MockProvider) or getattr(self.provider, "name", "").strip().lower() == "mock" or source_is_mock
@@ -89,8 +91,8 @@ class NewsService:
             instrument=None,
             provenance=DataProvenance(
                 source=record.source,
-                source_timestamp=record.published_at,
-                data_cutoff=record.published_at,
+                source_timestamp=published,
+                data_cutoff=published,
                 freshness=Freshness.DEGRADED if is_mock else Freshness.UNKNOWN,
                 degraded=is_mock,
                 mock=is_mock,
@@ -149,6 +151,10 @@ class NewsService:
         item.analysis_status = envelope.status.value
         return envelope
 
+    def _publication_time(self, value: datetime) -> datetime:
+        tz = self.settings.timezone
+        return value.replace(tzinfo=tz) if value.tzinfo is None else value.astimezone(tz)
+
     def _store(
         self,
         db: Session,
@@ -160,18 +166,31 @@ class NewsService:
         reuse_analysis: bool = False,
     ) -> None:
         heuristic = self._heuristic_analysis(record.title, record.summary)
+        published = self._publication_time(record.published_at)
+        quality_hash = stable_hash({**record.to_dict(), "published_at": published, "heuristic": heuristic.model_dump()})
         if existing is None:
-            existing = NewsItem(source=record.source, source_id=record.source_id, title=record.title, published_at=record.published_at, quality_hash=stable_hash({**record.to_dict(), "heuristic": heuristic.model_dump()}))
+            existing = NewsItem(
+                source=record.source, source_id=record.source_id, title=record.title,
+                published_at=published, fetched_at=datetime.now(UTC), quality_hash=quality_hash,
+            )
             db.add(existing)
             db.flush()
             counters["inserted"] += 1
         else:
             counters["updated"] += 1
-        existing.title, existing.summary, existing.url, existing.published_at = record.title, record.summary, record.url, record.published_at
+            # A revised article must not be assigned the capture time of a prior version.
+            if (
+                existing.title != record.title or (existing.summary or "") != (record.summary or "")
+                or self._publication_time(existing.published_at) != published
+                or existing.affected_themes_json != heuristic.affected_themes
+                or existing.impact_score != heuristic.impact_score
+            ):
+                existing.fetched_at = datetime.now(UTC)
+        existing.title, existing.summary, existing.url, existing.published_at = record.title, record.summary, record.url, published
         existing.facts_json, existing.inferences_json, existing.risk_flags_json = heuristic.facts, heuristic.inferences, heuristic.risk_flags
         existing.affected_themes_json, existing.impact_direction, existing.impact_horizon, existing.impact_score = heuristic.affected_themes, heuristic.impact_direction, heuristic.impact_horizon, heuristic.impact_score
         existing.llm_model = None
-        existing.quality_hash = stable_hash({**record.to_dict(), "heuristic": heuristic.model_dump()})
+        existing.quality_hash = quality_hash
         if reuse_analysis:
             counters["analysis_reused"] += 1
             return

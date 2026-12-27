@@ -6,7 +6,7 @@ Private holdings are joined per request and never enter a shared response cache.
 """
 from __future__ import annotations
 
-from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS
+from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS, forecast_evidence
 import json
 from collections import OrderedDict
 from datetime import UTC, datetime, time
@@ -379,8 +379,9 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
         if item and not forecast_issues[str(horizon)]:
             forecast_rows[str(horizon)] = {name: getattr(item, name) for name in ("p_up", "expected_return", "q10", "q50", "q90", "sample_count", "confidence", "calibration_status", "model_version", "config_hash", "terminal_price_q10", "terminal_price_q50", "terminal_price_q90")}
             forecast_rows[str(horizon)]["as_of_date"] = iso(item.as_of_date)
-            if item.expected_return is None or item.p_up is None:
-                forecast_rows[str(horizon)]["unavailable_reason"] = (item.diagnostics_json or {}).get("reason") or "forecast_value_missing"
+            forecast_rows[str(horizon)].update(
+                forecast_evidence(item, available=item.expected_return is not None and item.p_up is not None)
+            )
     from app.providers.data_contract import history_issues
     history_key = ("history_issue", inst.id)
     if _cache is not None and history_key in _cache:

@@ -304,3 +304,16 @@ describe('published market context on the overview', () => {
     expect(card.text()).not.toContain('actionable=false')
   })
 })
+
+
+it('does not offer server computation or an empty server outlook in local display mode', async () => {
+  const { wrapper } = await openOverview(local)
+  const section = wrapper.findAll('details').find(x => x.text().includes('预测的计算与边界'))
+  expect(section).toBeDefined()
+  section!.element.open = true
+  await section!.trigger('toggle')
+  await flushPromises()
+  expect(section!.find('outlook-panel-stub').exists()).toBe(false)
+  expect(section!.text()).toContain('本地计算')
+  expect(section!.text()).toContain('60 个交易日')
+})

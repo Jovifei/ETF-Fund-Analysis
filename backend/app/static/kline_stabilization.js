@@ -196,10 +196,10 @@ function legendHtml() {
     <div style="height:8px"></div>
     <div class="macd-legend-grid" style="grid-template-columns:repeat(5, 1fr)">
       <div class="macd-legend-item"><span class="dk-st dk-tr label">超买</span><span class="desc">J&gt;100 · 短期过热 · 回调风险高</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-tx label">偏高</span><span class="desc">J 90~100 · 动能偏强 · 谨慎追高</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tx label">偏高</span><span class="desc">J 90~100 · 单凭位置无法判断动能方向</span></div>
       <div class="macd-legend-item"><span class="dk-st dk-tm label">健康</span><span class="desc">J 20~90 K≥D · 趋势健康 · 可持有</span></div>
       <div class="macd-legend-item"><span class="dk-st dk-tr label">死叉</span><span class="desc">K下穿D · 空头信号 · 短线看跌</span></div>
-      <div class="macd-legend-item"><span class="dk-st dk-tb label">低位</span><span class="desc">J&lt;20 · 超卖 · 反弹概率升高</span></div>
+      <div class="macd-legend-item"><span class="dk-st dk-tb label">低位</span><span class="desc">J≤20 · 反弹尚需确认</span></div>
     </div>
     <div style="height:8px"></div>
     <div class="macd-legend-grid">

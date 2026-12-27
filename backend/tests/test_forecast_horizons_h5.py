@@ -108,3 +108,30 @@ def test_scenario_path_never_extends_past_ten_sessions_to_bound_bundle_size():
     candles = DecisionBoardService._forecast_scenario(history, forecasts)
     assert len(candles) == 7
     assert candles[-1]["anchor_horizons"] == [1, 3, 7]
+
+
+def test_forecast_payload_only_passes_consistent_window_counts():
+    fields = dict(
+        model_version="m", feature_schema_version="f", config_hash="c", input_hash="i",
+        expected_return=None, q10=None, q50=None, q90=None, p_up=None, confidence=None,
+        calibration_status="not_calibrated", as_of_date=date(2026, 10, 21), sample_count=80,
+    )
+    diagnostics = {
+        "reason": "insufficient_independent_windows", "effective_non_overlapping_neighbor_count": 7,
+        "minimum_effective_windows": 10, "extra": "private field",
+    }
+
+    def project(values):
+        return DecisionBoardService._forecast_payload(SimpleNamespace(**fields, diagnostics_json=values))
+
+    payload = project(diagnostics)
+    assert payload["effective_non_overlapping_neighbor_count"] == 7
+    assert payload["minimum_effective_windows"] == 10
+    assert "private field" not in str(payload)
+    for bad in (True, 2.5, -1, "6", 10, 81):
+        malformed = project({**diagnostics, "effective_non_overlapping_neighbor_count": bad})
+        assert "effective_non_overlapping_neighbor_count" not in malformed
+        assert "minimum_effective_windows" not in malformed
+    for bad in ("text", [], 4, {"reason": ["invalid"]}):
+        assert project(bad)["unavailable_reason"] == "forecast_value_missing"
+    assert project({"reason": "insufficient_independent_windows"})["unavailable_reason"] == diagnostics["reason"]

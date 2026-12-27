@@ -275,3 +275,51 @@ describe('detail data refresh lifecycle', () => {
     expect(api).toHaveBeenCalledTimes(2)
   })
 })
+
+
+describe('forecast evidence in local display mode', () => {
+  it('reads only the selected bundle and distinguishes absent results from an observed zero', async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      if (path.includes('/chart?')) return chart
+      return {
+        ...detail, research_source: 'local_bundle', generation: 8,
+        availability: { ...detail.availability, forecasts: { status: 'available', reason_code: null } },
+        forecasts: {
+          '1': { p_up: 0, expected_return: 0, sample_count: 80, calibration_status: 'not_calibrated' },
+          '20': { p_up: null, expected_return: null, unavailable_reason: 'insufficient_independent_windows' },
+          '60': { p_up: null, expected_return: null, sample_count: 80,
+            effective_non_overlapping_neighbor_count: 7, minimum_effective_windows: 10,
+            unavailable_reason: 'insufficient_independent_windows' },
+        },
+      }
+    })
+    const wrapper = await openDetail(true, '/etf/510300.SH?tab=forecast&generation=8')
+    expect(wrapper.find('outlook-panel-stub').exists()).toBe(false)
+    const cards = wrapper.findAll('.forecast-card')
+    expect(cards).toHaveLength(5)
+    expect(cards[0]!.text()).toContain('历史相似样本上涨频率 0%')
+    expect(cards[3]!.text()).toContain('独立区间不足')
+    expect(cards[3]!.text()).not.toContain('至少')
+    expect(cards[4]!.text()).toContain('3个月')
+    expect(cards[4]!.text()).toContain('独立区间 7 个，至少需要 10 个')
+    expect(cards[4]!.text()).not.toContain('0%')
+    expect(wrapper.text()).not.toContain('上涨概率')
+    expect(vi.mocked(api).mock.calls.some(([path]) => path.includes('research-outlook'))).toBe(false)
+  })
+
+  it('preserves the database research panel', async () => {
+    const wrapper = await openDetail(true, '/etf/510300.SH?tab=forecast')
+    expect(wrapper.find('outlook-panel-stub').exists()).toBe(true)
+  })
+})
+
+
+it('keeps a local forecast visible when an older record omits other availability modules', async () => {
+  vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?') ? chart : {
+    ...detail, research_source: 'local_bundle', availability: { forecasts: { status: 'available' } },
+    forecasts: { '60': { unavailable_reason: 'insufficient_independent_windows', sample_count: 80 } },
+  })
+  const wrapper = await openDetail(false, '/etf/510300.SH?tab=forecast')
+  expect(wrapper.findAll('.forecast-card')).toHaveLength(5)
+  expect(wrapper.text()).toContain('独立区间不足')
+})

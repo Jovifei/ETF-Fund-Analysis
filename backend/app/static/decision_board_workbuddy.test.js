@@ -22,7 +22,7 @@ function load(){
   const node=()=>({classList:{add(){},remove(){},toggle(){}},addEventListener(){},getBoundingClientRect(){return{width:900}},getContext(){return{}},textContent:'',value:'',innerHTML:''});
   const requests=[];
   const context={console,Headers,URL,FormData,AbortController,clearInterval,clearTimeout,setInterval:()=>0,setTimeout:()=>0,requestAnimationFrame:()=>{},document:{cookie:'',addEventListener(){},querySelector(){return node()},querySelectorAll(){return[]}},window:{devicePixelRatio:1,location:{origin:'http'}},fetch:async(...args)=>{requests.push(args);return {ok:true,status:200,headers:{get:()=> 'application/json'},json:async()=>({rows:[]})};}};
-  context.globalThis=context;vm.runInNewContext(`${source}\nglobalThis.__comparisonHtml=comparisonHtml;globalThis.__api=api;`,context,{filename:'decision_board_workbuddy.js'});return {...context.WorkBuddyDecisionBoard,comparisonHtml:context.__comparisonHtml,api:context.__api,requests};
+  context.globalThis=context;vm.runInNewContext(`${source}\nglobalThis.__forecastHtml=forecastHtml;globalThis.__comparisonHtml=comparisonHtml;globalThis.__api=api;`,context,{filename:'decision_board_workbuddy.js'});return {...context.WorkBuddyDecisionBoard,forecastHtml:context.__forecastHtml,comparisonHtml:context.__comparisonHtml,api:context.__api,requests};
 }
 test('KDJ follows reference thresholds exactly',()=>{const ui=load();assert.match(ui.kdjInterpret({j:89,k:60,d:50}).note,/J 20~90/);assert.match(ui.kdjInterpret({j:90,k:60,d:50}).note,/J 90~100/);assert.match(ui.kdjInterpret({j:101,k:70,d:60}).note,/J>100/);assert.match(ui.kdjInterpret({j:19,k:20,d:10}).note,/J<20/);});
 test('KDJ keeps uncertain crosses and persistent weakness distinct from confirmed crosses',()=>{
@@ -146,4 +146,22 @@ test('atrHtml formats risk bucket, percentage, and atr_pct_fixed_v1 metadata', (
   assert.match(html, /ATR14: 0\.0456/);
   assert.match(html, /规则: atr_pct_fixed_v1/);
   assert.match(html, /class="atr-mid"/);
+});
+
+
+test('forecast cells distinguish independent windows, zero frequency and missing data',()=>{
+  const ui=load();
+  const row=f=>({forecast:f,forecasts:{'1':f}});
+  const zero=ui.forecastHtml(row({p_up:0,expected_return:0,calibration_status:'not_calibrated'}));
+  assert.match(zero,/历史相似样本上涨占比 0%/);
+  assert.doesNotMatch(zero,/上涨概率/);
+  const gap={p_up:null,expected_return:null,unavailable_reason:'insufficient_independent_windows',sample_count:80};
+  assert.match(ui.forecastHtml(row(gap)),/独立样本不足/);
+  const counts={...gap,effective_non_overlapping_neighbor_count:7,minimum_effective_windows:10};
+  assert.match(ui.forecastHtml(row(counts)),/独立区间 7 个，至少需要 10 个/);
+  assert.doesNotMatch(ui.forecastHtml(row({...counts,minimum_effective_windows:4})),/至少需要/);
+  assert.doesNotMatch(ui.kdjInterpret({j:94,k:60,d:50}).note,/动能偏/);
+  for(const asset of ['decision_board_workbuddy.html','kline_stabilization.js']){
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname,asset),'utf8'),/动能偏[强弱]/);
+  }
 });

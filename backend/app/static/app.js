@@ -442,7 +442,7 @@ function decisionDetailHtml(detail) {
     return `<article class="detail-forecast-card${selectedClass}" aria-label="${escapeHtml(`${HORIZON_NAMES[horizon]}预测`)}">
       <div class="forecast-label">FORECAST · 非实际结果 · 仅供研究</div><h4>${escapeHtml(`${HORIZON_NAMES[horizon]}预测`)}</h4>
       <div class="detail-forecast-card-grid">${[
-        ['预测涨幅', forecast?.expected_return == null ? '当前未提供' : decisionPercent(forecast?.expected_return)], ['上涨概率', forecast?.p_up == null ? '当前未提供' : decisionPercent(forecast?.p_up)], ['q10/q50/q90', `${decisionPercent(forecast?.q10)} / ${decisionPercent(forecast?.q50)} / ${decisionPercent(forecast?.q90)}`], ['置信度', fmt(forecast?.confidence, 0)], ['校准状态', decisionCellText(forecast?.calibration_status)],
+        ['预测涨幅', forecast?.expected_return == null ? '当前未提供' : decisionPercent(forecast?.expected_return)], ['历史相似样本上涨频率', forecast?.p_up == null ? '当前未提供' : decisionPercent(forecast?.p_up)], ['q10/q50/q90', `${decisionPercent(forecast?.q10)} / ${decisionPercent(forecast?.q50)} / ${decisionPercent(forecast?.q90)}`], ['置信度', fmt(forecast?.confidence, 0)], ['校准状态', decisionCellText(forecast?.calibration_status)],
       ].map(([label, value]) => metric(label, value)).join('')}</div>
       <div class="forecast-card-disclaimer">研究情景 · 非实际结果 · 不构成投资建议</div></article>`;
   }).join('');
@@ -1271,7 +1271,7 @@ function forecastCell(item) {
   return `<div class="forecast-surface" aria-label="FORECAST · 非实际结果">
     <div class="forecast-label">FORECAST · 非实际结果 · 未校准</div>
     <div class="forecast-horizon">${escapeHtml(f.horizon == null ? '—' : `${f.horizon}日`)}</div>
-    <div class="forecast-value">p(up) ${escapeHtml(f.p_up == null ? '—' : pct(f.p_up, 1, true))}</div>
+    <div class="forecast-value">历史相似样本上涨频率 ${escapeHtml(f.p_up == null ? '—' : pct(f.p_up, 1, true))}</div>
     <div class="forecast-range">E[r] ${escapeHtml(pct(f.expected_return, 2, true))} · q10/q50/q90 ${escapeHtml(pct(f.q10, 2, true))} / ${escapeHtml(pct(f.q50, 2, true))} / ${escapeHtml(pct(f.q90, 2, true))}</div>
     ${corridor}
     <div class="forecast-meta">n=${escapeHtml(f.sample_count == null ? '—' : f.sample_count)} · ${escapeHtml(f.calibration_status || 'not_calibrated')} · ${escapeHtml(f.model_version || '—')}</div>

@@ -6,7 +6,17 @@ const HORIZONS = [1, 3, 7, 20, 60];
 const HORIZON_LABELS = {1:'明日',3:'3日',7:'7日',20:'一个月',60:'3个月'};
 function horizonLabel(h){return HORIZON_LABELS[Number(h)]||`${h}日`;}
 function forecastAvailable(f){return numeric(f?.expected_return)&&numeric(f?.p_up);}
-function unavailableText(f){const r=f?.unavailable_reason;return r==='insufficient_independent_windows'?'独立样本不足':r==='history_too_short'?'历史不足':r?'样本不足':'未生成';}
+function unavailableText(f){
+  const r=f?.unavailable_reason;
+  if(r==='insufficient_independent_windows'){
+    const n=f.effective_non_overlapping_neighbor_count, min=f.minimum_effective_windows;
+    return [n,min,f.sample_count].every(Number.isSafeInteger)&&n>=0&&n<min&&min<=f.sample_count
+      ?`独立区间 ${n} 个，至少需要 ${min} 个`:'独立样本不足';
+  }
+  if(r==='history_too_short')return '历史不足';
+  if(r==='feature_shortage')return '指标不足';
+  return !r||r==='forecast_snapshot_missing'?'未生成':'样本不足';
+}
 const GROUPS = ['可加仓', '可入场', '可试探', '观望', '减仓'];
 const GROUP_META = Object.freeze({
   '可加仓': {cls:'add', reason:'J<90 · 上涨放量 · MA多头排列'},
@@ -42,7 +52,7 @@ function kdjInterpret(kdj={}){
   const death=kdj?.kind==='death'||(Number.isFinite(k)&&Number.isFinite(d)&&k<d&&kdj?.death===true);
   if(death)return {score:18,label:`J=${fmt(j,1)} · 死叉`,note:'K下穿D · 空头信号 · 短线谨慎',tone:'hot'};
   if(j>=100)return {score:20,label:`J=${fmt(j,1)} · 超买`,note:j===100?'J=100 · 短期过热':'J>100 · 短期过热 · 回调风险高',tone:'hot'};
-  if(j>=90)return {score:36,label:`J=${fmt(j,1)} · 偏高`,note:'J 90~100 · 动能偏强 · 谨慎追高',tone:'warn'};
+  if(j>=90)return {score:36,label:`J=${fmt(j,1)} · 偏高`,note:'J 90~100 · 单凭位置无法判断动能方向',tone:'warn'};
   if(j<=20)return {score:62,label:`J=${fmt(j,1)} · 低位`,note:j===20?'J=20 · 低位':'J<20 · 超卖 · 等待反弹确认',tone:'good'};
   if(kdj?.label==='K低于D'||k<d)return {score:50,label:`J=${fmt(j,1)} · K低于D`,note:'K<D，当前未确认新下穿',tone:'neutral'};
   return {score:88,label:`J=${fmt(j,1)} · 健康`,note:'J 20~90 且 K≥D · 趋势健康',tone:'good'};
@@ -71,7 +81,7 @@ function kdjHtml(kdj={}){const info=kdjInterpret(kdj),cls=info.tone==='hot'?'kdj
 function tdHtml(td={}){const cls=td.kind==='buy'?'td-buy':td.kind==='sell'?'td-sell':'td-none',count=Number(String(td.label||'').match(/(\d+)$/)?.[1]||0),note=count>=9?(td.kind==='sell'?'上涨衰竭参考':'下跌衰竭参考'):'';return `<div class="metric-stack"><span class="metric-badge ${cls}">${esc(td.label||'—')}</span>${note?`<small>${esc(note)}</small>`:''}</div>`;}
 function rsiHtml(rsi={}){const n=Number(rsi.value),cls=!Number.isFinite(n)?'rsi-ok':n>=70?'rsi-hot':n<50?'rsi-warn':'rsi-ok';return `<div class="metric-stack"><strong class="${cls}">${numeric(rsi.value)?fmt(rsi.value,1):'—'}</strong><small>${esc(rsi.label||'RSI不足')}</small></div>`;}
 function sectorHtml(sector={}){const up=numeric(sector.up)?Number(sector.up):null,down=numeric(sector.down)?Number(sector.down):null;if(up===null&&down===null)return '<span class="text-flat">未统计</span>';const ratio=down&&up!==null?fmt(up/down,2):down===0&&up!==null?'无下跌样本':'—';return `<div class="indicator-pair sector-pair"><strong class="text-up">↑ ${up??'—'}</strong><small class="text-down">↓ ${down??'—'}</small><small>涨/跌比 ${ratio}</small><small>${esc(sector.label||'')}</small></div>`;}
-function forecastHtml(row){const f=forecastItem(row,state.horizon),expected=f?.expected_return,conf=confidenceNumber(f),label=horizonLabel(state.horizon),basis=f?.feature_basis==='settled_daily_bars'?`日线基准至 ${f?.as_of_date||'—'}`:(f?.feature_basis==='unavailable'?'预测基准不可用':String(f?.feature_basis||'基准未标记'));if(!forecastAvailable(f))return `<div class="forecast-cell"><strong class="text-flat">当前未提供</strong><small>${esc(label)} · ${esc(unavailableText(f))}</small></div>`;return `<div class="forecast-cell"><strong class="${returnClass(expected)}">${pct(expected)}</strong><small class="${Number(f.p_up)>=0.5?'text-up':'text-down'}">上涨概率 ${Math.round(Number(f.p_up)*100)}%</small><small>conf ${conf===null?'—':Math.round(conf)} · ${esc(confidenceBand(conf))}</small><small>${esc(label)} · ${esc(f?.calibration_status||'not_calibrated')}</small><small>${esc(basis)}</small></div>`;}
+function forecastHtml(row){const f=forecastItem(row,state.horizon),expected=f?.expected_return,conf=confidenceNumber(f),label=horizonLabel(state.horizon),basis=f?.feature_basis==='settled_daily_bars'?`日线基准至 ${f?.as_of_date||'—'}`:(f?.feature_basis==='unavailable'?'预测基准不可用':String(f?.feature_basis||'基准未标记'));if(!forecastAvailable(f))return `<div class="forecast-cell"><strong class="text-flat">当前未提供</strong><small>${esc(label)} · ${esc(unavailableText(f))}</small></div>`;return `<div class="forecast-cell"><strong class="${returnClass(expected)}">${pct(expected)}</strong><small class="${Number(f.p_up)>=0.5?'text-up':'text-down'}">${forecastProbabilityLabel(f)} ${Math.round(Number(f.p_up)*100)}%</small><small>conf ${conf===null?'—':Math.round(conf)} · ${esc(confidenceBand(conf))}</small><small>${esc(label)} · ${esc(f?.calibration_status||'not_calibrated')}</small><small>${esc(basis)}</small></div>`;}
 function favoriteHtml(row){if(!document.body?.hasAttribute('data-workspace-embed'))return '';const watched=(state.favorites||[]).includes(row.ts_code),busy=(state.favoriteBusy||[]).includes(row.ts_code);return `<button type="button" data-favorite="${esc(row.ts_code)}" aria-label="${watched?'取消收藏':'收藏'} ${esc(row.ts_code)}" aria-pressed="${watched}" ${busy?'disabled':''}>${watched?'★':'☆'}</button>`;}
 function instrumentHtml(row){const s=sourceText(row),meta=[row.ts_code,row.theme_l1,row.theme_l2].filter(Boolean).join(' · ');return `<div class="instrument-cell"><div class="instrument-title"><strong>${esc(row.name||row.ts_code)}</strong>${scoreMini(row)}${favoriteHtml(row)}</div><small>${esc(meta||'未分类')}</small><small>${esc(s.source)} · ${s.verified?'源时间已验证':'源时间未验证'}</small></div>`;}
 function actionHtml(row){const cls=gradeClass(row.grade);return `<span class="action-text action-${cls}">${esc(row.grade||'数据异常')}</span>`;}
