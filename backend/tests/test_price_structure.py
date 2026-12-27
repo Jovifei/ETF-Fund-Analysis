@@ -343,3 +343,21 @@ def test_nonfinite_and_nonpositive_prices_are_rejected_before_scalar_medians(mon
         assert result["reason"] == "invalid_ohlc"
         assert result["pivots"] == []
         assert result["boxes"] == []
+
+
+def test_moving_window_reuses_unchanged_unconfirmed_pivots(monkeypatch):
+    from app.utils import price_structure
+
+    calls = []
+    original = price_structure._clusters
+
+    def observe(events, tolerance):
+        calls.append(len(events))
+        return original(events, tolerance)
+
+    frame = _bars(140)
+    expected = build_price_structures(frame, instrument="test", price_basis_id="none")
+    monkeypatch.setattr(price_structure, "_clusters", observe)
+    assert build_price_structures(frame, instrument="test", price_basis_id="none") == expected
+    # An end without new confirmed pivots must not redo both sides at every later cutoff.
+    assert len(calls) <= 4 * len(frame)

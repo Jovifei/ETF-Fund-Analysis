@@ -549,3 +549,50 @@ def test_execution_lineage_rejects_unrecognized_or_private_payloads(change):
                **{key: "a"*64 for key in ("execution_hash", "config_file_hash", "base_input_hash", "quote_batch_hash")}}
     with pytest.raises(ValueError, match="lineage|hash"):
         local._validate_execution_lineage({**lineage, **change})
+
+
+def test_base_checks_all_history_once_and_limits_latest_snapshots(baseline):
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    settings, codes, now, engine = baseline
+    statements = []
+
+    def record(conn, cursor, statement, params, context, executemany):
+        statements.append(" ".join(statement.lower().split()))
+
+    event.listen(Engine, "before_cursor_execute", record)
+    try:
+        first = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    finally:
+        event.remove(Engine, "before_cursor_execute", record)
+    assert len([s for s in statements if " from daily_bars " in s]) == 1
+    for table in ("task_runs", "indicator_snapshots", "forecast_snapshots"):
+        reads = [s for s in statements if f" from {table} " in s and " order by " in s]
+        assert reads and all(" limit " in s for s in reads)
+
+    with Session(engine) as db, db.begin():
+        db.scalar(select(DailyBar).where(DailyBar.instrument_id == 1)).source = "unverified"
+    with pytest.raises(ValueError, match="target history unqualified"):
+        local.validate_base_manifest(settings, codes, first, code_sha=SHA, now=now)
+
+
+@pytest.mark.parametrize("added_adjust", ["none", "hfq"])
+def test_base_rejects_two_bases_for_the_same_session(baseline, added_adjust):
+    settings, codes, now, engine = baseline
+    with Session(engine) as db, db.begin():
+        db.add(DailyBar(instrument_id=1, trade_date=DAY, open=1, high=1, low=1, close=1,
+                        volume=10, amount=10, adjust=added_adjust, source="akshare:em:v101",
+                        quality_hash="d" * 64))
+    with pytest.raises(ValueError, match="target history unqualified"):
+        local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+
+
+def test_base_rejects_missing_target_history(baseline):
+    from sqlalchemy import delete
+
+    settings, codes, now, engine = baseline
+    with Session(engine) as db, db.begin():
+        db.execute(delete(DailyBar).where(DailyBar.instrument_id == 1))
+    with pytest.raises(ValueError, match="target history unqualified"):
+        local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
