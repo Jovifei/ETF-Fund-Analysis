@@ -62,6 +62,7 @@ def prepare(config: Path, data: Path):
     if os.name != 'nt' and data.stat().st_mode & 0o077:
         raise ValueError("Private data directory requires mode 0700")
     env = dict(os.environ)
+    env.pop('ALEMBIC_DATABASE_URL', None)
     env.update({key: value or '' for key, value in values.items()})
     env.update(PYTHONPATH=str(ROOT/'backend'), APP_ENV='development', AUTH_ENABLED='true',
         AUTH_COOKIE_SECURE='false', AUTO_CREATE_SCHEMA='false', ALLOW_MOCK_FALLBACK='false',
@@ -124,9 +125,12 @@ def main():
     if args.command=='bootstrap-admin':
         return subprocess.run([sys.executable,'-m','app.cli','auth-bootstrap-admin'],env=env,cwd=ROOT).returncode
     if not (ROOT/'backend/app/workspace_dist/index.html').is_file(): parser.error('Build the frontend before serving.')
-    # Schema check is read-only; no automatic migrations on serve.
-    check="from app.db.session import session_scope; from sqlalchemy import text\nwith session_scope() as db:\n assert db.scalar(text('SELECT version_num FROM alembic_version')) == 'd40609090002', 'migration required'"
-    subprocess.run([sys.executable,'-c',check],env=env,cwd=ROOT,check=True,stdout=subprocess.DEVNULL)
+    if __package__:
+        from .migration_revisions import sqlite_at_head
+    else:
+        from migration_revisions import sqlite_at_head
+    if not sqlite_at_head(database):
+        parser.error('Database revision mismatch or unreadable. Back up and migrate explicitly before serving.')
     children=[]
     try:
         for command in ([sys.executable,'-m','uvicorn','app.main:app','--host','127.0.0.1','--port',str(args.port)],

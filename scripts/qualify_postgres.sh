@@ -61,8 +61,8 @@ PG_IMAGE="postgres:16-alpine"
 HOST_PORT="15432"
 PG_USER="qualify"
 PG_DB="fund_qualify"
-EXPECTED_HEAD="d40609090002"
-DOWNGRADE_REV="c2d3e4f5a6b7"
+EXPECTED_HEAD=""
+DOWNGRADE_REV=""
 PROD_DB_NAME="fund_decision"   # docker-compose.yml POSTGRES_DB default
 REPORT_DIR="deployment_reports"
 READY_TIMEOUT_SECONDS=60
@@ -106,7 +106,7 @@ TBL_BEFORE=0 IDX_BEFORE=0 CON_BEFORE=0
 TBL_AFTER=0 IDX_AFTER=0 CON_AFTER=0
 SEED_RS_BEFORE=0 SEED_EL_BEFORE=0
 SEED_RS_AFTER=0 SEED_EL_AFTER=0
-STARTED_CONTAINER=0
+STARTED_CONTAINER=""
 RUN_START=0
 
 COUNT_TABLES_SQL="SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast') AND c.relkind IN ('r', 'p')"
@@ -223,7 +223,7 @@ ext_psql() { # args: psql options; SQL/dbname comes from callers
 
 target_psql() { # args: psql options; reads SQL from -c args or stdin
     if [ "$DB_URL_MODE" -eq 0 ]; then
-        docker exec -i "$CONTAINER" psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" "$@"
+        docker exec -i "$STARTED_CONTAINER" psql -v ON_ERROR_STOP=1 -U "$PG_USER" -d "$PG_DB" "$@"
     else
         ext_psql "$@"
     fi
@@ -248,7 +248,7 @@ ext_dump() {
 }
 
 alembic_cmd() { # DATABASE_URL override is the only place the raw password travels
-    DATABASE_URL="$ALEMBIC_URL" APP_ENV=development "$PYTHON_BIN" -m alembic "$@"
+    ALEMBIC_DATABASE_URL="$ALEMBIC_URL" DATABASE_URL="$ALEMBIC_URL" APP_ENV=development "$PYTHON_BIN" -m alembic "$@"
 }
 
 # --------------------------------------------------------------------------
@@ -282,6 +282,16 @@ toolchain_step() {
     log "python: $PYTHON_BIN"
     "$PYTHON_BIN" -c 'import alembic, sqlalchemy, psycopg' >/dev/null 2>&1 \
         || { log "ERROR: interpreter lacks alembic/sqlalchemy/psycopg"; return 1; }
+
+    local revisions
+    revisions="$("$PYTHON_BIN" scripts/migration_revisions.py)" || return 1
+    revisions="${revisions%$'\r'}"
+    if [[ ! "$revisions" =~ ^([A-Za-z0-9_]+)[[:blank:]]([A-Za-z0-9_]+)$ ]]; then
+        log "ERROR: invalid migration revision pair"
+        return 1
+    fi
+    EXPECTED_HEAD="${BASH_REMATCH[1]}"
+    DOWNGRADE_REV="${BASH_REMATCH[2]}"
 
     mkdir -p "$REPORT_DIR"
     if [ -n "$JSON_OUT" ]; then
@@ -378,11 +388,10 @@ start_isolated_pg_step() {
 
     begin_step "start_isolated_pg"
     if docker container inspect "$CONTAINER" >/dev/null 2>&1; then
-        log "ERROR: container name already in use; run: docker rm -f -v $CONTAINER"
+        log "ERROR: container name already in use: $CONTAINER"
         return 1
     fi
     docker image inspect "$PG_IMAGE" >/dev/null 2>&1 || docker pull "$PG_IMAGE"
-    STARTED_CONTAINER=1
     local cid
     cid="$(docker run -d --name "$CONTAINER" \
         -e POSTGRES_PASSWORD="$PG_PASSWORD" \
@@ -390,11 +399,13 @@ start_isolated_pg_step() {
         -e POSTGRES_DB="$PG_DB" \
         -p "127.0.0.1:${HOST_PORT}:5432" \
         "$PG_IMAGE")"
-    [ -n "$cid" ] || { log "ERROR: docker run failed"; return 1; }
+    cid="${cid%$'\r'}"
+    [[ "$cid" =~ ^[a-f0-9]{64}$ ]] || { log "ERROR: docker run failed"; return 1; }
+    STARTED_CONTAINER="$cid"
 
     local ready=0
     for _ in $(seq 1 "$READY_TIMEOUT_SECONDS"); do
-        if docker exec "$CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
+        if docker exec "$STARTED_CONTAINER" pg_isready -U "$PG_USER" -d "$PG_DB" >/dev/null 2>&1; then
             ready=1
             break
         fi
@@ -405,38 +416,35 @@ start_isolated_pg_step() {
     end_step
 }
 
+verify_revision() {
+    local actual
+    actual="$(psql_scalar 'SELECT min(version_num) FROM alembic_version HAVING count(*) = 1')" || return 1
+    if [ "$actual" != "$1" ]; then
+        log "ERROR: expected exactly one database revision matching $1"
+        return 1
+    fi
+    HEAD_REACHED="$actual"
+    log "verified revision: $actual"
+}
+
 alembic_upgrade_head_step() {
     begin_step "alembic_upgrade_head"
-    alembic_cmd upgrade head
-    local head_line
-    head_line="$(alembic_cmd current 2>/dev/null | tail -n 1)"
-    HEAD_REACHED="$(printf '%s' "$head_line" | awk '{print $1}')"
-    [ "$HEAD_REACHED" = "$EXPECTED_HEAD" ] \
-        || { log "ERROR: alembic head is '$HEAD_REACHED', expected '$EXPECTED_HEAD'"; return 1; }
-    log "alembic head verified: $HEAD_REACHED"
+    alembic_cmd upgrade "$EXPECTED_HEAD"
+    verify_revision "$EXPECTED_HEAD"
     end_step
 }
 
 alembic_downgrade_step() {
     begin_step "alembic_downgrade_prev"
     alembic_cmd downgrade "$DOWNGRADE_REV"
-    local cur
-    cur="$(alembic_cmd current 2>/dev/null | tail -n 1 | awk '{print $1}')"
-    [ "$cur" = "$DOWNGRADE_REV" ] \
-        || { log "ERROR: after downgrade alembic current is '$cur', expected '$DOWNGRADE_REV'"; return 1; }
-    log "downgrade verified: $cur"
+    verify_revision "$DOWNGRADE_REV"
     end_step
 }
 
 alembic_upgrade_again_step() {
     begin_step "alembic_upgrade_again"
-    alembic_cmd upgrade head
-    local head_line
-    head_line="$(alembic_cmd current 2>/dev/null | tail -n 1)"
-    HEAD_REACHED="$(printf '%s' "$head_line" | awk '{print $1}')"
-    [ "$HEAD_REACHED" = "$EXPECTED_HEAD" ] \
-        || { log "ERROR: re-upgrade head is '$HEAD_REACHED', expected '$EXPECTED_HEAD'"; return 1; }
-    log "re-upgrade verified: $HEAD_REACHED"
+    alembic_cmd upgrade "$EXPECTED_HEAD"
+    verify_revision "$EXPECTED_HEAD"
     end_step
 }
 
@@ -476,7 +484,7 @@ backup_dump_step() {
     begin_step "backup_dump"
     DUMP_FILE="$REPORT_DIR/pg-qualify-backup-${RUN_STAMP}.sql.gz"
     if [ "$DB_URL_MODE" -eq 0 ]; then
-        docker exec "$CONTAINER" pg_dump --clean --if-exists --no-owner --no-privileges \
+        docker exec "$STARTED_CONTAINER" pg_dump --clean --if-exists --no-owner --no-privileges \
             -U "$PG_USER" "$PG_DB" | gzip -9 > "$DUMP_FILE"
     else
         ext_dump | gzip -9 > "$DUMP_FILE"
@@ -523,6 +531,7 @@ restore_dump_step() {
 
 verify_integrity_step() {
     begin_step "verify_integrity"
+    verify_revision "$EXPECTED_HEAD"
     TBL_AFTER="$(psql_scalar "$COUNT_TABLES_SQL")"
     require_number "$TBL_AFTER" || return 1
     IDX_AFTER="$(psql_scalar "$COUNT_INDEXES_SQL")"
@@ -620,12 +629,17 @@ on_exit() {
 
     # Cleanup: always remove the disposable container (and its anonymous
     # volume) unless --keep; never in db-url mode (nothing was started).
-    if [ "$DB_URL_MODE" -eq 0 ] && [ "$STARTED_CONTAINER" -eq 1 ]; then
+    if [ "$DB_URL_MODE" -eq 0 ] && [ -n "$STARTED_CONTAINER" ]; then
         if [ "$KEEP" -eq 1 ]; then
             log "keeping container $CONTAINER (--keep); remove later with: docker rm -f -v $CONTAINER"
         else
-            docker rm -f -v "$CONTAINER" >/dev/null 2>&1 || true
-            log "cleanup: removed container $CONTAINER and its volume"
+            if docker rm -f -v "$STARTED_CONTAINER" >/dev/null 2>&1; then
+                log "cleanup: removed container $CONTAINER and its volume"
+            else
+                log "ERROR: failed to remove the isolated container"
+                FAILED_STEP="cleanup"
+                FINAL_RC=1
+            fi
         fi
     fi
 
