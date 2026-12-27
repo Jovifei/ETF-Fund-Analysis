@@ -527,7 +527,7 @@ class AKShareProvider(MarketProvider):
 
         source_symbol 约定：
           - A股指数（context_kind=index）：新浪代码，如 "sh000001"(上证)、"sh000300"(沪深300)、
-            "sh000985"(中证全指)，走 stock_zh_index_daily；
+            "sh000985"(中证全指) 使用腾讯相邻两个已结算交易日的原始点位，其他走 stock_zh_index_daily；
           - 美股指数（context_kind=index）：新浪代码，如 ".INX"(标普500)、".IXIC"(纳指综合)、
             ".NDX"(纳指100)，走 index_us_stock_sina；
           - 可交易代理（context_kind=tradable_proxy）：ETF 代码，如 "512480"(半导体ETF)，
@@ -602,6 +602,33 @@ class AKShareProvider(MarketProvider):
         self, request: MarketContextItem, symbol: str, fetched_at: datetime
     ) -> MarketContextObservation | None:
         """拉取单个指数最新收盘并构造 observation。"""
+        if symbol == "sh000985":
+            # Sina's series ends in 2016. An incomplete pair must stay missing.
+            from app.services.settlement import settled_session
+            from app.services.trading_calendar_service import TradingCalendarService
+            from app.utils.indicator_history import prior_session
+
+            end = settled_session(self.settings, fetched_at)
+            decision = TradingCalendarService(self.settings).decision(end)
+            if not decision.verified or not decision.is_trade_day:
+                return None
+            start = prior_session(end)
+            if start is None:
+                return None
+            previous_close, close = self.ak.csi_all_closes(start, end)
+            return MarketContextObservation(
+                context_id=request.context_id,
+                source_symbol=symbol,
+                observed_value=close,
+                today_pct_change=round((close - previous_close) / previous_close * 100, 4),
+                price=close,
+                source="tencent:csi-all:day-v1",
+                source_timestamp=datetime.combine(end, datetime.min.time(), tzinfo=self.tz),
+                fetched_at=fetched_at,
+                freshness=FreshnessStatus.STALE,
+                verification_status=VerificationStatus.VERIFIED,
+                is_mock=False,
+            )
         if symbol.startswith("."):
             function = getattr(self.ak, "index_us_stock_sina", None)
             frame = function(symbol=symbol) if function is not None else None

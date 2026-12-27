@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import math
 import multiprocessing as mp
 import os
 import re
@@ -109,6 +110,50 @@ class ProviderTimeout(ProviderError):
     pass
 
 
+def _csi_all_closes(client, start, end):
+    """Read only raw daily bars. The generic SDK can silently substitute adjusted bars."""
+    if date.fromisoformat(start) >= date.fromisoformat(end):
+        raise ProviderError('invalid_index_dates')
+    params = {'param': f'sh000985,day,{start},{end},2,', 'r': uuid4().hex}
+    with client.stream('GET', _TENCENT_HISTORY_URL, params=params, follow_redirects=False,
+                       headers={'Accept-Encoding': 'identity'}) as response:
+        if response.status_code != 200 or response.headers.get('content-encoding', 'identity').lower() != 'identity':
+            raise ProviderError('upstream_http_rejected')
+        payload = bytearray()
+        for chunk in response.iter_bytes(chunk_size=8192):
+            if len(payload) + len(chunk) > 65536:
+                raise ProviderError('response_too_large')
+            payload.extend(chunk)
+
+    def unique_fields(pairs):
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            raise ValueError
+        return fields
+
+    try:
+        result = json.loads(payload, object_pairs_hook=unique_fields)
+        if type(result['code']) is not int or result['code'] != 0 or set(result['data']) != {'sh000985'}:
+            raise ValueError
+        series = result['data']['sh000985']
+        rows = series['day']
+        if 'qfqday' in series or 'hfqday' in series or not isinstance(rows, list) or len(rows) != 2:
+            raise ValueError
+        closes = []
+        for day, row in zip((start, end), rows):
+            if not isinstance(row, list) or len(row) < 5 or row[0] != day:
+                raise ValueError
+            if any(isinstance(value, bool) for value in row[1:5]):
+                raise ValueError
+            opening, close, high, low = map(float, row[1:5])
+            if not (0 < low <= opening <= high and low <= close <= high and math.isfinite(high)):
+                raise ValueError
+            closes.append(close)
+        return closes
+    except (KeyError, TypeError, ValueError, OverflowError):
+        raise ProviderError('invalid_response_schema') from None
+
+
 def _tencent_quote_http(symbols, *, client=None):
     import httpx
     if (not isinstance(symbols, list) or not 0 < len(symbols) <= 500
@@ -195,6 +240,10 @@ def _child(conn, module, name, params, token, timeout):
         with open(os.devnull,'w') as quiet, contextlib.redirect_stdout(quiet), contextlib.redirect_stderr(quiet):
             if module=='tencent_quote':
                 result=_tencent_quote_http(params.get('symbols'))
+            elif module == 'tencent_index':
+                import httpx
+                with httpx.Client(timeout=timeout) as client:
+                    result = _csi_all_closes(client, params['start'], params['end'])
             elif module=='tushare':
                 result=_https_query(name,dict(params),token,timeout)
             else:
@@ -224,7 +273,8 @@ def _child(conn, module, name, params, token, timeout):
 
 
 def bounded_call(module, name, params, *, timeout=20.0, token=None):
-    allowed=TUSHARE_APIS if module=='tushare' else AKSHARE_APIS if module=='akshare' else {'spot'} if module=='tencent_quote' else ()
+    allowed = {'tushare': TUSHARE_APIS, 'akshare': AKSHARE_APIS,
+               'tencent_quote': {'spot'}, 'tencent_index': {'csi_all'}}.get(module, ())
     if name not in allowed: raise CapabilityUnavailable('endpoint_not_allowlisted')
     deadline = monotonic() + timeout
     ctx=mp.get_context('spawn')
@@ -261,6 +311,11 @@ def bounded_call(module, name, params, *, timeout=20.0, token=None):
 class BoundedSDK:
     def __init__(self,module,timeout,token=None):
         self.module,self.timeout,self._token=module,timeout,token
+
+    def csi_all_closes(self, start: date, end: date):
+        params = {'start': start.isoformat(), 'end': end.isoformat()}
+        return bounded_call('tencent_index', 'csi_all', params, timeout=min(6.0, self.timeout))
+
     def __getattr__(self,name):
         allowed=TUSHARE_APIS if self.module=='tushare' else AKSHARE_APIS
         if name not in allowed: raise AttributeError(name)

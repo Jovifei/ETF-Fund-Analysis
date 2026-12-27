@@ -96,3 +96,104 @@ def test_worker_keeps_only_bounded_sanitized_index_failures():
     summary = bounded_step_summary(outcome)
     assert summary['failures'] == [{'context_id': 'cn-csi-all', 'reason': 'CapabilityUnavailable'}]
     assert 'raw' not in summary
+
+
+def test_csi_all_uses_two_settled_sessions(monkeypatch):
+    from app.market_context.contracts import FreshnessStatus, MarketContextItem
+    from app.providers import bounded_sdk
+    from app.providers.akshare import AKShareProvider
+
+    calls = []
+
+    def fetch(module, name, params, *, timeout, **kwargs):
+        calls.append((module, name, params, timeout))
+        if module == "akshare":
+            return [{"date": "2016-06-13", "close": 100}]
+        return [200, 199]
+
+    monkeypatch.setattr(bounded_sdk, "bounded_call", fetch)
+    request = MarketContextItem(context_id="cn-csi-all", label="中证全指", region="China",
+                                context_kind="index", source_symbol="sh000985", display_order=4,
+                                enabled=True, verification_status="verified")
+    settings = get_settings().model_copy(update={"akshare_timeout_seconds": 12})
+    provider = AKShareProvider(settings, ak_client=bounded_sdk.BoundedSDK("akshare", 12))
+    before = datetime(2026, 12, 28, 7, 14, 59, tzinfo=UTC)
+    result = provider._fetch_index_observation(request, "sh000985", before)
+    assert result.observed_value == result.price == 199
+    assert result.today_pct_change == -0.5
+    assert result.source_timestamp.astimezone(provider.tz).date() == date(2026, 12, 25)
+    assert result.freshness == FreshnessStatus.STALE and result.source == "tencent:csi-all:day-v1"
+    assert calls == [("tencent_index", "csi_all", {"start": "2026-12-24", "end": "2026-12-25"}, 6)]
+    after = before + timedelta(seconds=1)
+    provider._fetch_index_observation(request, "sh000985", after)
+    assert calls[-1][2] == {"start": "2026-12-25", "end": "2026-12-28"}
+    monkeypatch.setattr("app.services.trading_calendar_service.TradingCalendarService.decision",
+                        lambda self, day: SimpleNamespace(is_trade_day=True, verified=False))
+    assert provider._fetch_index_observation(request, "sh000985", after) is None
+    assert len(calls) == 2
+
+
+def test_csi_all_raw_daily_pair():
+    import httpx
+    from app.providers import bounded_sdk
+
+    def response(request):
+        assert request.url.params["param"] == "sh000985,day,2026-12-24,2026-12-25,2,"
+        assert request.url.scheme == "https" and request.url.host == "proxy.finance.qq.com"
+        return httpx.Response(200, json={"code": 0, "data": {"sh000985": {"day": [
+            ["2026-12-24", "100", "101", "103", "99", "60"],
+            ["2026-12-25", "101", "102", "105", "95", "70"],
+        ]}}})
+
+    with httpx.Client(transport=httpx.MockTransport(response)) as client:
+        assert bounded_sdk._csi_all_closes(client, "2026-12-24", "2026-12-25") == [101, 102]
+
+
+@pytest.mark.parametrize("bad", ["code", "symbol", "adjust", "missing", "duplicate", "future", "stale",
+                                 "bool", "infinite", "low", "high", "zero", "short", "large", "redirect",
+                                 "ambiguous_key", "compressed"])
+def test_csi_all_rejects_invalid_pair(bad):
+    import httpx
+    from app.providers import bounded_sdk
+
+    rows = [["2026-12-24", 100, 101, 103, 99], ["2026-12-25", 101, 102, 105, 95]]
+    item = {"day": rows}
+    if bad == "adjust":
+        item["qfqday"] = rows
+    elif bad == "missing":
+        rows.pop()
+    elif bad == "duplicate":
+        rows[1] = rows[0]
+    elif bad == "future":
+        rows[1][0] = "2026-12-28"
+    elif bad == "stale":
+        rows[0][0] = "2026-12-23"
+    elif bad == "short":
+        rows[1].pop()
+    elif bad in ("bool", "infinite", "zero"):
+        rows[1][2] = {"bool": True, "infinite": "inf", "zero": 0}[bad]
+    elif bad == "low":
+        rows[1][4] = 104
+    elif bad == "high":
+        rows[1][3] = 100
+    payload = {"code": 1 if bad == "code" else 0,
+               "data": {"sh000300" if bad == "symbol" else "sh000985": item}}
+
+    def respond(request):
+        if bad == "ambiguous_key":
+            import json
+            body = json.dumps(payload).replace('"code": 0', '"code": 1, "code": 0')
+            return httpx.Response(200, content=body)
+        if bad == "compressed":
+            import gzip
+            import json
+            body = gzip.compress(json.dumps(payload).encode())
+            return httpx.Response(200, content=body, headers={"Content-Encoding": "gzip"})
+        if bad == "large":
+            return httpx.Response(200, content=b" " * 70_000)
+        if bad == "redirect":
+            return httpx.Response(302, headers={"location": "https://example.invalid"})
+        return httpx.Response(200, json=payload)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client, pytest.raises(ProviderError):
+        bounded_sdk._csi_all_closes(client, "2026-12-24", "2026-12-25")
