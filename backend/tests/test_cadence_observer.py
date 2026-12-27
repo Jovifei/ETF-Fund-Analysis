@@ -420,3 +420,70 @@ def test_modern_cloud_capture_uses_exact_api_container_not_retired_helper(owned)
     assert result["state"] == "CAPTURED"
     assert len(calls) == 3
     assert all(observer.REMOTE_HELPER not in c for c in calls)
+
+def test_task_query_has_no_fallback_to_rounded_cmdlet_times():
+    assert "Get-ScheduledTaskInfo" not in observer.TASK_PROGRAM
+    assert "Schedule.Service" in observer.TASK_PROGRAM
+    assert "Register-ScheduledTask" not in observer.TASK_PROGRAM
+    assert "Start-ScheduledTask" not in observer.TASK_PROGRAM
+
+
+@pytest.mark.parametrize("mode", ["ready", "multiple", "missing", "zero", "unavailable", "never"])
+def test_observer_reads_native_seconds_from_the_fixed_task(mode):
+    import shutil
+    import subprocess
+
+    shell = shutil.which("powershell.exe") or shutil.which("pwsh")
+    if not shell:
+        pytest.skip("PowerShell required for the task adapter")
+    stubs = r"""
+$ErrorActionPreference='Stop'
+class LocalScheduler {
+    [bool]$connected
+    [void]Connect() { $this.connected=$true }
+    [object]GetFolder([string]$folder) {
+        if (!$this.connected -or $folder -ne '\') { throw 'wrong folder' }
+        return $this
+    }
+    [object]GetTask([string]$name) {
+        if ($name -ne 'ETF-Local-Live-Compute' -or $global:mode -eq 'unavailable') { throw 'unavailable' }
+        return $global:native
+    }
+}
+function New-Object($ComObject) {
+    if ($ComObject -ne 'Schedule.Service') { throw 'only local Task Scheduler' }
+    return [LocalScheduler]::new()
+}
+function Get-ScheduledTask($TaskName,$TaskPath) {
+    if ($TaskName -ne 'ETF-Local-Live-Compute' -or $TaskPath -ne '\') { throw 'wrong task' }
+    $action=[pscustomobject]@{Arguments='--expected-sha __SHA__ --ignored private-fixture'}
+    $actions=@($action)
+    if ($global:mode -eq 'multiple') { $actions+=@($action) }
+    return [pscustomobject]@{State='Ready';Actions=$actions}
+}
+function Get-ScheduledTaskInfo { throw 'do not use unreliable time fields' }
+$global:mode='__MODE__'
+$global:native=[pscustomobject]@{
+    LastTaskResult=-2147024894
+    LastRunTime=[datetime]'2026-06-18T14:50:07+08:00'
+    NextRunTime=[datetime]'2026-06-18T14:55:00+08:00'
+}
+if ($global:mode -eq 'missing') { $global:native.NextRunTime=$null }
+if ($global:mode -eq 'zero') { $global:native.LastRunTime=[datetime]::FromOADate(0) }
+if ($global:mode -eq 'never') { $global:native.LastTaskResult=0x41303 }
+"""
+    program = stubs.replace("__SHA__", SHA).replace("__MODE__", mode) + observer.TASK_PROGRAM
+    result = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-Command", program],
+        text=True, capture_output=True, timeout=20,
+    )
+    assert "private-fixture" not in result.stdout
+    if mode not in ("ready", "multiple"):
+        assert result.returncode != 0 and not result.stdout.strip()
+        return
+    assert result.returncode == 0, result.stderr
+    actual = json.loads(result.stdout)
+    assert datetime.fromisoformat(actual.pop("last_run_at")) == datetime.fromisoformat("2026-06-18T14:50:07+08:00")
+    assert datetime.fromisoformat(actual.pop("next_run_at")) == datetime.fromisoformat("2026-06-18T14:55:00+08:00")
+    assert actual == {"task_name": "ETF-Local-Live-Compute", "state": "Ready",
+                      "last_result": 2147942402, "action_sha": SHA if mode == "ready" else None}

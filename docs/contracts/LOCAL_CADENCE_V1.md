@@ -119,3 +119,14 @@ v1 reports cannot qualify the new release.
 Natural Windows event-history evidence, authenticated browser consumption,
 phone acceptance and investment-strategy qualification remain separate from
 accepted delivery and the two endpoint runtime captures.
+
+### Windows task metadata
+
+The observer reads the fixed root task through the local Task Scheduler.
+Use the native last and next run times, including seconds and the system
+UTC offset. Some Windows systems return the minute in the seconds field
+through the CIM query. Keep the result code unsigned. If the task has
+never run or either time is missing, the observation is unavailable.
+Only the expected source revision from a single action may be exported.
+Never store the action arguments or use a scheduled time to infer a
+natural trigger, the first accepted receipt, or on-time delivery.

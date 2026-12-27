@@ -102,11 +102,30 @@ print(json.dumps(report))
 
 TASK_PROGRAM = r'''
 $ErrorActionPreference='Stop'
-$task=Get-ScheduledTask -TaskName 'ETF-Local-Live-Compute'
-$info=$task | Get-ScheduledTaskInfo
+$name='ETF-Local-Live-Compute'
+$task=Get-ScheduledTask -TaskPath '\' -TaskName $name
+# The CIM provider can repeat the minute in the seconds field.
+$scheduler=New-Object -ComObject 'Schedule.Service'
+$scheduler.Connect()
+$info=$scheduler.GetFolder('\').GetTask($name)
+$last=$info.LastRunTime
+$next=$info.NextRunTime
+$result=$info.LastTaskResult
+if ($null -eq $result -or $result -eq 0x41303 -or
+    $last -isnot [datetime] -or $next -isnot [datetime] -or
+    $last -le [datetime]::FromOADate(0) -or $next -le [datetime]::FromOADate(0)) {
+    throw 'Task timing unavailable'
+}
 $actionSha=$null
 if ($task.Actions.Count -eq 1 -and $task.Actions[0].Arguments -match '--expected-sha\s+([a-f0-9]{40})(?:\s|$)') {$actionSha=$Matches[1]}
-[ordered]@{task_name='ETF-Local-Live-Compute';state=[string]$task.State;last_result=$info.LastTaskResult;last_run_at=$info.LastRunTime.ToString('o');next_run_at=$info.NextRunTime.ToString('o');action_sha=$actionSha}|ConvertTo-Json -Compress
+[ordered]@{
+    task_name=$name
+    state=[string]$task.State
+    last_result=([long]$result -band 4294967295L)
+    last_run_at=([DateTimeOffset]$last).ToString('o')
+    next_run_at=([DateTimeOffset]$next).ToString('o')
+    action_sha=$actionSha
+}|ConvertTo-Json -Compress
 '''
 
 
