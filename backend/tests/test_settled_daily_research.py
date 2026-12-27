@@ -358,6 +358,53 @@ def test_real_settled_pipeline_observer_persists_distinct_research_basis(settled
     assert slot["closed_research_jobs"] == 0 and slot["settled_daily_research_jobs"] == 1
 
 
+@pytest.mark.parametrize('stored_minute, blocking', [(36, True), (35, False), (34, False)])
+def test_full_compute_checks_closing_capture_before_deriving_results(
+    settled_pipeline, monkeypatch, stored_minute, blocking,
+):
+    from dataclasses import replace
+
+    settings, provider, engine = settled_pipeline
+    fetch = provider.fetch_spot_quotes
+    monkeypatch.setattr(provider, 'fetch_spot_quotes', lambda codes: [
+        replace(row, quote_time=AT.replace(hour=15, minute=35)) for row in fetch(codes)
+    ])
+    # One stored row can win the detail selector even when its price is identical.
+    with Session(engine) as db, db.begin():
+        instrument = db.scalar(select(Instrument).where(Instrument.ts_code == CODES[0]))
+        db.add(QuoteSnapshot(
+            instrument_id=instrument.id, quote_time=AT.replace(hour=15, minute=stored_minute),
+            fetched_at=AT.replace(hour=16), price=9.9, source='tencent:qt:v1',
+            is_realtime=False, timestamp_verified=False, quality_hash='e' * 64,
+        ))
+    observed = []
+
+    def on_task(name, result, run_id):
+        if name == 'refresh_quotes' and result is not None:
+            observed.append((result['status'], local.closed_session_result_accepted(result),
+                             local.settled_daily_result_accepted(result)))
+
+    results = local.compute_local(settings, CODES, private_research=True,
+                                  closed_session_research=True, on_task=on_task)
+    quotes = next(item for item in results if item['task_name'] == 'refresh_quotes')
+    with Session(engine) as db:
+        run = db.scalar(select(TaskRun).where(TaskRun.task_name == 'refresh_quotes'))
+        assert run.status == 'partial' and run.result_json['realtime'] == 0
+        assert len(db.scalars(select(QuoteSnapshot)).all()) == len(CODES) + 1
+        if blocking:
+            assert results[-1] is quotes
+            assert observed == [('partial', False, False)]
+            assert quotes['closed_session_research']['reason'] == 'detail_quote_selection_mismatch'
+            assert not db.scalar(select(IndicatorSnapshot))
+            assert not db.scalar(select(ForecastSnapshot))
+            assert not db.scalar(select(SignalSnapshot))
+            assert not db.scalar(select(DecisionBoardSnapshot))
+        else:
+            assert observed == [('partial', False, True)]
+            assert results[-1]['task_name'] == 'refresh_decision_board'
+            assert results[-1]['status'] == 'succeeded'
+
+
 def test_incomplete_settled_history_still_blocks_following_stages(settled_pipeline):
     settings, provider, _ = settled_pipeline
     provider.missing_bar = True

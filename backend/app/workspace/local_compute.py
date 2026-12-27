@@ -511,6 +511,15 @@ def _closed_research_session(at, settings, calendar=None):
     return None
 
 
+def _closing_selection_matches(result, selected):
+    return {quote.id for quote in selected.values()} == set(result.capture["quote_ids"])
+
+
+def _rejected_closing_batch(result, reason):
+    return {**result, "accepted_for_closed_research": False, "closed_session_research": {
+        "contract_version": CLOSED_SESSION_INPUT_VERSION, "accepted": False, "reason": reason}}
+
+
 def _revalidate_closed_session_capture(db, settings, result, universe, now):
     from app.services.snapshot_contract import _normalize_time
     error = "closed-session evidence database/scope/captured input mismatch"
@@ -529,7 +538,7 @@ def _revalidate_closed_session_capture(db, settings, result, universe, now):
     instruments = list(db.scalars(select(Instrument).where(Instrument.ts_code.in_(universe))))
     # This is the exact selector used by instrument_detail: source time, then ID.
     selected = latest_rows(db, QuoteSnapshot, [row.id for row in instruments], QuoteSnapshot.quote_time.desc())
-    if {quote.id for quote in selected.values()} != set(result.capture["quote_ids"]):
+    if not _closing_selection_matches(result, selected):
         raise ValueError("closed-session evidence is not the actual detail quote selection")
     return {row.ts_code: selected[row.id] for row in instruments}
 
@@ -541,8 +550,7 @@ def _closed_session_quote_result(db, settings, *, universe, result, after_id, st
     if not enabled:
         return result
     def reject(reason):
-        return {**result, "accepted_for_closed_research": False, "closed_session_research": {
-            "contract_version": CLOSED_SESSION_INPUT_VERSION, "accepted": False, "reason": reason}}
+        return _rejected_closing_batch(result, reason)
     if not private_research or settings.market_provider not in {"public_composite", "akshare"}:
         return reject("private_public_source_scope_required")
     start, end = _normalize_time(started_at, settings), _normalize_time(finished_at, settings)
@@ -1146,6 +1154,11 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                             result = _closed_session_quote_result(db, settings, universe=universe, result=result,
                                 after_id=before_quote_id, started_at=started, finished_at=datetime.now(settings.timezone),
                                 private_research=private_research, enabled=closed_session_research)
+                            if closed_session_result_accepted(result):
+                                # An older fetch can still have a later source time and win the detail read.
+                                selected = _selected_quotes(db, universe)
+                                if not _closing_selection_matches(result, selected):
+                                    result = _rejected_closing_batch(raw_result, "detail_quote_selection_mismatch")
                         if settled_daily_result_accepted(result):
                             research_input = result.context
                         phase = "compute_capture_validation"
