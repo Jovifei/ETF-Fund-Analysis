@@ -12,7 +12,12 @@ foreach ($val in @($Python, $Workspace, $LocalRoot, $TaskName)) {
     if ([string]::IsNullOrWhiteSpace($val) -or $val -match '["`\r\n]') { throw "Unsafe or empty task parameter" }
 }
 if ($TaskName -match '[*?\[\]]') { throw "Task name must be literal" }
-if ((Get-TimeZone).Id -ne 'China Standard Time') { throw "Requires China Standard Time; never changes system timezone" }
+$zone = Get-TimeZone
+if ($zone.Id -notin @('China Standard Time', 'Taipei Standard Time') -or
+    $zone.BaseUtcOffset -ne [TimeSpan]::FromHours(8) -or
+    $zone.SupportsDaylightSavingTime -ne $false) {
+    throw 'Requires a fixed UTC+08 China or Taipei system timezone; never changes timezone'
+}
 if (Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue) { throw "Task already exists; refusing to overwrite" }
 
 $resolvedTree = (Resolve-Path -LiteralPath $Workspace).Path

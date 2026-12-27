@@ -430,7 +430,17 @@ def test_dispatch_limits_actual_transport_attempts_even_when_unsuccessful(cli,tm
 
 @pytest.mark.skipif(sys.platform!="win32",reason="Windows task action contract")
 @pytest.mark.parametrize("slots",[("18:00",),("11:40","14:30","14:45","18:00")])
-def test_registration_preview_passes_selected_slots_without_registering(tmp_path,slots):
+@pytest.mark.parametrize("zone,offset,daylight,allowed", [
+    ("China Standard Time", 8, "$false", True),
+    ("Taipei Standard Time", 8, "$false", True),
+    ("Singapore Standard Time", 8, "$false", False),
+    ("Taipei Standard Time", 7, "$false", False),
+    ("China Standard Time", 8, "$true", False),
+    ("Taipei Standard Time", 8, "$null", False),
+])
+def test_registration_preview_passes_selected_slots_without_registering(
+    tmp_path, slots, zone, offset, daylight, allowed
+):
     import shutil,subprocess
     shell=shutil.which("pwsh") or shutil.which("powershell")
     assert shell
@@ -439,18 +449,25 @@ def test_registration_preview_passes_selected_slots_without_registering(tmp_path
     def quote(value):return "'"+str(value).replace("'","''")+"'"
     command="""
 $ErrorActionPreference='Stop'
-function Get-TimeZone { [pscustomobject]@{Id='China Standard Time'} }
+function Get-TimeZone {
+    [pscustomobject]@{Id='%s'; BaseUtcOffset=[TimeSpan]::FromHours(%s); SupportsDaylightSavingTime=%s}
+}
 function Get-ScheduledTask { param($TaskName,$ErrorAction) $null }
 function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) $global:captured=$Argument; [pscustomobject]@{Arguments=$Argument} }
 function New-ScheduledTaskTrigger { param([switch]$Daily,$At) [pscustomobject]@{At=$At} }
 function New-ScheduledTaskSettingsSet { param($MultipleInstances,$ExecutionTimeLimit) [pscustomobject]@{Enabled=$true} }
 function Register-ScheduledTask { throw 'must never register a task in this test' }
-"""
+""" % (zone, offset, daylight)
     command+="& "+quote(root/"scripts"/"register_local_notification_task.ps1")
     command+=" -Python "+quote(sys.executable)+" -Workspace "+quote(root)+" -LocalRoot "+quote(tmp_path)
     command+=" -Slots @("+",".join(quote(slot) for slot in slots)+")\n"
     command+="$global:captured | ConvertTo-Json -Compress\n"
     result=subprocess.run([shell,"-NoProfile","-NonInteractive","-Command",command],capture_output=True,text=True,timeout=30)
+    if not allowed:
+        assert result.returncode != 0
+        assert "fixed UTC+08" in result.stderr
+        assert "PREVIEW ONLY" not in result.stdout
+        return
     assert result.returncode==0,result.stderr
     arguments=json.loads(result.stdout.splitlines()[-1])
     assert arguments.endswith(" --slots "+" ".join(slots))

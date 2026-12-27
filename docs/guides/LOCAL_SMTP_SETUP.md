@@ -51,6 +51,10 @@
 
 ## 4. 自动化 Windows 定时任务注册
 
+预览和注册都要求 Windows 使用固定东八区。脚本只接受 `China Standard Time` 或 `Taipei Standard Time`，实际基础偏移须为 UTC+08，且系统须明确报告不支持夏令时。可先用 `Get-TimeZone` 核对这三项。脚本不会调整系统时区或时钟。时区合格也不能证明时钟已同步。
+
+不带 `-Apply` 时仅预览。已有同名任务会被拒绝，注册新任务后默认禁用。先核查执行目录、收件范围和计划时段，实际启用与真实发送另行确认。
+
 通过 PowerShell 注册每日定时通知任务（11:40, 14:30, 14:45, 18:00 槽）：
 ```powershell
 powershell -ExecutionPolicy Bypass -File 'E:\project\ETF-Fund-Analysis\scripts\register_local_notification_task.ps1' -Apply
