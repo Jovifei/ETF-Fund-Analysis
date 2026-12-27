@@ -376,6 +376,17 @@ def settled_daily_result_accepted(result):
             and result.get("settled_daily_research") == result.context.observation)
 
 
+def _previous_session_research(result, at, settings):
+    if settled_daily_result_accepted(result):
+        session = result.context.base["target_trade_date"]
+    elif closed_session_result_accepted(result):
+        session = result["closed_session_research"]["source_session"]
+    else:
+        return False
+    from app.services.snapshot_contract import _normalize_time
+    return session != _normalize_time(at, settings).date().isoformat()
+
+
 def settled_daily_control(result, *, scope_hash, run_id):
     if (not settled_daily_result_accepted(result) or result.context.run_id != run_id
             or result.context.observation["scope_hash"] != scope_hash):
@@ -1081,6 +1092,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                if private_research else TaskService(settings))
     results = []
     research_input = None
+    quote_proof = None
     partial_bars_coverage = None
     try:
         task_names = [
@@ -1095,6 +1107,11 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
         ]
 
         for task in task_names:
+            # Live breadth endpoints stamp undated data with the collection day.
+            # A previous-session quote proof cannot authorize today's sectors.
+            if task == "refresh_sector_snapshots" and _previous_session_research(
+                    quote_proof, datetime.now(settings.timezone), settings):
+                continue
             required = task not in OPTIONAL_TASK_PARTS
             run_id = uuid4().hex
             if on_task is not None:
@@ -1161,6 +1178,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                                     result = _rejected_closing_batch(raw_result, "detail_quote_selection_mismatch")
                         if settled_daily_result_accepted(result):
                             research_input = result.context
+                        quote_proof = result
                         phase = "compute_capture_validation"
                         result = _captured_quote_result(db, settings, universe=universe, result=result,
                             raw_result=raw_result, run_id=run_id, after_id=before_quote_id, started_at=started,
@@ -1897,6 +1915,11 @@ def export_local_v2(
             # 3. Sectors part
             unavailable = set(unavailable_parts or ())
             reasons = {part: OPTIONAL_REASON_FAILED for part in unavailable}
+            # Also suppress cached rows and their corroboration when exporting
+            # a previous session directly, without the compute task list.
+            if _previous_session_research(settled_daily_result or closed_session_result, now, settings):
+                unavailable.add("sectors")
+                reasons["sectors"] = OPTIONAL_REASON_NOT_TODAY
             carried: dict[str, dict] = {}
             if carry_optional:
                 for task_name, part in OPTIONAL_TASK_PARTS.items():

@@ -78,6 +78,43 @@ def settled_pipeline(tmp_path, monkeypatch):
     engine.dispose()
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+def test_preopen_research_excludes_current_day_sector_observations(settled_pipeline, monkeypatch, legacy):
+    from dataclasses import replace
+    import sys
+    from app.models import SectorSnapshot
+
+    settings, provider, engine = settled_pipeline
+    early = AT.replace(day=27, hour=6, minute=30)
+    quoted = provider.fetch_spot_quotes(CODES)
+    monkeypatch.setattr(sys.modules[__name__], "AT", early)
+    monkeypatch.setattr(provider, "fetch_spot_quotes", lambda codes: [
+        replace(q, quote_time=AT.replace(day=26, hour=15, minute=25), amount=200_000_000) for q in quoted
+    ])
+    if legacy:
+        monkeypatch.setenv("GIT_COMMIT_SHA", "")
+    with Session(engine) as db, db.begin():
+        db.add(SectorSnapshot(sector_name="preopen", trade_date=early.date(), source="akshare",
+                              board_type="industry", fetched_at=early, quality_hash="test"))
+    requests = []
+    monkeypatch.setattr(provider, "fetch_sector_snapshots", lambda *args, **kwargs: requests.append(True) or [])
+    results = local.compute_local(settings, CODES, private_research=True, closed_session_research=True)
+    assert results[-1]["task_name"] == "refresh_decision_board" and results[-1]["status"] == "succeeded"
+    proof = next(r for r in results if r["task_name"] == "refresh_quotes")
+    assert local.closed_session_result_accepted(proof) is legacy
+    assert local.settled_daily_result_accepted(proof) is not legacy
+    field = "closed_session_result" if legacy else "settled_daily_result"
+    bundle = local.export_local_v2(settings, sequence=1, code_sha=SHA, universe=CODES, now=early,
+                                  private_research=True, **{field: proof})
+    parts = bundle["parts"]
+    assert parts["sectors"] == {"sectors": [], "availability": "unavailable", "reason": local.OPTIONAL_REASON_NOT_TODAY}
+    assert parts["overview"]["sector_timing"]["market_corroboration_status"] == "unavailable"
+    assert all(r["sector"]["available"] is False for r in parts["overview"]["rows"])
+    assert all(d["decision"]["sector"]["available"] is False for d in parts["details"].values())
+    assert not requests
+    assert not any(r["task_name"] == "refresh_sector_snapshots" for r in results)
+
+
 def test_full_research_uses_complete_settled_bars_when_quotes_are_after_close(settled_pipeline):
     settings, _, engine = settled_pipeline
     results = local.compute_local(settings, CODES, private_research=True, closed_session_research=True)
