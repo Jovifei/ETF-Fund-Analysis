@@ -393,7 +393,9 @@ def _settled_receipt_hash(context):
 
 def _latest_board_hash(db):
     from app.models import DecisionBoardSnapshot
-    row = db.scalar(select(DecisionBoardSnapshot).order_by(DecisionBoardSnapshot.generated_at.desc(), DecisionBoardSnapshot.id.desc()))
+    row = db.scalar(select(DecisionBoardSnapshot).order_by(
+        DecisionBoardSnapshot.generated_at.desc(), DecisionBoardSnapshot.id.desc()
+    ).limit(1))
     return stable_hash({c.name: getattr(row, c.name) for c in DecisionBoardSnapshot.__table__.columns}) if row else None
 
 

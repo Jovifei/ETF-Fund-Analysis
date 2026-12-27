@@ -401,3 +401,9 @@ PR #86 Linux CI 的两个预览测试因硬编码 `powershell.exe` 失败；改�
 - 首次回归暴露未来新闻、迟到采集、位置文案和期限缺失问题。统一发布时间时发现相同时点的不同偏移表示会导致分析缓存失效，现已在分析和入库前归一。检查 SQLite 存储与参数绑定，覆盖上海时间、UTC、无偏移输入、跨日及微秒边界。改稿重新计时，旧稿已覆盖时保留历史限制。
 - 首版卡片未完整显示缺少的周期。补齐五档占位，区分零值和缺证，拒绝矛盾计数。以合成批次核对桌面与窄屏布局和请求清单。隔离验证所需的架构探测在禁用外部进程前完成，回放过程仍隔离外连。
 - 可运行 `python -m pytest -q backend/tests/test_research_evidence.py backend/tests/test_news_analysis.py backend/tests/test_forecast_horizons_h5.py backend/tests/test_detail_availability_integration_contract.py` 复核，再执行全量回归及前端构建。实际结果见[变更记录](docs/变更记录/ETF-20261226-05.md)。
+
+### 2026-12-27 限制快照读取量（ETF-20261226-06）
+
+- 在合成数据库的 JSON 反序列化入口计数，复现相邻比较解码多份历史、摘要读取超出最新一份的情况。限定元数据窗口和正文读取范围，同次导出只保留比较用的字段。
+- 先运行 `python -m pytest -q backend/tests/test_bounded_snapshot_reads.py`。核对第 20 份不跨到第 21 份，同时间按主键排序，更新正文必须改变摘要。复查历史长度增加时的解码数。
+- 首轮全量验证中断且缺少完整测试报告。保留未完成记录并在新临时目录重跑，以完整 XML 为准。回放须分别记录历史输入范围、生成时间、首次受理和读取结果。全量样本与展示清单分开核对，接收成功不等于按时。详见[变更记录](docs/变更记录/ETF-20261226-06.md)。

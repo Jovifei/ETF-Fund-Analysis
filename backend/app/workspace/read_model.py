@@ -140,23 +140,52 @@ def quote_view(quote, settings: Settings, *, as_of: datetime | None = None) -> d
     }
 
 
-def _decision_delta(db: Session, current: dict | None) -> dict:
+def _previous_decision(db: Session, snapshot_id: str):
+    # Bound the IDs before LEAD so a comparison at position 20 never reads position 21.
+    board = DecisionBoardSnapshot
+    recent = select(board.id, board.snapshot_id, board.generated_at).order_by(
+        board.generated_at.desc(), board.id.desc()
+    ).limit(20).subquery()
+    previous_id = func.lead(recent.c.id).over(
+        order_by=(recent.c.generated_at.desc(), recent.c.id.desc())
+    ).label("previous_id")
+    pairs = select(recent.c.snapshot_id, previous_id).subquery()
+    previous = db.execute(
+        select(board.snapshot_id, board.payload_json)
+        .join(pairs, pairs.c.previous_id == board.id)
+        .where(pairs.c.snapshot_id == snapshot_id)
+    ).one_or_none()
+    if previous is None:
+        return None
+    # Retain only the comparison fields for this export, preserving first-match order.
+    return previous.snapshot_id, [
+        {key: item.get(key) for key in ("ts_code", "grade", "data_status")}
+        for item in (previous.payload_json or {}).get("rows", [])
+    ]
+
+
+def _decision_delta(db: Session, current: dict | None, *, _cache: dict | None = None) -> dict:
     if not current or not current.get("snapshot_id"):
         return {"status": "unavailable", "reason_code": "decision_not_generated"}
-    snapshots = list(db.scalars(select(DecisionBoardSnapshot).order_by(
-        DecisionBoardSnapshot.generated_at.desc(), DecisionBoardSnapshot.id.desc()
-    ).limit(20)))
-    current_index = next((i for i, item in enumerate(snapshots) if item.snapshot_id == current["snapshot_id"]), None)
-    if current_index is None or current_index + 1 >= len(snapshots):
+    snapshot_id = current["snapshot_id"]
+    if not isinstance(snapshot_id, str):
         return {"status": "unavailable", "reason_code": "no_previous_snapshot"}
-    previous = snapshots[current_index + 1]
-    previous_row = next((item for item in (previous.payload_json or {}).get("rows", [])
-                         if item.get("ts_code") == current.get("ts_code")), None)
+    key = ("previous_decision", snapshot_id)
+    if _cache is not None and key in _cache:
+        previous = _cache[key]
+    else:
+        previous = _previous_decision(db, snapshot_id)
+        if _cache is not None:
+            _cache[key] = previous
+    if previous is None:
+        return {"status": "unavailable", "reason_code": "no_previous_snapshot"}
+    previous_id, rows = previous
+    previous_row = next((item for item in rows if item["ts_code"] == current.get("ts_code")), None)
     if previous_row is None:
         return {"status": "unavailable", "reason_code": "instrument_absent_from_previous_snapshot",
-                "previous_snapshot_id": previous.snapshot_id}
+                "previous_snapshot_id": previous_id}
     return {
-        "status": "available", "previous_snapshot_id": previous.snapshot_id,
+        "status": "available", "previous_snapshot_id": previous_id,
         "previous_grade": previous_row.get("grade"), "current_grade": current.get("grade"),
         "grade_changed": previous_row.get("grade") != current.get("grade"),
         "previous_data_status": previous_row.get("data_status"), "current_data_status": current.get("data_status"),
@@ -466,7 +495,7 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
     decision_explanation = {
         "conclusion": row.get("grade") if row else None,
         "primary_basis": row.get("grade_reason") if row else None,
-        "comparison": {"status": "unavailable", "reason_code": decision_reason} if decision_after_read else _decision_delta(db, row),
+        "comparison": {"status": "unavailable", "reason_code": decision_reason} if decision_after_read else _decision_delta(db, row, _cache=_cache),
         "evidence_caveats": [item["reason_code"] for item in availability.values() if item.get("reason_code")],
         "computed_at": row.get("generated_at") if row else None,
         "actionable": False,
