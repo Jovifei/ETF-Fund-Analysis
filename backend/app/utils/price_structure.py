@@ -238,7 +238,8 @@ def replay_box_lifecycle(
 def _first_confirmed_box(rows: list[dict[str, Any]], pivots: list[dict[str, Any]], atrs: list[float | None],
                         settings: dict[str, Any], instrument: str, price_basis_id: str,
                         input_hash: str | None, prefix_hashes: dict[str, str],
-                        start_window: int, cursor: int) -> tuple[dict[str, Any] | None, int | None, str]:
+                        start_window: int, cursor: int,
+                        misses: dict[int, tuple[list[dict[str, Any]], str | None]]) -> tuple[dict[str, Any] | None, int | None, str]:
     last_failure = "insufficient_independent_touches"
     for end in range(max(20, start_window, cursor), len(rows)):
         atr = atrs[end]
@@ -247,6 +248,12 @@ def _first_confirmed_box(rows: list[dict[str, Any]], pivots: list[dict[str, Any]
         tolerance = atr * float(settings["atr_tolerance_multiple"])
         minimum = max(start_window, cursor, end - int(settings["candidate_window"]) + 1)
         known = [p for p in pivots if p["confirmed_index"] <= end and p["index"] >= minimum]
+        # At a fixed end, a moving window can retain the exact same confirmed pivots.
+        previous = misses.get(end)
+        if previous is not None and previous[0] == known:
+            last_failure = previous[1] or last_failure
+            continue
+        failure = None
         highs = [_separated(group, int(settings["minimum_touch_gap"])) for group in _clusters([p for p in known if p["side"] == "high"], tolerance)]
         lows = [_separated(group, int(settings["minimum_touch_gap"])) for group in _clusters([p for p in known if p["side"] == "low"], tolerance)]
         choices: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
@@ -260,22 +267,22 @@ def _first_confirmed_box(rows: list[dict[str, Any]], pivots: list[dict[str, Any]
                 lower = float(median([item["price"] for item in lower_events]))
                 width = upper - lower
                 if width <= 0 or not float(settings["minimum_width_atr"]) <= width / atr <= float(settings["maximum_width_atr"]):
-                    last_failure = "box_width_out_of_range"
+                    failure = "box_width_out_of_range"
                     continue
                 events = upper_events + lower_events
                 indexes = [item["index"] for item in events]
                 origin_index = min(indexes)
                 if max(indexes) - origin_index < int(settings["minimum_duration"]):
-                    last_failure = "box_duration_too_short"
+                    failure = "box_duration_too_short"
                     continue
                 sample = rows[origin_index:end + 1]
                 inside = sum(lower - tolerance <= row["close"] <= upper + tolerance for row in sample) / len(sample)
                 if inside < float(settings["minimum_inside_ratio"]):
-                    last_failure = "box_inside_ratio_too_low"
+                    failure = "box_inside_ratio_too_low"
                     continue
                 drift = _drift([row["close"] for row in sample])
                 if drift > width * float(settings["maximum_trend_drift_width"]):
-                    last_failure = "box_trend_drift_too_high"
+                    failure = "box_trend_drift_too_high"
                     continue
                 source_ids = sorted(item["touch_id"] for item in events)
                 structure_id = stable_hash({"algorithm": ALGORITHM_VERSION, "instrument": instrument,
@@ -295,8 +302,10 @@ def _first_confirmed_box(rows: list[dict[str, Any]], pivots: list[dict[str, Any]
                     "price_basis_id": price_basis_id,
                     "interval": "1d", "_upper_events": upper_events, "_lower_events": lower_events}
                 choices.append(((-len(events), -inside, structure_id), candidate))
+        last_failure = failure or last_failure
         if choices:
             return min(choices, key=lambda item: item[0])[1], end, last_failure
+        misses[end] = (known, failure)
     return None, None, last_failure
 
 
@@ -349,17 +358,19 @@ def build_price_structures(
     # Discover structures at each historical cutoff using the bounded window,
     # then carry confirmed identities forward through the full lifecycle. A
     # later discovery window must not erase a still-live earlier structure.
+    misses: dict[int, tuple[list[dict[str, Any]], str | None]] = {}
     discovered: dict[str, tuple[dict[str, Any], int]] = {}
     for cutoff in range(max(30, int(settings["pivot_window"]) * 2 + 1), len(rows) + 1):
         cutoff_rows = rows[:cutoff]
         cutoff_atrs = atrs[:cutoff]
         cutoff_pivots = [pivot for pivot in pivots if pivot["confirmed_index"] < cutoff]
         cutoff_window = max(0, cutoff - int(settings["candidate_window"]))
+        misses.pop(cutoff_window - 1, None)
         cutoff_cursor = max(20, cutoff_window)
         while cutoff_cursor < cutoff:
             found, found_index, last_failure = _first_confirmed_box(
                 cutoff_rows, cutoff_pivots, cutoff_atrs, settings, instrument,
-                price_basis_id, input_hash, prefix_hashes, cutoff_window, cutoff_cursor
+                price_basis_id, input_hash, prefix_hashes, cutoff_window, cutoff_cursor, misses
             )
             if found is None or found_index is None:
                 break

@@ -1197,7 +1197,7 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
     from app.services.settlement import settled_session
     from app.services.snapshot_contract import snapshot_issues, formal_forecast_horizons, _normalize_time
     from app.services.trading_calendar_service import TradingCalendarService
-    from app.providers.data_contract import history_issues, trailing_unverified_history
+    from app.providers.data_contract import assess_history, trailing_unverified_history
     from app.providers.corporate_action_contract import official_corporate_actions, research_history_rows
     from app.utils.input_lineage import history_digest, calculation_digest
     if not isinstance(code_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", code_sha) or set(code_sha) == {"0"}:
@@ -1228,9 +1228,7 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                 raise ValueError("base requires explicit target scope")
             ids, target_ids = [i.id for i in instruments], [i.id for i in targets]
             scope = execution_scope(instruments, universe)
-            quality = history_issues(db, settings, ids)
-            if any(i in quality for i in target_ids):
-                raise ValueError("base target history unqualified")
+            quality = {}
             def columns(row):
                 return {c.name: getattr(row, c.name) for c in row.__table__.columns}
             inputs = {"instruments": [columns(i) for i in instruments], "quality": quality,
@@ -1250,6 +1248,11 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
             for item in instruments:
                 raw = bars_by_instrument[item.id]
                 research = raw if settings.market_provider == "mock" else research_history_rows(raw, item.ts_code)
+                # The same rows must drive the history check and the panel digest.
+                if settings.market_provider != "mock" and (issues := assess_history(research)):
+                    if item.id in target_ids:
+                        raise ValueError("base target history unqualified")
+                    quality[item.id] = issues[0]
                 stale = trailing_unverified_history(research) if item.id in quality else None
                 if item.id in quality and stale is None:
                     continue
@@ -1272,7 +1275,7 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
             accepted_coverage = None
             for name in (("refresh_bars",) if _bars_only else ("refresh_bars", "refresh_indicators", "refresh_forecasts")):
                 run = db.scalar(select(TaskRun).where(TaskRun.task_name == name).order_by(
-                    TaskRun.started_at.desc(), TaskRun.id.desc()))
+                    TaskRun.started_at.desc(), TaskRun.id.desc()).limit(1))
                 result = run.result_json if run is not None else {}
                 coverage = result.get("coverage") or []
                 partial_bars_accepted = (
@@ -1312,12 +1315,12 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                     if not own_bars or own_bars[-1].trade_date != target:
                         raise ValueError("base target history session incomplete")
                     indicator = db.scalar(select(IndicatorSnapshot).where(IndicatorSnapshot.instrument_id == item.id)
-                        .order_by(IndicatorSnapshot.as_of_date.desc(), IndicatorSnapshot.generated_at.desc(), IndicatorSnapshot.id.desc()))
+                        .order_by(IndicatorSnapshot.as_of_date.desc(), IndicatorSnapshot.generated_at.desc(), IndicatorSnapshot.id.desc()).limit(1))
                     selected = [(indicator, "indicator")]
                     for horizon in horizons:
                         row = db.scalar(select(ForecastSnapshot).where(ForecastSnapshot.instrument_id == item.id,
                             ForecastSnapshot.horizon == horizon).order_by(ForecastSnapshot.as_of_date.desc(),
-                            ForecastSnapshot.generated_at.desc(), ForecastSnapshot.id.desc()))
+                            ForecastSnapshot.generated_at.desc(), ForecastSnapshot.id.desc()).limit(1))
                         selected.append((row, "forecast"))
                     for row, kind in selected:
                         if (snapshot_issues(row, settings, target, kind=kind, at=local)
