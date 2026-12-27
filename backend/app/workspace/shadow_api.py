@@ -61,7 +61,7 @@ def _decode_single(raw, encoding, settings):
 
 
 @router.post('/sync')
-async def sync(request: Request):
+async def sync(request: Request, response: Response):
     import json
 
     target=store();settings=get_settings();_producer_auth(request,settings)
@@ -76,7 +76,7 @@ async def sync(request: Request):
             raw = _decode_single(raw, encodings[0].lower() if encodings else "", settings)
             value, size = json.loads(raw), len(raw)
             del raw
-            return _publish_value(value, size, target, settings, domain)
+            return _publish_value(value, size, target, settings, domain, response=response)
     except HTTPException:
         raise
     except (ValueError,TypeError,KeyError,OSError,RecursionError):
@@ -89,7 +89,7 @@ def _publish_decoded(raw_body,target,settings,domain=None):
     return _publish_value(json.loads(raw_body), len(raw_body), target, settings, domain)
 
 
-def _publish_value(value, size, target, settings, domain):
+def _publish_value(value, size, target, settings, domain, *, response=None):
     if not isinstance(value, dict) or not isinstance(value.get('manifest'), dict):
         raise ValueError('invalid bundle envelope')
     manifest = value.get('manifest', {})
@@ -131,7 +131,13 @@ def _publish_value(value, size, target, settings, domain):
         if not is_historical:
             if manifest.get('code_sha') != approved_sha or manifest.get('config_hash') != approved_config:
                 raise ValueError('runtime identity mismatch')
-        return store_v2.publish(value)
+        receipt = store_v2.publish(value)
+        if response is not None and not is_historical:
+            from app.workspace.first_receipt import HEADER, current_proof
+            proof = current_proof(store_v2, manifest, receipt, settings.shadow_sync_signing_secret.get_secret_value())
+            if proof is not None:
+                response.headers[HEADER] = proof
+        return receipt
     if domain is not None:
         # V1 retains its own exact receipt/validation contract, but shares the disk
         # domain. This conservative peak allowance covers blobs, manifest and pointers.
