@@ -48,7 +48,16 @@ def normalize_outcome(result):
         result["coverage_complete"] = False
         return result
     try:
-        errors = max(count(result.get(k)) for k in ERROR_KEYS)
+        # The sector task keeps the first board error as a text label alongside
+        # its counters. Only recognize a label backed by that board's result.
+        counters = result
+        label = result.get("error")
+        if explicit == "partial" and isinstance(label, str) and isinstance(result.get("boards"), dict):
+            board, _, reason = label.partition(":")
+            details = result["boards"].get(board)
+            if reason and isinstance(details, dict) and details.get("error") == reason:
+                counters = {**result, "error": 1}
+        errors = max(count(counters.get(k)) for k in ERROR_KEYS)
         successes = max(sum(count(result.get(k)) for k in OUTPUT_KEYS[:4]),
                         count(result.get("completed")), count(result.get("observed")))
         steps = result.get("steps")

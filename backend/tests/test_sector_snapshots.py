@@ -4,9 +4,11 @@ from datetime import date
 
 import pytest
 
-from app.models import SectorSnapshot
+from app.core.config import Settings
+from app.models import ProviderAudit, SectorSnapshot
 from app.providers.akshare import AKShareProvider
 from app.providers.base import ProviderError
+from app.providers.composite import CompositeProvider
 from app.providers.types import SectorRecord
 from app.services.kline_stabilization_service import KlineStabilizationService
 from app.services.market_service import MarketService
@@ -85,6 +87,160 @@ class _FakeAllBoardsProvider:
             pct_change=0.5,
             board_type="market",
         )
+
+
+@pytest.mark.parametrize("workers", [1, 3])
+def test_sector_collection_tracks_each_request_in_order(db_session, workers):
+    from threading import Barrier, get_ident
+
+    gate = Barrier(workers, timeout=5)
+    closed = []
+    thread_ids = set()
+
+    class Boards(_FakeAllBoardsProvider):
+        def fetch_sector_snapshots(self, trade_date=None):
+            thread_ids.add(get_ident())
+            gate.wait()
+            return super().fetch_sector_snapshots(trade_date)
+
+        def fetch_concept_snapshots(self, trade_date=None):
+            thread_ids.add(get_ident())
+            gate.wait()
+            return super().fetch_concept_snapshots(trade_date)
+
+        def fetch_market_breadth(self, trade_date=None):
+            thread_ids.add(get_ident())
+            gate.wait()
+            return super().fetch_market_breadth(trade_date)
+
+        def close(self):
+            closed.append(self)
+
+    settings = Settings(_env_file=None, market_provider="public_composite", LOCAL_BARS_FETCH_WORKERS=workers)
+    root = Boards()
+    service = MarketService(CompositeProvider([root]), settings,
+                            provider_factory=lambda: CompositeProvider([Boards()]))
+    run_id = f"sector-ordered-{workers}"
+    result = service.refresh_sector_snapshots(db_session, run_id=run_id)
+    assert result["status"] == "succeeded" and result["inserted"] == 3
+    assert len(thread_ids) == workers
+    assert len(set(closed)) == len(closed) == (3 if workers > 1 else 0)
+    assert root not in closed
+    db_session.flush()
+    audits = db_session.query(ProviderAudit).filter_by(run_id=run_id).order_by(ProviderAudit.id).all()
+    assert [row.operation for row in audits] == [
+        "fetch_sector_snapshots", "fetch_concept_snapshots", "fetch_market_breadth",
+    ]
+    assert all(row.status == "ok" and row.record_count == 1 and row.latency_ms >= 0 for row in audits)
+    assert len({row.quality_hash for row in audits}) == 3
+    assert [trace.operation for trace in service.provider.last_trace] == [a.operation for a in audits]
+
+
+@pytest.mark.parametrize("audit", [False, True])
+def test_sector_collection_retains_fallback_and_empty_breadth(db_session, audit):
+    class Missing(_FakeAllBoardsProvider):
+        name = "missing"
+
+        def fetch_concept_snapshots(self, trade_date=None):
+            raise ProviderError("private upstream detail")
+
+        def fetch_market_breadth(self, trade_date=None):
+            return None
+
+    service = MarketService(CompositeProvider([Missing(), _FakeAllBoardsProvider()]),
+                            persist_provider_audits=audit)
+    run_id = f"sector-partial-{audit}"
+    result = service.refresh_sector_snapshots(db_session, run_id=run_id)
+    assert result["status"] == "partial" and result["inserted"] == 2
+    assert result["boards"]["market"]["error"] == "empty_response"
+    db_session.flush()
+    observed = db_session.query(ProviderAudit).filter_by(run_id=run_id).order_by(ProviderAudit.id).all()
+    expected = [
+        ("fetch_sector_snapshots", "missing", "ok", 1, None),
+        ("fetch_concept_snapshots", "missing", "failed", 0, "ProviderError"),
+        ("fetch_concept_snapshots", "fake-all", "fallback_used", 1, None),
+        ("fetch_market_breadth", "missing", "empty", 0, "empty_response"),
+    ]
+    assert [(v.operation, v.provider, v.status, v.record_count, v.reason) for v in observed] == (
+        expected if audit else []
+    )
+
+
+def test_sector_collection_does_not_borrow_traces_if_worker_init_fails(db_session, caplog):
+    def unavailable():
+        raise RuntimeError("private worker detail")
+
+    provider = CompositeProvider([_FakeAllBoardsProvider()])
+    provider.fetch_sector_snapshots()
+    settings = Settings(_env_file=None, market_provider="public_composite", LOCAL_BARS_FETCH_WORKERS=2)
+    service = MarketService(provider, settings, provider_factory=unavailable)
+    result = service.refresh_sector_snapshots(db_session, run_id="sector-unavailable")
+    assert result["status"] == "partial" and result["inserted"] == 0
+    assert "private worker detail" not in caplog.text
+    db_session.flush()
+    audits = db_session.query(ProviderAudit).filter_by(run_id="sector-unavailable").all()
+    assert len(audits) == 3 and len({row.operation for row in audits}) == 3
+    assert all(row.status == "failed" and row.reason == "provider_init_failed" for row in audits)
+
+
+@pytest.mark.parametrize("empty_all", [False, True])
+def test_sector_collection_reports_text_errors_without_qualifying_empty_boards(db_session, empty_all):
+    from app.models import TaskRun
+    from app.services.execution_policy import TaskExecutionPolicy
+    from app.services.task_outcome import normalize_outcome
+    from app.workspace.local_compute import optional_result_available
+
+    class Incomplete(_FakeAllBoardsProvider):
+        def fetch_sector_snapshots(self, trade_date=None):
+            return [] if empty_all else super().fetch_sector_snapshots(trade_date)
+
+        def fetch_concept_snapshots(self, trade_date=None):
+            return [] if empty_all else super().fetch_concept_snapshots(trade_date)
+
+        def fetch_market_breadth(self, trade_date=None):
+            return None
+
+    settings = Settings(_env_file=None, app_env="test", market_provider="public_composite")
+    tasks = TaskService(settings, provider=CompositeProvider([Incomplete()]),
+                        execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False))
+    run_id = f"sector-coverage-{empty_all}"
+    result = tasks.run(db_session, "refresh_sector_snapshots", run_id=run_id)
+    saved = db_session.query(TaskRun).filter_by(run_id=run_id).one()
+    assert saved.status == result["status"] == ("failed" if empty_all else "partial")
+    assert result["inserted"] == (0 if empty_all else 2)
+    assert result["boards"]["market"]["error"] == "empty_response"
+    assert result["error"] and result.get("reason") != "invalid_result_counter"
+    assert result["coverage_complete"] is False
+    assert not optional_result_available({**result, "task_name": "refresh_sector_snapshots"})
+    assert normalize_outcome(result)["status"] == result["status"]
+    partial = {"status": "partial", "boards": result["boards"], "error": "market:empty_response"}
+    assert normalize_outcome({**partial, "inserted": 1, "error": "market:mismatch"})["status"] == "failed"
+    malformed = normalize_outcome({**partial, "inserted": "2"})
+    assert malformed["status"] == "failed" and malformed["reason"] == "invalid_result_counter"
+
+
+def test_sector_collection_keeps_traces_after_storage_failure(db_session, monkeypatch):
+    from app.services.task_service import _provider_failure_audits
+
+    class Broken(_FakeAllBoardsProvider):
+        def fetch_concept_snapshots(self, trade_date=None):
+            raise ProviderError("private response body")
+
+    def fail_storage(*args, **kwargs):
+        raise RuntimeError("storage_failure")
+
+    provider = CompositeProvider([Broken()])
+    service = MarketService(provider, Settings(_env_file=None, market_provider="public_composite"),
+                            provider_factory=lambda: CompositeProvider([Broken()]))
+    monkeypatch.setattr(db_session, "scalar", fail_storage)
+    with pytest.raises(RuntimeError, match="storage_failure"):
+        service.refresh_sector_snapshots(db_session)
+    recovery = _provider_failure_audits(provider)
+    assert [(a["operation"], a["status"], a["reason"]) for a in recovery] == [
+        ("fetch_sector_snapshots", "ok", None),
+        ("fetch_concept_snapshots", "failed", "ProviderError"),
+        ("fetch_market_breadth", "ok", None),
+    ]
 
 
 def test_market_service_refresh_sector_snapshots_inserts(bootstrapped, db_session):

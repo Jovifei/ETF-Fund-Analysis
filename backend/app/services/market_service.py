@@ -4,6 +4,7 @@ import logging
 import math
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import date, datetime, timedelta
 from typing import Callable
 from uuid import uuid4
@@ -14,7 +15,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings, get_settings
 from app.models import DailyBar, Instrument, QuoteSnapshot, SectorSnapshot
 from app.providers.base import MarketProvider, ProviderError
-from app.providers.composite import CompositeProvider
+from app.providers.composite import CompositeProvider, ProviderTrace
 from app.services.audit_service import AuditTimer, record_provider_audit
 from app.services.event_service import emit_event
 from app.utils.hashing import stable_hash
@@ -660,6 +661,52 @@ class MarketService:
         result = db.execute(delete(QuoteSnapshot).where(QuoteSnapshot.quote_time < cutoff))
         return int(result.rowcount or 0)
 
+    def _fetch_sector_boards(self, board_specs):
+        """Fetch independently. Only the caller validates and persists the ordered results."""
+        composite = isinstance(self.provider, CompositeProvider)
+        parallel = (
+            composite and self.settings.market_provider == "public_composite"
+            and self._parallel_fetch_eligible(len(board_specs))
+        )
+        if composite:
+            self.provider.last_trace = []
+
+        def fetch(spec):
+            method, _, single = spec
+            timer = AuditTimer()
+            try:
+                provider = self.provider_factory() if parallel else self.provider
+            except Exception as exc:
+                trace = ProviderTrace(method, "composite", "failed", timer.elapsed_ms, 0, "provider_init_failed")
+                return [], type(exc).__name__, [trace]
+            try:
+                if not hasattr(provider, method):
+                    raise ProviderError("unsupported board method")
+                result = getattr(provider, method)()
+                traces = _snapshot_provider_traces(provider) or []
+                if single and result is None and traces:
+                    # A breadth response can be empty without raising a provider error.
+                    traces[-1] = replace(traces[-1], status="empty", record_count=0,
+                                         reason="empty_response", quality_hash=None)
+                records = [result] if single and result is not None else (result or [])
+                return records, None, traces
+            except Exception as exc:
+                return [], type(exc).__name__, _snapshot_provider_traces(provider) or []
+            finally:
+                if parallel:
+                    self._close_providers([provider])
+
+        if parallel:
+            workers = min(len(board_specs), self.settings.local_bars_fetch_workers)
+            with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sector-fetch") as executor:
+                batches = list(executor.map(fetch, board_specs))
+        else:
+            batches = [fetch(spec) for spec in board_specs]
+        if composite:
+            # The normal audit writer and task rollback both consume last_trace.
+            self.provider.last_trace = [trace for _, _, traces in batches for trace in traces]
+        return batches
+
     def refresh_sector_snapshots(self, db: Session, run_id: str | None = None) -> dict:
         """回填行业 / 概念板块涨跌家数与全市场宽度快照（K线企稳看板用）。
 
@@ -688,17 +735,13 @@ class MarketService:
         duplicate_records = 0
         conflict_keys = 0
         errors: list[str] = []
-        for method_name, board_type, is_single in board_specs:
-            try:
-                if not hasattr(self.provider, method_name):
-                    raise ProviderError(f"provider 不支持 {method_name}")
-                result = getattr(self.provider, method_name)()
-                records = [result] if is_single and result is not None else ([] if is_single else (result or []))
-            except Exception as exc:
-                errors.append(f"{board_type}:{type(exc).__name__}")
-                logger.warning("sector snapshot refresh [%s] failed (degraded to empty): %s", board_type, exc)
+        batches = self._fetch_sector_boards(board_specs)
+        for (_, board_type, _), (records, error, _) in zip(board_specs, batches, strict=True):
+            if error:
+                errors.append(f"{board_type}:{error}")
+                logger.warning("sector snapshot refresh [%s] failed (degraded to empty): %s", board_type, error)
                 per_board[board_type] = {
-                    "inserted": 0, "error": type(exc).__name__,
+                    "inserted": 0, "error": error,
                     "duplicate_records": 0, "conflict_keys": 0,
                 }
                 continue
