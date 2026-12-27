@@ -312,3 +312,24 @@ def test_replay_does_not_overwrite_disputed_receipt(cli, tmp_path, bad):
     with pytest.raises(ValueError):
         cli.save_receipt(path, manifest, retry)
     assert path.read_text(encoding='utf8') == data
+
+
+def test_replay_persists_both_original_and_retry(cli, tmp_path, monkeypatch):
+    from app.workspace import shadow_client
+    from app.workspace.shadow_bundle import digest
+
+    manifest = {"sequence": 11, "generated_at": "2026-10-16T17:41:00+08:00",
+                "expires_at": "2026-10-16T19:40:00+08:00"}
+    first = {"status": "accepted", "sequence": 11, "received_at": "2026-10-16T17:49:59+08:00",
+             "bundle_id": digest(manifest), "manifest_hash": digest(manifest)}
+    repeat = {**first, "status": "already_accepted", "received_at": "2026-10-16T17:50:03+08:00"}
+
+    def replay(url, bundle, *, on_first):
+        on_first(first)
+        return repeat
+
+    monkeypatch.setattr(shadow_client, "upload_bundle_auto", replay)
+    path = tmp_path / "bundle_11.receipt.json"
+    assert cli.replay_receipt("unused", {"manifest": manifest}, path) == first
+    assert json.loads(path.read_bytes()) == first
+    assert json.loads((tmp_path / "retry-bundle_11.receipt.json").read_bytes()) == repeat

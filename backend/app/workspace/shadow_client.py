@@ -62,7 +62,7 @@ def _prepare(url, bundle):
     return parsed, manifest, contract, token
 
 
-def _send_single(url, body, manifest, contract, token, *, opener, encoding, max_wire=None):
+def _send_single(url, body, manifest, contract, token, *, opener, encoding, max_wire=None, on_first=None):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
     if encoding == "gzip":
         import gzip
@@ -78,7 +78,15 @@ def _send_single(url, body, manifest, contract, token, *, opener, encoding, max_
         headers["Content-Encoding"] = encoding
     headers.update(signed_headers(body, os.environ.get("SHADOW_SIGNING_KEY_ID", ""),
                                   os.environ.get("SHADOW_SIGNING_SECRET", "")))
-    return _validate_receipt(_post(url, body, headers, opener), manifest, contract)
+    proofs = [] if on_first is not None and contract == "local-display-v2" else None
+    receipt = _validate_receipt(_post(url, body, headers, opener, proofs=proofs), manifest, contract)
+    if proofs:
+        from app.workspace.first_receipt import recover_first
+        if len(proofs) != 1:
+            raise ValueError("ambiguous original receipt")
+        first = recover_first(proofs[0], manifest, receipt, os.environ.get("SHADOW_SIGNING_SECRET", ""))
+        on_first(_validate_receipt(first, manifest, contract))
+    return receipt
 
 
 def upload_bundle(url, bundle, *, opener=None, compress=True):
@@ -87,7 +95,7 @@ def upload_bundle(url, bundle, *, opener=None, compress=True):
                         encoding="gzip" if compress else None)
 
 
-def _post(url,body,headers,opener,*,deadline=None):
+def _post(url,body,headers,opener,*,deadline=None,proofs=None):
     request=Request(url,data=body,headers=headers,method="POST")
     context = ssl.create_default_context()
     # urllib applies a timeout per operation. Never start a further chunk or
@@ -106,6 +114,9 @@ def _post(url,body,headers,opener,*,deadline=None):
         if not isinstance(status,int) or isinstance(status,bool) or status!=200:
             raise ValueError("invalid sync HTTP status")
         data=response.read(4097)
+        if proofs is not None and getattr(response, "headers", None) is not None:
+            from app.workspace.first_receipt import HEADER
+            proofs.extend(response.headers.get_all(HEADER, []))
     if len(data)>4096:
         raise ValueError("invalid sync receipt size")
     try:
@@ -114,7 +125,7 @@ def _post(url,body,headers,opener,*,deadline=None):
         raise ValueError("invalid sync receipt JSON") from None
 
 
-def upload_bundle_auto(url,bundle,*,opener=None,chunk_size=None):
+def upload_bundle_auto(url,bundle,*,opener=None,chunk_size=None,on_first=None):
     """Single request when canonical bytes fit 16 MiB, otherwise chunk+atomic commit.
 
     The receipt is validated with the same v1/v2 rules as ``upload_bundle``; a
@@ -134,7 +145,7 @@ def upload_bundle_auto(url,bundle,*,opener=None,chunk_size=None):
         raise ValueError("invalid sync chunk size")
     if len(body) <= size:
         return _send_single(url, body, manifest, contract, token, opener=opener,
-                            encoding=encoding, max_wire=CHUNK_MAX_WIRE_BYTES)
+                            encoding=encoding, max_wire=CHUNK_MAX_WIRE_BYTES, on_first=on_first)
     key_id=os.environ.get("SHADOW_SIGNING_KEY_ID","");secret=os.environ.get("SHADOW_SIGNING_SECRET","")
     upload_id=hashlib.sha256(body).hexdigest()
     parts=split_canonical(body,chunk_size=size)

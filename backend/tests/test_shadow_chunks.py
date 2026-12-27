@@ -67,7 +67,11 @@ def env(tmp_path, monkeypatch):
 
         @contextmanager
         def ctx():
-            yield SimpleNamespace(status=res.status_code, read=lambda n: res.content)
+            from email.message import Message
+            headers = Message()
+            for key, value in res.headers.multi_items():
+                headers[key] = value
+            yield SimpleNamespace(status=res.status_code, read=lambda n: res.content, headers=headers)
         return ctx()
 
     return SimpleNamespace(client=client, opener=opener, sent=sent, settings=settings, tmp=tmp_path)
@@ -345,3 +349,226 @@ def test_chunk_upload_shares_one_budget_including_commit(env, monkeypatch):
                                          opener=slow, chunk_size=CHUNK)
     assert budgets == [60, 29]
     assert not any(p.endswith("/commit") for p, _ in env.sent)
+
+
+def test_retry_recovers_original_receipt_without_changing_repeat_body(env, monkeypatch):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    value = _bundle(pad=12)
+    url = "https://etf.example/api/shadow/sync"
+    lost = []
+    recovered = []
+
+    def drop_response(request, **kwargs):
+        import json
+        with env.opener(request, **kwargs) as resp:
+            assert resp.status == 200
+            lost.append(json.loads(resp.read(4096)))
+        raise TimeoutError("acknowledgment lost")
+
+    with pytest.raises(TimeoutError):
+        upload_bundle_auto(url, value, opener=drop_response)
+    assert len(lost) == 1 and lost[0]["status"] == "accepted"
+    latest = env.tmp / "v2" / "latest.json"
+    before = latest.read_bytes()
+    monkeypatch.setenv("SHADOW_SYNC_COMPRESSION", "xz")
+    retry = upload_bundle_auto(url, value, opener=env.opener, on_first=recovered.append)
+    assert recovered == lost
+    assert retry["status"] == "already_accepted" and set(retry) == set(lost[0])
+    assert retry["received_at"] >= lost[0]["received_at"]
+    assert latest.read_bytes() == before and len(env.sent) == 2
+
+
+@pytest.mark.parametrize("case", ["missing", "corrupt", "swapped", "oversize"])
+def test_unproven_origin_cannot_be_recovered(env, case):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    url = "https://etf.example/api/shadow/sync"
+    value = _bundle(pad=12)
+    upload_bundle_auto(url, value, opener=env.opener)
+    record = env.tmp / "v2" / "first-receipt.v1"
+    old = record.read_bytes()
+    if case == "missing":
+        record.unlink()
+    elif case == "corrupt":
+        record.write_bytes(old[:-1] + (b"0" if old[-1:] != b"0" else b"1"))
+    elif case == "oversize":
+        record.write_bytes(b"x" * 1025)
+    else:
+        value = _bundle(seq=2, pad=12)
+        upload_bundle_auto(url, value, opener=env.opener)
+        record.write_bytes(old)
+    recovered = []
+    response = upload_bundle_auto(url, value, opener=env.opener, on_first=recovered.append)
+    assert not recovered and response["status"] == "already_accepted"
+
+
+@pytest.mark.parametrize("defect", ["early", "expired", "later", "reissued", "wrong_status",
+                                     "rotation", "manifest", "sequence", "invalid_text", "naive"])
+def test_reject_receipt_not_bound_to_original_delivery(defect):
+    import secrets
+    from app.workspace.first_receipt import _seal, recover_first
+    from app.workspace.shadow_bundle import digest
+
+    key = secrets.token_hex(32)
+    manifest = _bundle(pad=1)["manifest"]
+    now = datetime.now(timezone.utc)
+    receipt = {"received_at": now.isoformat(), "sequence": manifest["sequence"], "status": "accepted",
+               "bundle_id": digest(manifest), "manifest_hash": digest(manifest)}
+    duplicate = {**receipt, "status": "already_accepted", "received_at": (now + timedelta(seconds=3)).isoformat()}
+    if defect == "naive":
+        receipt["received_at"] = now.replace(tzinfo=None).isoformat()
+    elif defect == "early":
+        receipt["received_at"] = (now - timedelta(days=1)).isoformat()
+    elif defect == "expired":
+        receipt["received_at"] = duplicate["received_at"] = manifest["expires_at"]
+    elif defect == "later":
+        receipt["received_at"] = (now + timedelta(minutes=1)).isoformat()
+    elif defect == "reissued":
+        duplicate["status"] = "accepted"
+    elif defect == "wrong_status":
+        receipt["status"] = "already_accepted"
+    elif defect == "manifest":
+        manifest["code_sha"] = "b" * 40
+    elif defect == "sequence":
+        receipt["sequence"] = True
+    proof = _seal(receipt, key).decode()
+    if defect == "rotation":
+        key = secrets.token_hex(32)
+    if defect == "invalid_text":
+        proof = "?"
+    with pytest.raises(ValueError):
+        recover_first(proof, manifest, duplicate, key)
+
+
+@pytest.mark.parametrize("damage", ["write", "space"])
+def test_missing_copy_never_replaces_success_or_fabricates_first(env, monkeypatch, damage, caplog):
+    from app.workspace.local_display_read import LocalDisplayStore
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    original = LocalDisplayStore._atomic
+    seen = []
+
+    def fail_evidence(self, path, data):
+        if path.name == "first-receipt.v1":
+            seen.append(len(data))
+            if damage == "write":
+                raise OSError("storage unavailable")
+            # Same reservation logic as a full volume, scoped to this write.
+            with self.domain.hold(self.domain.max_bytes - self.domain.used_bytes()):
+                return original(self, path, data)
+        return original(self, path, data)
+
+    monkeypatch.setattr(LocalDisplayStore, "_atomic", fail_evidence)
+    value = _bundle(pad=12)
+    url = "https://etf.example/api/shadow/sync"
+    first = upload_bundle_auto(url, value, opener=env.opener)
+    assert first["status"] == "accepted"
+    assert len(seen) == 1 and 0 < seen[0] <= 1024
+    assert "original receipt unavailable" in caplog.text
+    assert not (env.tmp / "v2" / "first-receipt.v1").exists()
+    calls = []
+    retry = upload_bundle_auto(url, value, opener=env.opener, on_first=calls.append)
+    assert retry["status"] == "already_accepted" and not calls and len(seen) == 1
+
+
+def test_first_copy_is_bounded_to_current_generation(env):
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    url = "https://etf.example/api/shadow/sync"
+    previous = _bundle(pad=12)
+    current = _bundle(seq=2, pad=12)
+    upload_bundle_auto(url, previous, opener=env.opener)
+    accepted = upload_bundle_auto(url, current, opener=env.opener)
+    record = env.tmp / "v2" / "first-receipt.v1"
+    saved = record.read_bytes()
+    recovered = []
+    old = upload_bundle_auto(url, previous, opener=env.opener, on_first=recovered.append)
+    assert old["status"] == "already_accepted" and not recovered
+    retry = upload_bundle_auto(url, current, opener=env.opener, on_first=recovered.append)
+    assert retry["status"] == "already_accepted" and recovered == [accepted]
+    assert saved == record.read_bytes() and len(saved) <= 1024
+
+
+@pytest.mark.parametrize("case", ["twice", "tamper", "omitted"])
+def test_repeated_response_must_have_one_intact_original_or_stay_unknown(env, case):
+    from app.workspace.first_receipt import HEADER
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    url = "https://etf.example/api/shadow/sync"
+    value = _bundle(pad=3)
+    upload_bundle_auto(url, value, opener=env.opener)
+    recovered = []
+
+    @contextmanager
+    def change_header(request, **kwargs):
+        with env.opener(request, **kwargs) as response:
+            proof = response.headers[HEADER]
+            assert proof
+            if case == "twice":
+                response.headers[HEADER] = proof
+            elif case == "tamper":
+                response.headers.replace_header(HEADER, "!" + proof[1:])
+            else:
+                del response.headers[HEADER]
+            yield response
+
+    if case == "omitted":
+        ack = upload_bundle_auto(url, value, opener=change_header, on_first=recovered.append)
+        assert ack["status"] == "already_accepted"
+    else:
+        with pytest.raises(ValueError):
+            upload_bundle_auto(url, value, opener=change_header, on_first=recovered.append)
+    assert not recovered
+
+
+def test_duplicate_waits_for_original_evidence_commit(env, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from app.workspace.local_display_read import LocalDisplayStore
+    from app.workspace.shadow_client import upload_bundle_auto
+    from app.workspace.sync_domain import LocalRunLock
+
+    writing, blocked, release = Event(), Event(), Event()
+    atomic, acquire = LocalDisplayStore._atomic, LocalRunLock.acquire
+
+    def pause(self, path, data):
+        if path.name == "first-receipt.v1":
+            writing.set()
+            assert release.wait(10)
+        return atomic(self, path, data)
+
+    def observe(self, *args, **kwargs):
+        ok = acquire(self, *args, **kwargs)
+        if not ok and writing.is_set():
+            blocked.set()
+        return ok
+
+    monkeypatch.setattr(LocalDisplayStore, "_atomic", pause)
+    monkeypatch.setattr(LocalRunLock, "acquire", observe)
+    url, value = "https://etf.example/api/shadow/sync", _bundle(pad=3)
+    recovered = []
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        original = pool.submit(upload_bundle_auto, url, value, opener=env.opener)
+        try:
+            assert writing.wait(10)
+            again = pool.submit(upload_bundle_auto, url, value, opener=env.opener, on_first=recovered.append)
+            assert blocked.wait(10) and not again.done()
+        finally:
+            release.set()
+        first = original.result(timeout=10)
+        assert again.result(timeout=10)["status"] == "already_accepted"
+    assert first["status"] == "accepted" and recovered == [first]
+
+
+def test_proof_path_never_follows_links(tmp_path, monkeypatch, caplog):
+    from pathlib import Path
+    from app.workspace.first_receipt import current_proof
+
+    linked = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda path: path.name == "first-receipt.v1" or linked(path))
+    store = SimpleNamespace(store_dir=tmp_path)
+    for status in ("accepted", "already_accepted"):
+        assert current_proof(store, {}, {"status": status}, "") is None
+    assert caplog.text.count("original receipt unavailable") == 2
+    assert not list(tmp_path.iterdir())

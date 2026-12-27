@@ -486,6 +486,19 @@ def cmd_run(args: argparse.Namespace) -> int:
             lock.release()
 
 
+def replay_receipt(url: str, bundle: dict, path: Path) -> dict:
+    """Persist the verified original before the separate duplicate, if available."""
+    from app.workspace.shadow_client import upload_bundle_auto
+
+    manifest = bundle["manifest"]
+
+    def remember(first):
+        save_receipt(path, manifest, first)
+
+    reply = upload_bundle_auto(url, bundle, on_first=remember)
+    return save_receipt(path, manifest, reply)
+
+
 def cmd_dispatch(args: argparse.Namespace) -> int:
     """Minute wake-ups share one durable scheduling and execution owner."""
     from copy import copy
@@ -494,7 +507,6 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     from app.utils.hashing import stable_hash
     from app.workspace.local_dispatch import dispatch_once, load_pending_bundle
     from app.workspace.shadow_bundle import digest
-    from app.workspace.shadow_client import upload_bundle_auto
     root = Path(args.root)
     cfg, settings, execution, _ = read_execution(args)
     sha = get_current_git_sha()
@@ -549,8 +561,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             os.environ.update(SHADOW_PRODUCER_TOKEN=auth_data['producer_token'],
                               SHADOW_SIGNING_KEY_ID=auth_data['key_id'], SHADOW_SIGNING_SECRET=auth_data['signing_secret'])
         with phase_diagnostic(replay_args, 'transport_receipt'):
-            receipt = upload_bundle_auto(args.sync_url, bundle)
-            receipt = save_receipt(bundle_path.with_suffix('.receipt.json'), manifest, receipt)
+            receipt = replay_receipt(args.sync_url, bundle, bundle_path.with_suffix('.receipt.json'))
             on_receipt(manifest, receipt)
 
     result = dispatch_once(root, identity, calendar=TradingCalendarService(settings),
