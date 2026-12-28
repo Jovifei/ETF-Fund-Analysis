@@ -34,11 +34,20 @@ foreach ($slot in $Slots) {
 
 $arguments = '"{0}" dispatch --root "{1}" --slots {2}' -f $scriptPath, $LocalRoot, ($Slots -join ' ')
 $action = New-ScheduledTaskAction -Execute $resolvedPython -Argument $arguments -WorkingDirectory $resolvedTree
-$triggers = @($Slots | ForEach-Object { New-ScheduledTaskTrigger -Daily -At ([TimeSpan]::Parse($_).ToString()) })
+# The producer starts at the nominal slot. Recheck while the digest is eligible;
+# the final wake can report missing data but cannot send a late recommendation.
+$triggers = @(foreach ($slot in $Slots) {
+    $start = [TimeSpan]::Parse($slot)
+    $lastMinute = if ($slot -eq '18:00') { 0 } else { 10 }
+    for ($minute = 0; $minute -le $lastMinute; $minute++) {
+        $at = $start.Add([TimeSpan]::FromMinutes($minute))
+        New-ScheduledTaskTrigger -Daily -At $at.ToString()
+    }
+})
 $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 15)
 $description = "Deterministic local ETF decision digest and notification dispatcher. Slots=$($Slots -join ', ')"
 
-Write-Output "Task: $TaskName; Slots=$($Slots -join ', ')"
+Write-Output "Task: $TaskName; Slots=$($Slots -join ', '); Daily triggers=$($triggers.Count)"
 if (-not $Apply) {
     Write-Output 'PREVIEW ONLY; -Apply registers disabled task, manually verify before enabling'
     return
