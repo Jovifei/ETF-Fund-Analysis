@@ -965,3 +965,29 @@ def test_partial_settlement_bars_are_not_accepted_at_intraday_slots(tmp_path):
     assert row["state"] == "FAIL"
     assert row["reason"] == "research_coverage_incomplete"
     assert delivery["schedule_12_of_12"] is False
+
+
+@pytest.mark.parametrize("side", ["before", "after"])
+def test_runtime_failure_keeps_original_verdict_and_identifies_endpoint(side):
+    sample = runtime(when="13:45" if side == "before" else "16:35")
+    sample["services"][0].update(oom_killed=True, restart_count=4)
+    sample["services"][2]["health"] = "hidden-value"
+    result = session(**{"runtime_" + side: sample})["checks"]["runtime"]
+    assert result["state"] == "FAIL"
+    assert result["reason"] == "unhealthy_or_changed_runtime"
+    assert result["endpoint"] == side
+    assert result["runtime_failures"] == {"api": ["restart_count", "oom_killed"], "scheduler": ["health"]}
+    assert "hidden-value" not in str(result)
+
+
+@pytest.mark.parametrize("broken", ["missing", "time"])
+def test_first_unhealthy_service_still_fails_before_incomplete_later_service(broken):
+    sample = runtime(when="13:45")
+    sample["services"][0]["oom_killed"] = True
+    if broken == "missing":
+        del sample["services"][1]["state"]
+    else:
+        sample["services"][1]["started_at"] = "bad"
+    result = session(runtime_before=sample)["checks"]["runtime"]
+    assert result["state"] == "FAIL"
+    assert result["runtime_failures"] == {"api": ["oom_killed"]}

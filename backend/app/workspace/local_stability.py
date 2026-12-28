@@ -149,13 +149,34 @@ def compare_cloud_captures(before: dict, after: dict) -> dict:
             "after_at": after["captured_at"]}
 
 
+def runtime_health_failures(services: list[dict], image_id: str) -> dict[str, list[str]]:
+    """Call after role validation. Report only role and field names, never inspected values."""
+    failures = {}
+    for row in services:
+        role = row["role"]
+        expected_health = "disabled" if role == "scheduler" else "healthy"
+        checks = {
+            "image_id": row["image_id"] == image_id,
+            "state": row["state"] == "running",
+            "health": row["health"] == expected_health,
+            "restart_count": type(row["restart_count"]) is int and row["restart_count"] == 0,
+            "oom_killed": row["oom_killed"] is False,
+            "scheduler_enabled": row["scheduler_enabled"] is False,
+            "workspace_research_source": row["workspace_research_source"] == "local_bundle",
+        }
+        failed = [field for field, passed in checks.items() if not passed]
+        if failed:
+            failures[role] = failed
+    return failures
+
+
 def _runtime(before: dict, after: dict, source_sha: str, image_id: str,
              producer_source_sha: str | None = None, producer_config_hash: str | None = None) -> dict:
     try:
         if _time(after["captured_at"]) <= _time(before["captured_at"]):
             raise ValueError("non_monotonic_runtime_capture")
         pairs = []
-        for capture in (before, after):
+        for endpoint, capture in (("before", before), ("after", after)):
             services = capture.get("services")
             if not isinstance(services, list) or len(services) != 3:
                 raise ValueError("three_runtime_roles_required")
@@ -167,19 +188,23 @@ def _runtime(before: dict, after: dict, source_sha: str, image_id: str,
             if producer_source_sha is not None and (capture.get("producer_source_sha") != producer_source_sha
                     or capture.get("producer_config_hash") != producer_config_hash):
                 return {"state": "FAIL", "reason": "runtime_producer_identity_mismatch"}
-            for role, service in by_role.items():
-                expected_health = "disabled" if role == "scheduler" else "healthy"
+            failures = {}
+            for service in services:
                 required = ("image_id", "state", "health", "restart_count", "oom_killed",
                             "started_at", "scheduler_enabled", "workspace_research_source")
-                if any(key not in service for key in required):
-                    raise ValueError("runtime_metric_missing")
-                _time(service["started_at"])
-                if (service["image_id"] != image_id or service["state"] != "running"
-                        or service["health"] != expected_health or type(service["restart_count"]) is not int
-                        or service["restart_count"] != 0 or service["oom_killed"] is not False
-                        or service["scheduler_enabled"] is not False
-                        or service["workspace_research_source"] != "local_bundle"):
-                    return {"state": "FAIL", "reason": "unhealthy_or_changed_runtime"}
+                try:
+                    if any(key not in service for key in required):
+                        raise ValueError("runtime_metric_missing")
+                    _time(service["started_at"])
+                except ValueError:
+                    # A later incomplete row cannot erase a failure already observed.
+                    if failures:
+                        break
+                    raise
+                failures.update(runtime_health_failures([service], image_id))
+            if failures:
+                return {"state": "FAIL", "reason": "unhealthy_or_changed_runtime",
+                        "endpoint": endpoint, "runtime_failures": failures}
             pairs.append(by_role)
         if any(pairs[0][role]["started_at"] != pairs[1][role]["started_at"] for role in pairs[0]):
             raise ValueError("runtime_restart_boundary")
