@@ -77,7 +77,13 @@ def test_entire_non_flow_rows_equal_independent_pre_change_golden(runtime):
     assert board["flow_share_contract"] == "etf-flow-share-v2"
     actual = {"signal_grade_row": {k: v for k, v in live.items() if k != "flow_share"},
               "decision_board_row": {k: v for k, v in board["rows"][0].items() if k != "flow_share"}}
-    assert actual == baseline["rows"]
+    # The archived fixture predates explicit Shanghai offsets in board quotes.
+    # Pin both forms independently and keep the full row comparison.
+    expected = deepcopy(baseline["rows"])
+    quote = expected["decision_board_row"]["quote"]
+    assert quote["source_time"] == "2026-09-02T14:00:00"
+    quote["source_time"] = "2026-09-02T14:00:00+08:00"
+    assert actual == expected
     assert live["grade"] == "可加仓" and live["actionable"] is False
 
 
