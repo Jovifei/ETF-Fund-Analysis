@@ -109,3 +109,57 @@ def test_byte_budget_collects_only_unprotected_old_generations(tmp_path):
     previous=json.loads((tmp_path/'previous.json').read_bytes())['bundle_id']
     assert store.read(now=NOW,bundle_id=previous)['sequence']==6
     assert sum(p.stat().st_size for p in tmp_path.rglob('*') if p.is_file())<=20000
+
+
+def test_display_encoding_keeps_exact_wire_bytes_without_one_large_json_string(monkeypatch):
+    import json
+    from app.workspace import shadow_bundle
+
+    charts = {code: {"bars": [None, False, -0.0, 0.00001, 1.2], "label": '指数"\\\n🌐'}
+              for code in ("510900.SH", "159001.SZ")}
+    value = {"parts": {"charts": charts, "details": {}, "overview": {"rows": []}},
+             "manifest": {"contract_version": "local-display-v2", "x": "中"}}
+    dumps = json.dumps
+    original = dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+                     allow_nan=False).encode()
+    sizes = []
+
+    def measure(*args, **kwargs):
+        result = dumps(*args, **kwargs)
+        sizes.append(len(result.encode()))
+        return result
+
+    monkeypatch.setattr(json, "dumps", measure)
+    assert shadow_bundle.canonical(value) == original
+    assert max(sizes) < len(dumps(charts, ensure_ascii=False).encode())
+    assert shadow_bundle.canonical_size(value) == len(original)
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf"), object(), "\ud800"])
+def test_display_encoding_rejects_invalid_nested_values(bad):
+    from app.workspace import shadow_bundle
+
+    for encode in (shadow_bundle.canonical, shadow_bundle.canonical_size):
+        with pytest.raises(ValueError, match="invalid JSON"):
+            encode({"parts": {"charts": {"510300.SH": {"bad": bad}}}, "manifest": {}})
+
+
+def test_display_part_digest_streams_matching_bytes_and_rejects_invalid_values(monkeypatch):
+    import hashlib
+    import json
+    from app.workspace import local_display_contract, shadow_bundle
+
+    charts = {key: {"bars": ["中🌐", -0.0, 1e-7, True, None]} for key in ('Z', '中"', 'A')}
+    dumps = json.dumps
+    raw = dumps(charts, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode()
+    expected = hashlib.sha256(raw).hexdigest()
+
+    def bounded(value, **kwargs):
+        assert value is not charts
+        return dumps(value, **kwargs)
+
+    monkeypatch.setattr(json, "dumps", bounded)
+    assert local_display_contract.compute_parts_hashes({"charts": charts}) == {"charts": expected}
+    assert shadow_bundle.part_digest(charts) == expected
+    with pytest.raises(ValueError, match="invalid JSON"):
+        shadow_bundle.part_digest({"Z": {"invalid": float("nan")}})

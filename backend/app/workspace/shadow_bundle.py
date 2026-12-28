@@ -5,15 +5,64 @@ import json
 import os
 import re
 from datetime import datetime, timezone, timedelta
+from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
 
 CONTRACT='shadow-display-v1'
 PARTS={'board','charts','market'}
 FORBIDDEN={'holdings','accounts','cookie','cookies','token','password','authorization','user_id','account_id'}
+def _json_bytes(value):
+    try:
+        return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=False,
+                          allow_nan=False).encode('utf-8')
+    except (ValueError, TypeError, RecursionError) as exc:
+        raise ValueError('invalid JSON') from exc
+
+
+def _pieces(value, levels):
+    # Split only plain string-keyed maps. Leave numbers, escaping and other
+    # key types to the original encoder, including its invalid-input checks.
+    if not levels or type(value) is not dict or not all(type(k) is str for k in value):
+        yield _json_bytes(value)
+        return
+    yield b'{'
+    for i, key in enumerate(sorted(value)):
+        if i:
+            yield b','
+        yield _json_bytes(key)
+        yield b':'
+        yield from _pieces(value[key], levels - 1)
+    yield b'}'
+
+
+def _display_envelope(value):
+    return type(value) is dict and value.keys() == {'manifest', 'parts'}
+
+
 def canonical(value):
-    try:return json.dumps(value,sort_keys=True,separators=(',',':'),ensure_ascii=False,allow_nan=False).encode('utf-8')
-    except (ValueError,TypeError,RecursionError) as exc:raise ValueError('invalid JSON') from exc
+    if not _display_envelope(value):
+        return _json_bytes(value)
+    # Envelope -> parts -> instrument. No full-size intermediate Unicode string.
+    buffer = BytesIO()
+    buffer.writelines(_pieces(value, 3))
+    return buffer.getvalue()
+
+
+def canonical_size(value):
+    if not _display_envelope(value):
+        return len(_json_bytes(value))
+    return sum(map(len, _pieces(value, 3)))
+
+
+def part_digest(value):
+    """Hash one symbol at a time without a second copy of all chart bytes."""
+    result = hashlib.sha256()
+    for piece in _pieces(value, 1):
+        result.update(piece)
+    return result.hexdigest()
+
+
 def digest(value):return hashlib.sha256(canonical(value)).hexdigest()
 def timestamp(value):
     try: parsed=datetime.fromisoformat(value)

@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
-from app.workspace.shadow_bundle import digest
+from app.workspace.shadow_bundle import part_digest
 from app.workspace.shadow_projection import CODE_RE, validate_public_chart
 
 CONTRACT_VERSION = "local-display-v2"
@@ -135,7 +135,7 @@ def validate_bundle_manifest(manifest_dict: dict[str, Any]) -> LocalDisplayManif
 
 
 def compute_parts_hashes(parts: dict[str, Any]) -> dict[str, str]:
-    return {k: digest(v) for k, v in parts.items()}
+    return {k: part_digest(v) for k, v in parts.items()}
 
 
 def verify_bundle_integrity(bundle: dict[str, Any], *, now: datetime | None = None) -> bool:
