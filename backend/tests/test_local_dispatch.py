@@ -549,3 +549,59 @@ def test_near_due_slot_defers_old_export_without_burning_retry(tmp_path):
                              replay=forbidden, now=lambda: start + timedelta(seconds=seconds)) == 0
     assert ledger.summary()['jobs'] == previous
     assert ledger.summary()['attempts'][0]['status'] == 'EXPORTED'
+
+
+@pytest.mark.parametrize("previous, current, expected", [
+    ('14:45', '14:50:07', True), ('14:50', '14:55:01', True), ('14:55', '15:00:01', True),
+    ('14:30', '14:45:02', False), ('15:00', '15:15:03', False), ('14:45', '14:51:00', False),
+])
+def test_tail_window_is_adjacent_only(previous, current, expected):
+    from app.workspace.local_dispatch import tail_due
+    at = datetime.fromisoformat('2026-10-16T' + current + '+08:00')
+    assert tail_due('2026-10-16 ' + previous, at) is expected
+    assert not tail_due('2026-10-15 ' + previous, at)
+
+
+def test_followup_rechecks_previous_delivery_and_pending_under_lock(tmp_path):
+    at = datetime(2026, 10, 16, 14, 50, 7, tzinfo=TZ)
+    def forbidden(*args, **kwargs):
+        pytest.fail("no verified handoff")
+    kw = dict(calendar=Calendar(), run_job=forbidden, replay=forbidden, now=lambda: at,
+              follow_from='2026-10-16 14:45')
+    assert dispatch_once(tmp_path, IDENTITY, **kw) == 0
+    assert not LocalJobLedger(tmp_path).summary()['attempts']
+    lock = LocalRunLock(tmp_path / '.run.lock')
+    assert lock.acquire()
+    try:
+        assert dispatch_once(tmp_path, IDENTITY, **kw) == 2
+    finally:
+        lock.release()
+
+
+def test_handoff_runs_real_ledger_once_and_preserves_late_first_receipt(tmp_path):
+    at = datetime(2026, 10, 16, 14, 45, tzinfo=TZ)
+    clock = [at]
+    calls = []
+    ident = {**IDENTITY, 'scope_hash': digest(manifest_for(at)['universe'])}
+
+    def run(mode, **hooks):
+        assert hooks['lock']._fd is not None
+        calls.append(hooks['slot_id'])
+        manifest = dict(manifest_for(clock[0]), sequence=98 + len(calls))
+        hooks['on_export']({'manifest': manifest}, f"bundle_{manifest['sequence']}.json")
+        clock[0] += timedelta(seconds=307 if len(calls) == 1 else 74)
+        hooks['on_receipt'](manifest, dict(receipt_for(manifest), received_at=clock[0].isoformat()))
+        return 0
+
+    kw = dict(calendar=Calendar(), run_job=run, replay=None, now=lambda: clock[0])
+    assert dispatch_once(tmp_path, ident, **kw) == 0
+    previous = '2026-10-16 14:45'
+    before = LocalJobLedger(tmp_path).summary()['attempts'][0]
+    assert dispatch_once(tmp_path, ident, **kw, follow_from=previous) == 0
+    assert calls == [previous, '2026-10-16 14:50']
+    assert dispatch_once(tmp_path, ident, **kw) == 0
+    attempts = LocalJobLedger(tmp_path).summary()['attempts']
+    assert len(attempts) == 2 and before in attempts
+    assert before['receipt']['received_at'] == (at + timedelta(seconds=307)).isoformat()
+    assert attempts[1]['receipt']['received_at'] == (at + timedelta(seconds=381)).isoformat()
+    assert all(a['status'] == 'DELIVERED' for a in attempts)

@@ -505,7 +505,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     from datetime import datetime, timezone
     from app.services.trading_calendar_service import TradingCalendarService
     from app.utils.hashing import stable_hash
-    from app.workspace.local_dispatch import dispatch_once, load_pending_bundle
+    from app.workspace.local_dispatch import dispatch_once, load_pending_bundle, tail_due, utc_now
     from app.workspace.shadow_bundle import digest
     root = Path(args.root)
     cfg, settings, execution, _ = read_execution(args)
@@ -515,7 +515,11 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     identity = {'code_sha': sha, 'config_hash': stable_hash(settings.load_strategy()),
                 'scope_hash': digest(sorted(cfg['universe']))}
 
+    started_slot = None
+
     def run_job(mode, *, on_task, on_export_intent, on_export, on_receipt, lock, on_diagnostic=None, slot_id=None):
+        nonlocal started_slot
+        started_slot = slot_id
         child = copy(args)
         child._settlement_slot_id = slot_id
         child.cadence_mode = 'auto' if mode == 'fast' else 'full'
@@ -564,9 +568,18 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             receipt = replay_receipt(args.sync_url, bundle, bundle_path.with_suffix('.receipt.json'))
             on_receipt(manifest, receipt)
 
-    result = dispatch_once(root, identity, calendar=TradingCalendarService(settings),
-                           run_job=run_job, replay=replay, recover_export=recover_export, execution=execution,
-                           universe_size=len(cfg['universe']))
+    def run_once(**kwargs):
+        return dispatch_once(root, identity, calendar=TradingCalendarService(settings),
+                             run_job=run_job, replay=replay, recover_export=recover_export, execution=execution,
+                             universe_size=len(cfg['universe']), **kwargs)
+
+    result = run_once()
+    # IgnoreNew discards a minute wake while a preceding job is publishing.
+    # Reacquire the ordinary lock at most once, with the same approved inputs.
+    if result == 0 and started_slot and tail_due(started_slot, utc_now()):
+        if get_current_git_sha() != sha or read_execution(args)[2] != execution:
+            raise ValueError('dispatch inputs changed before handoff')
+        result = run_once(follow_from=started_slot)
     print(json.dumps({'status': 'dispatch_finished', 'exit_code': result, 'daily_acceptance': 'NOT_EVALUATED'}))
     return result
 
