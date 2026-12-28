@@ -86,6 +86,34 @@ def baseline(tmp_path, monkeypatch):
     engine.dispose()
 
 
+def test_owned_base_reads_all_columns_without_tracking_daily_objects(baseline):
+    from sqlalchemy import event
+
+    settings, codes, now, engine = baseline
+    with Session(engine) as db:
+        # The shared session path still honors the caller's identity map.
+        expected = local._base_state(settings, codes, SHA, now, _db=db)
+    loaded = []
+
+    def count_load(row, context):
+        loaded.append(row.id)
+
+    event.listen(DailyBar, "load", count_load)
+    try:
+        actual = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    finally:
+        event.remove(DailyBar, "load", count_load)
+    assert actual == expected
+    assert not loaded
+    with Session(engine) as db, db.begin():
+        # Audit metadata is outside the indicator price series but still bound.
+        row = db.scalar(select(DailyBar).where(DailyBar.instrument_id == 3))
+        assert row.quality_hash == "b" * 64
+        row.quality_hash = "c" * 64
+    with pytest.raises(ValueError, match="base input identity changed"):
+        local.validate_base_manifest(settings, codes, actual, code_sha=SHA, now=now)
+
+
 def test_base_is_bound_to_actual_all_background_inputs(baseline):
     settings, codes, now, engine = baseline
     base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)

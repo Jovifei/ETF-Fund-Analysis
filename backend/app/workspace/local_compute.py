@@ -22,7 +22,7 @@ from app.utils.hashing import stable_hash
 from app.workspace.candle_periods import transform_chart
 from app.workspace import display_scope
 from app.workspace.read_model import chart_data, instrument_detail, latest_rows, market_time, overview, quote_view
-from app.workspace.shadow_bundle import canonical, digest, timestamp
+from app.workspace.shadow_bundle import canonical_size, digest, part_digest, timestamp
 from app.workspace.shadow_projection import levels, project_chart, studies
 
 CONTRACT_VERSION = "local-display-v2"
@@ -272,7 +272,7 @@ def _project_unavailable_optional(parts, unavailable_parts, source_rows, at):
 
 
 def _checked_export(bundle):
-    if len(canonical(bundle)) > EXPORT_MAX_BYTES:
+    if canonical_size(bundle) > EXPORT_MAX_BYTES:
         raise ValueError("producer export budget exceeded (canonical 16 MiB); no scope or bar truncation applied")
     return bundle
 
@@ -1265,11 +1265,22 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
             inputs = {"instruments": [columns(i) for i in instruments], "quality": quality,
                       "corporate_actions": {i.ts_code: [str(e) for e in official_corporate_actions(i.ts_code)]
                                             for i in instruments}}
-            bars = db.scalars(select(DailyBar).where(DailyBar.instrument_id.in_(ids)).order_by(
-                DailyBar.instrument_id, DailyBar.trade_date, DailyBar.id)).all()
+            query = select(DailyBar).where(DailyBar.instrument_id.in_(ids)).order_by(
+                DailyBar.instrument_id, DailyBar.trade_date, DailyBar.id)
+            if _db is None:
+                # Owned read-only transaction: keep every column and its SQL type
+                # conversion, without materializing a second ORM identity map.
+                from types import SimpleNamespace
+                fields = tuple(DailyBar.__table__.columns)
+                names = tuple(c.name for c in fields)
+                bars = [SimpleNamespace(**dict(zip(names, row, strict=True)))
+                        for row in db.execute(query.with_only_columns(*fields))]
+            else:
+                # A shared transaction may already own pending or loaded rows.
+                bars = db.scalars(query).all()
             if any(row.trade_date > target for row in bars):
                 raise ValueError("base contains unsettled history")
-            inputs["daily_bars"] = stable_hash([columns(row) for row in bars])
+            inputs["daily_bars"] = stable_hash([vars(row) if _db is None else columns(row) for row in bars])
             bars_by_instrument = {item.id: [] for item in instruments}
             for row in bars:
                 bars_by_instrument[row.instrument_id].append(row)
@@ -2054,7 +2065,7 @@ def export_local_v2(
 
             # Numeric encoding is lossless and precedes all content hashes.
             parts = measure("projection_digest", _display_numbers, parts)
-            parts_hashes = {key: measure("projection_digest", digest, value) for key, value in parts.items()}
+            parts_hashes = {key: measure("projection_digest", part_digest, value) for key, value in parts.items()}
             config_hash = stable_hash(settings.load_strategy())
             manifest = {
                 "contract_version": CONTRACT_VERSION,
@@ -2095,7 +2106,7 @@ def export_local_v2(
                     return value
                 parts = measure("projection_digest", unqualified_copy, parts)
                 manifest["parts_hashes"] = {
-                    key: measure("projection_digest", digest, value) for key, value in parts.items()
+                    key: measure("projection_digest", part_digest, value) for key, value in parts.items()
                 }
             return measure("projection_digest", _checked_export, {
                 "manifest": manifest,
