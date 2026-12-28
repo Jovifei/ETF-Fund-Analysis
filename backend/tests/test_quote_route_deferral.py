@@ -142,3 +142,95 @@ def test_skipped_trace_retained_by_failed_task_audit_sanitization():
     provider.fetch_spot_quotes([A])
     audit = _provider_failure_audits(provider)
     assert any(item["provider"] == "degraded" and item["status"] == "skipped" for item in audit)
+
+
+def _sina_batch(monkeypatch, *responses):
+    from app.providers.sina import SinaProvider
+
+    # No network client or external credentials participate in the fixture.
+    provider = object.__new__(SinaProvider)
+    calls = []
+    items = iter(responses)
+
+    def request(missing):
+        calls.append(list(missing))
+        outcome = next(items)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(provider, "fetch_spot_quotes", request)
+    return provider, calls
+
+
+def test_private_fast_timeout_preserves_each_attempt_and_original_timestamp(monkeypatch):
+    failure = ProviderError("synthetic", safe_code="SINA_QUOTE_TIMEOUT")
+    rows = [quote(c, "sina:hq_sinajs:v1") for c in [A, B]]
+    source, calls = _sina_batch(monkeypatch, failure, rows)
+    fallback = Quotes("fallback", [quote(A, "fallback", 2.0)])
+    provider = CompositeProvider([source, fallback])
+    provider.retry_sina_timeout_once = True
+    ticks = iter((1.0, 1.25, 1.75, 2.0))
+    monkeypatch.setattr("app.providers.composite.time", SimpleNamespace(perf_counter=lambda: next(ticks)))
+    out = provider.fetch_spot_quotes([A, B])
+    assert calls == [[A, B], [A, B]] and not fallback.calls
+    assert out == rows and all(r.quote_time == AT for r in out)
+    assert [(t.provider, t.status, t.reason, t.record_count, t.latency_ms) for t in provider.last_trace] == [
+        ("sina", "failed", "SINA_QUOTE_TIMEOUT", 0, 250.0), ("sina", "ok", None, 2, 250.0)]
+
+
+@pytest.mark.parametrize("code", ["SINA_QUOTE_TRANSPORT_FAILED", "SINA_QUOTE_RESPONSE_INVALID",
+    "SINA_QUOTE_UPSTREAM_REJECTED", "SINA_QUOTE_RESPONSE_TOO_LARGE", "RATE_LIMITED",
+    "PERMISSION_OR_CREDENTIALS_DENIED", None])
+def test_sina_non_timeout_or_exception_text_never_retried(monkeypatch, code):
+    first = ProviderError("SINA_QUOTE_TIMEOUT", safe_code=code)
+    source, calls = _sina_batch(monkeypatch, first, [quote(A, "unexpected")])
+    fallback = Quotes("fallback", [quote(A, "other")])
+    provider = CompositeProvider([source, fallback])
+    provider.retry_sina_timeout_once = True
+    assert provider.fetch_spot_quotes([A])[0].source == "other"
+    assert calls == [[A]]
+
+
+@pytest.mark.parametrize("mode", ["disabled", "twice", "partial", "empty", "other"])
+def test_timeout_budget_and_existing_quote_fallback(monkeypatch, mode):
+    timeout = ProviderError("synthetic", safe_code="SINA_QUOTE_TIMEOUT")
+    first = {"partial": [quote(A, "sina:hq_sinajs:v1")], "empty": []}.get(mode, timeout)
+    source, calls = _sina_batch(monkeypatch, first, timeout)
+    if mode == "other":
+        source = Quotes("sina", error=timeout)
+    fallback = Quotes("fallback", [quote(A, "other"), quote(B, "other")])
+    provider = CompositeProvider([source, fallback])
+    if mode != "disabled":
+        provider.retry_sina_timeout_once = True
+    out = provider.fetch_spot_quotes([A, B])
+    assert [r.ts_code for r in out] == [A, B]
+    expected = 2 if mode == "twice" else 1
+    assert len(source.calls if mode == "other" else calls) == expected
+    assert fallback.calls == [("fallback", "quotes", [B] if mode == "partial" else [A, B])]
+    assert len(provider.last_trace) == expected + 1
+
+
+def test_never_retries_after_partial_iteration(monkeypatch):
+    def broken():
+        yield quote(A, "sina:hq_sinajs:v1")
+        raise ProviderError("mid-stream", safe_code="SINA_QUOTE_TIMEOUT")
+
+    source, calls = _sina_batch(monkeypatch, broken(), [quote(A, "unexpected")])
+    fallback = Quotes("fallback", [quote(A, "other"), quote(B, "other")])
+    provider = CompositeProvider([source, fallback])
+    provider.retry_sina_timeout_once = True
+    assert [r.source for r in provider.fetch_spot_quotes([A, B])] == ["other", "other"]
+    assert calls == [[A, B]]
+
+
+def test_two_confirmed_timeouts_have_two_independent_failed_traces(monkeypatch):
+    timeout = ProviderError("synthetic", safe_code="SINA_QUOTE_TIMEOUT")
+    source, calls = _sina_batch(monkeypatch, timeout, timeout)
+    provider = CompositeProvider([source, Quotes("fallback", [quote(A, "other")])])
+    provider.retry_sina_timeout_once = True
+    assert provider.fetch_spot_quotes([A])[0].source == "other"
+    assert calls == [[A], [A]]
+    assert [(t.provider, t.status, t.reason) for t in provider.last_trace] == [
+        ("sina", "failed", "SINA_QUOTE_TIMEOUT"), ("sina", "failed", "SINA_QUOTE_TIMEOUT"),
+        ("fallback", "fallback_used", None)]
