@@ -96,7 +96,7 @@ def test_strategy_config_declares_structure_decision():
     assert cfg["enabled"] is True
     assert 0 < cfg["weight"] <= 1
     assert cfg["max_shift"] == 1
-    assert strategy["signal_grade_version"] == "signal-grade-v0.3.8-confirmed-prior"
+    assert strategy["signal_grade_version"] == "signal-grade-v0.3.9-macd-warning-watch"
 
 
 def test_recommended_weight_shifts_only_on_strong_scores():
@@ -112,3 +112,15 @@ def test_recommended_weight_shifts_only_on_strong_scores():
     strong_dn = {"score": -0.61, "signal": "结构偏空"}
     assert apply_structure_decision("可入场", mild_dn, cfg)["final_grade"] == "可入场"
     assert apply_structure_decision("可入场", strong_dn, cfg)["final_grade"] == "可试探"
+
+
+def test_board_keeps_warning_on_watch_even_with_strong_structure():
+    from app.services.decision_board_service import _board_structure_decision
+
+    for shadow in (STRONG_UP, STRONG_DOWN, WEAK_UP, None):
+        detail = _board_structure_decision("观望", {"kind": "approach_death"}, shadow, CFG)
+        assert detail["final_grade"] == "观望" and not detail["applied"]
+        assert detail["reason"] == "macd_warning_watch"
+    assert _board_structure_decision("观望", {"kind": "bull_cont"}, STRONG_UP, CFG)["final_grade"] == "可试探"
+    for grade in ("减仓", "数据异常"):
+        assert _board_structure_decision(grade, {"kind": "approach_death"}, STRONG_UP, CFG)["final_grade"] == grade

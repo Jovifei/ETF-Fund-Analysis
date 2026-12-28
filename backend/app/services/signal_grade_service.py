@@ -1,4 +1,4 @@
-"""Read-only ETF signal grading view (signal-grade-v0.3.1-reference-display).
+"""Read-only ETF signal grading view (signal-grade-v0.3.9-macd-warning-watch).
 
 Derives colourful research labels from stored indicator/quote/forecast snapshots.
 Does not mutate production signal thresholds, holdings, or orders.
@@ -88,14 +88,17 @@ def _grade_and_reason(
         return "数据异常", GRADE_REASONS["数据异常"]
     rising_expand = pct_change is not None and pct_change > 0 and volume["kind"] == "expand"
     stall = volume["kind"] == "expand" and (pct_change is None or pct_change <= float(cfg["stall_return"]))
-    bearish_macd = macd["kind"] in {"death", "approach_death"}
-    if kdj.get("death") or bearish_macd:
+    warning = macd["kind"] == "approach_death"
+    reduce = kdj.get("death") or macd["kind"] == "death"
+    if reduce or warning:
         reasons = []
         if kdj.get("death"):
             reasons.append(kdj["note"] if kdj.get("label") == KDJ_CROSS_UNCONFIRMED_LABEL else "KDJ死叉")
-        if bearish_macd:
-            reasons.append("MACD死叉" if macd["kind"] == "death" else f"MACD{macd.get('label') or '正柱预警'}，未确认死叉")
-        return "减仓", " · ".join(reasons)
+        if macd["kind"] == "death":
+            reasons.append("MACD死叉")
+        if warning:
+            reasons.append(f"MACD{macd.get('label') or '正柱预警'}，未确认死叉，仅提醒")
+        return ("减仓" if reduce else "观望"), " · ".join(reasons)
     if kdj["kind"] in {"overbought", "high"} or stall:
         reasons = []
         if kdj["kind"] in {"overbought", "high"}:
@@ -187,7 +190,7 @@ class SignalGradeService:
         self.settings = settings or get_settings()
         self.strategy = self.settings.load_strategy()
         self.config = dict(self.strategy.get("signal_grade", {}))
-        self.version = str(self.strategy.get("signal_grade_version", "signal-grade-v0.3.1-reference-display"))
+        self.version = str(self.strategy.get("signal_grade_version", "signal-grade-v0.3.9-macd-warning-watch"))
         # 行业/概念/全市场板块口径与「K线企稳分析看板」共用同一份配置，
         # 保证两个只读研究视图的板块数据完全一致。
         self.workbench_config = self._load_workbench_config()
