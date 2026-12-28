@@ -792,3 +792,34 @@ def test_decision_board_task_emits_safe_update_event(db_session, bootstrapped) -
     event = db_session.scalar(select(EventLog).where(EventLog.event_type == "decision_board.updated").order_by(EventLog.id.desc()).limit(1))
     assert event is not None
     assert event.payload_json == {"snapshot_id": result["snapshot_id"], "generated_at": result["generated_at"], "freshness": result["freshness"]}
+
+
+@pytest.mark.parametrize("source_at, stored, reason, expected", [
+    (datetime(2026, 3, 25, 11, 30, tzinfo=SHANGHAI), True, None, "2026-03-25T11:30:00+08:00"),
+    (datetime(2026, 3, 25, 3, 30, tzinfo=ZoneInfo("UTC")), False, None, "2026-03-25T11:30:00+08:00"),
+    (datetime(2026, 3, 25, 11, 30), True, "source_timestamp_missing", None),
+    (datetime(2026, 3, 25, 11, 30), True, "degraded", "2026-03-25T11:30:00+08:00"),
+])
+def test_board_emits_same_market_instant_as_detail(corporate_action_cutoff_db, source_at, stored, reason, expected):
+    db = corporate_action_cutoff_db
+    inst = Instrument(ts_code="515880.SH", symbol="515880", name="clock fixture", kind="ETF", enabled=True)
+    db.add(inst)
+    db.flush()
+    quote = QuoteSnapshot(instrument_id=inst.id, price=1.0, source="test", quote_time=source_at,
+                          is_realtime=not reason, timestamp_verified=not reason, degraded_reason=reason,
+                          quality_hash="source-clock")
+    if stored:
+        db.add(quote)
+        db.flush()
+        db.expire(quote)
+        assert quote.quote_time.tzinfo is None
+    at = datetime(2026, 3, 25, 11, 40, tzinfo=SHANGHAI)
+    service = DecisionBoardService(get_settings())
+    row = service._row(db, at, inst, {}, None, None, quote, {}, None)
+    assert row["quote"]["source_time"] == expected
+    assert not row["actionable"]
+    if reason:
+        assert not row["quote"]["is_realtime"]
+        assert service._status(object(), quote, at)[0] == "stale"
+    else:
+        assert service._status(object(), quote, at)[0] == "fresh"

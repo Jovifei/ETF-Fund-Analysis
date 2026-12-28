@@ -51,6 +51,16 @@ from app.research.structure_shadow import compute_structure_shadow
 from app.research.structure_v1 import resolve_structure_v1
 
 
+def _market_quote_time(quote: QuoteSnapshot | None) -> datetime | None:
+    """SQLite returns the stored exchange wall time without its offset."""
+    if quote is None or str(quote.degraded_reason or "").startswith("source_timestamp_missing"):
+        return None
+    stamp = quote.quote_time
+    if stamp is None:
+        return None
+    return stamp.astimezone(SHANGHAI) if stamp.tzinfo else stamp.replace(tzinfo=SHANGHAI)
+
+
 def _board_structure_decision(base_grade, macd, shadow, cfg):
     decision = apply_structure_decision(base_grade, shadow, cfg)
     # A warning is non-directional even when the structure score is strongly positive.
@@ -862,6 +872,7 @@ class DecisionBoardService:
         # Owner instruction 2026-11-07: structure factors (Wyckoff/Dow/ATR)
         # participate in the five-grade decision via a bounded adjustment
         # (structure_decision_v1; provisional weight in strategy.json).
+        source_time = _market_quote_time(quote)
         base_grade = grade_row.get("grade", "数据异常")
         shadow = _structure_shadow_for_row(structure_block=structure_block, grade=base_grade)
         decision = _board_structure_decision(base_grade, macd, shadow, self._structure_decision_cfg())
@@ -946,7 +957,7 @@ class DecisionBoardService:
             },
             "quote": {
                 "source": quote_source,
-                "source_time": quote.quote_time.isoformat() if quote is not None else None,
+                "source_time": source_time.isoformat() if source_time is not None else None,
                 "timestamp_verified": bool(quote.timestamp_verified) if quote is not None else False,
                 "is_realtime": source_verified,
                 "is_mock": quote_is_mock,
@@ -978,10 +989,9 @@ class DecisionBoardService:
             return "missing", "indicator_missing"
         if quote is None:
             return "stale", "quote_missing_using_confirmed_history"
-        quote_time = quote.quote_time
-        if quote_time is None or str(quote.degraded_reason or "").startswith("source_timestamp_missing"):
+        quote_time = _market_quote_time(quote)
+        if quote_time is None:
             return "stale", "quote_source_time_missing"
-        quote_time = quote_time.astimezone(SHANGHAI) if quote_time.tzinfo else quote_time.replace(tzinfo=SHANGHAI)
         target = generated_at.astimezone(SHANGHAI) if generated_at.tzinfo else generated_at.replace(tzinfo=SHANGHAI)
         if quote_time > target:
             return "stale", "quote_future_at_snapshot_generation"
