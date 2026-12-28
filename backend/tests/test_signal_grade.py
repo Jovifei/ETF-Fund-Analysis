@@ -100,10 +100,9 @@ def test_missing_core_indicators_are_anomaly_not_a_grade_bucket():
     [
         ({"kdj_k": 40, "kdj_d": 55}, "KDJ死叉"),
         ({"macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01}, "MACD死叉"),
-        ({"macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005}, "MACD正柱缩短，未确认死叉"),
         (
             {"kdj_k": 40, "kdj_d": 55, "macd_dif": 0.0105, "macd_dea": 0.01, "macd_hist": 0.0005},
-            "KDJ死叉 · MACD正柱缩短，未确认死叉",
+            "KDJ死叉 · MACD正柱缩短，未确认死叉，仅提醒",
         ),
         (
             {"kdj_k": 40, "kdj_d": 55, "macd_dif": -0.02, "macd_dea": -0.01, "macd_hist": -0.01},
@@ -144,8 +143,8 @@ def test_macd_near_zero_and_shrinking_do_not_predict_a_cross(prior, current, kin
     assert row["macd"]["kind"] == kind
     assert row["macd"]["label"] == label
     if current > 0:
-        assert row["grade"] == "减仓"
-        assert row["grade_reason"] == "MACD" + label + "，未确认死叉"
+        assert row["grade"] == "观望"
+        assert row["grade_reason"] == "MACD" + label + "，未确认死叉，仅提醒"
     else:
         assert row["grade"] == "可入场"
 
@@ -196,7 +195,7 @@ def test_grade_view_does_not_write_holdings(db_session):
     after = HoldingService().list(db_session)
     assert payload["writes_holdings"] is False
     assert payload["research_only"] is True
-    assert payload["version"] == "signal-grade-v0.3.8-confirmed-prior"
+    assert payload["version"] == "signal-grade-v0.3.9-macd-warning-watch"
     assert before == after
     assert all(not row["actionable"] for row in payload["rows"])
     assert set(payload["groups"]) == set(GRADE_ORDER)
@@ -311,3 +310,25 @@ def test_reference_volume_thresholds_match_company_board():
     service = SignalGradeService()
     assert float(service.config["volume_expand"]) == 1.15
     assert float(service.config["volume_contract"]) == 0.9
+
+
+@pytest.mark.parametrize("j,ratio,pct", [(44, 1.7, 0.03), (98, 0.9, -0.01), (112, 2.0, 0)])
+def test_macd_warning_never_buys_or_reduces_by_itself(j, ratio, pct):
+    previous = _base_values()
+    current = _base_values(macd_hist=0.004, macd_dif=0.014, macd_dea=0.01, volume_ratio=ratio, kdj_j=j)
+    row = classify_row(current, pct_change=pct, previous=previous, require_confirmed_prior=True)
+    assert row["macd"]["kind"] == "approach_death"
+    assert row["grade"] == "观望" and "仅提醒" in row["grade_reason"]
+    assert classify_row(current, pct_change=pct, previous=None, require_confirmed_prior=True)["grade"] == "数据异常"
+    assert classify_row({**current, "ma10": None, "ma20": None}, pct_change=pct, previous=previous)["grade"] == "数据异常"
+
+
+def test_warning_followed_by_confirmation_changes_only_after_cross():
+    first = _base_values()
+    second = _base_values(macd_hist=0.006, macd_dif=0.016)
+    third = _base_values(macd_hist=0.004, macd_dif=0.014)
+    last = _base_values(macd_hist=-0.001, macd_dif=0.009)
+    rows = [classify_row(b, pct_change=0.01, previous=a, require_confirmed_prior=True)
+            for a, b in [(first, second), (second, third), (third, last)]]
+    assert [r["grade"] for r in rows] == ["观望", "观望", "减仓"]
+    assert rows[-1]["grade_reason"] == "MACD死叉"

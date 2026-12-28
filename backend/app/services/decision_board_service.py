@@ -51,6 +51,14 @@ from app.research.structure_shadow import compute_structure_shadow
 from app.research.structure_v1 import resolve_structure_v1
 
 
+def _board_structure_decision(base_grade, macd, shadow, cfg):
+    decision = apply_structure_decision(base_grade, shadow, cfg)
+    # A warning is non-directional even when the structure score is strongly positive.
+    if base_grade == "观望" and macd.get("kind") == "approach_death":
+        decision.update(final_grade=base_grade, applied=False, reason="macd_warning_watch")
+    return decision
+
+
 def _structure_shadow_for_row(*, structure_block, grade):
     """Phase B1 bypass: frozen soft_c shadow signal beside the live grade.
 
@@ -856,7 +864,7 @@ class DecisionBoardService:
         # (structure_decision_v1; provisional weight in strategy.json).
         base_grade = grade_row.get("grade", "数据异常")
         shadow = _structure_shadow_for_row(structure_block=structure_block, grade=base_grade)
-        decision = apply_structure_decision(base_grade, shadow, self._structure_decision_cfg())
+        decision = _board_structure_decision(base_grade, macd, shadow, self._structure_decision_cfg())
         final_grade = decision["final_grade"]
         grade_reason = grade_row.get("grade_reason", "核心指标缺失，停止分级")
         if decision["applied"]:
