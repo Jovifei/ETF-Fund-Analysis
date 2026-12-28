@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 
@@ -564,6 +564,12 @@ class MarketContextService:
         )
         rows = db.scalars(select(MarketContextRegistry)).all()
         rows_by_context = {row.context_id: row for row in rows}
+        proxy_observations = {
+            obs.context_id: self._proxy_identity(obs) for obs in validated
+            if rows_by_context[obs.context_id].is_tradable_proxy and obs.source == "sina:hq_sinajs:v1"
+        }
+        if proxy_observations:
+            result["proxy_observations"] = proxy_observations
         result["received"] = len(validated)
         result["observed"] = len(validated)
         result["missing"] = len(requests) - len(validated)
@@ -581,14 +587,20 @@ class MarketContextService:
     def _observation_dict(snapshot: MarketContextSnapshot | None) -> dict[str, Any] | None:
         if snapshot is None:
             return None
+        source_time, fetched_at = snapshot.source_timestamp, snapshot.fetched_at
+        if snapshot.source == "sina:hq_sinajs:v1":
+            if source_time.tzinfo is None:
+                source_time = source_time.replace(tzinfo=UTC)
+            if fetched_at.tzinfo is None:
+                fetched_at = fetched_at.replace(tzinfo=UTC)
         return {
             "source_symbol": snapshot.source_symbol,
             "observed_value": snapshot.observed_value,
             "today_pct_change": snapshot.today_pct_change,
             "price": snapshot.price,
             "source": snapshot.source,
-            "source_timestamp": snapshot.source_timestamp,
-            "fetched_at": snapshot.fetched_at,
+            "source_timestamp": source_time,
+            "fetched_at": fetched_at,
             "freshness": snapshot.freshness,
             "verification_status": snapshot.verification_status,
             "is_mock": bool(snapshot.is_mock),
@@ -612,6 +624,34 @@ class MarketContextService:
                 and has_reason
             )
         return snapshot.verification_status == VerificationStatus.VERIFIED.value
+
+    @staticmethod
+    def _proxy_identity(item) -> list:
+        # SQLite drops tzinfo on UTC-normalized observations. A repeated quote
+        # can legitimately have a new fetch time but must have the same values.
+        stamp = item.source_timestamp
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        return [item.source_symbol, item.source, stamp.astimezone(UTC).isoformat(),
+                item.observed_value, item.price, item.today_pct_change]
+
+    def _current_proxy(self, db: Session, context_id: str, snapshot: MarketContextSnapshot) -> bool:
+        from app.models import TaskRun
+
+        run = db.scalar(select(TaskRun).where(TaskRun.task_name == "refresh_market_context")
+                        .order_by(TaskRun.started_at.desc(), TaskRun.id.desc()).limit(1))
+        if (run is None or run.status not in ("succeeded", "partial") or run.finished_at is None
+                or not isinstance(run.result_json, dict) or run.result_json.get("run_id") != run.run_id):
+            return False
+        observed = run.result_json.get("proxy_observations")
+        if not isinstance(observed, dict) or observed.get(context_id) != self._proxy_identity(snapshot):
+            return False
+        stamp = snapshot.source_timestamp
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)
+        now = datetime.now(self.settings.timezone)
+        return (now.date() == stamp.astimezone(now.tzinfo).date()
+                and timedelta(0) <= now - stamp <= timedelta(minutes=20))
 
     def latest_view(self, db: Session) -> list[dict[str, Any]]:
         registries = db.scalars(select(MarketContextRegistry).order_by(MarketContextRegistry.display_order)).all()
@@ -640,6 +680,12 @@ class MarketContextService:
         for row in registries:
             eligible = bool(row.enabled) and row.verification_status == VerificationStatus.VERIFIED.value
             snapshot = latest.get(row.id) if eligible else None
+            if snapshot is not None and row.is_tradable_proxy and not snapshot.is_mock:
+                if snapshot.source == "sina:hq_sinajs:v1":
+                    if not self._current_proxy(db, row.context_id, snapshot):
+                        snapshot = None
+                elif self.settings.market_provider in {"composite", "public_composite"}:
+                    snapshot = None
             observation = (
                 self._observation_dict(snapshot)
                 if snapshot is not None and self._snapshot_is_displayable(snapshot)

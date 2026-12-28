@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, time, timedelta
+from math import isclose, isfinite
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from app.core.config import Settings, get_settings
+from app.market_context.contracts import (
+    ContextKind, FreshnessStatus, MarketContextItem, MarketContextObservation, VerificationStatus,
+)
 from app.providers.base import CapabilityUnavailable, MarketProvider, ProviderError
 from app.providers.types import BarRecord, InstrumentRecord, QuoteRecord
 from app.utils.numbers import finite_or_none
@@ -37,6 +41,56 @@ class SinaProvider(MarketProvider):
     def fetch_daily_bars(self, ts_code: str, start_date, end_date) -> list[BarRecord]:
         del ts_code, start_date, end_date
         raise CapabilityUnavailable("sina_daily_history_unavailable")
+
+    def fetch_proxy_context(self, requests: list[MarketContextItem]) -> list[MarketContextObservation]:
+        """Collect this refresh's verified mainland ETF cards, independently of the main quote batch."""
+        from app.services.trading_calendar_service import TradingCalendarService
+
+        cards = [
+            item for item in requests
+            if item.enabled and item.verification_status is VerificationStatus.VERIFIED
+            and item.context_kind is ContextKind.TRADABLE_PROXY and item.is_tradable_proxy
+            and re.fullmatch(r"(?:5[0-9]{5}\.SH|1[0-9]{5}\.SZ)", item.display_code or "")
+            and item.source_symbol == item.display_code[:6]
+        ]
+        if not cards:
+            raise CapabilityUnavailable("no eligible proxy")
+        zone = ZoneInfo("Asia/Shanghai")
+        start = datetime.now(zone)
+        if not (time(9, 30) <= start.time() <= time(11, 50) or time(13) <= start.time() <= time(15, 20)):
+            raise CapabilityUnavailable("outside proxy quote window")
+        day = TradingCalendarService(self.settings).decision(start.date())
+        if not day.verified or not day.is_trade_day:
+            raise CapabilityUnavailable("unverified trading session")
+        quotes = self.fetch_spot_quotes(list(dict.fromkeys(item.display_code for item in cards)))
+        now = datetime.now(zone)
+        if now < start or now.date() != start.date():
+            return []
+        observations = []
+        for item in cards:
+            matching = [row for row in quotes if row.ts_code == item.display_code]
+            if len(matching) != 1:
+                continue
+            q = matching[0]
+            if (q.source != "sina:hq_sinajs:v1" or q.is_realtime is not True or q.degraded_reason
+                    or q.quote_time is None or q.quote_time.utcoffset() is None):
+                continue
+            stamp = q.quote_time.astimezone(now.tzinfo)
+            if (stamp.date() != now.date() or not timedelta(0) <= now - stamp <= timedelta(minutes=20)
+                    or not (time(9, 30) <= stamp.time() <= time(11, 30)
+                            or time(13) <= stamp.time() <= time(15))):
+                continue
+            if (any(type(x) not in (int, float) or not isfinite(x) for x in (q.price, q.pre_close, q.pct_change))
+                    or not 0 < q.price <= 1e15 or q.pre_close <= 0 or abs(q.pct_change) > 100_000
+                    or not isclose(q.pct_change, (q.price / q.pre_close - 1) * 100, abs_tol=1e-8)):
+                continue
+            observations.append(MarketContextObservation(
+                context_id=item.context_id, source_symbol=item.source_symbol, observed_value=q.price,
+                price=q.price, today_pct_change=q.pct_change, source=q.source,
+                source_timestamp=stamp, fetched_at=now, freshness=FreshnessStatus.FRESH,
+                verification_status=VerificationStatus.VERIFIED,
+            ))
+        return observations
 
     def fetch_spot_quotes(self, codes: list[str]) -> list[QuoteRecord]:
         requested: dict[str, str] = {}
