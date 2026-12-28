@@ -27,7 +27,7 @@ from app.workspace.local_job_ledger import LocalJobLedger
 from app.workspace.local_schedule import LocalRunLock, SHANGHAI
 from app.workspace.local_stability import (
     DEFAULT_DEADLINES, METRICS, REPORT_VERSION, SLOTS, _cloud, assess_session,
-    receipt_is_on_time, record_stability, stability_report_path, summarize_stability,
+    receipt_is_on_time, record_stability, runtime_health_failures, stability_report_path, summarize_stability,
 )
 
 DOWNLOAD_ROOT = Path(r"E:\Claude_allow\Download\Codex")
@@ -364,12 +364,10 @@ def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
                 raise ObservationError("runtime_or_task_source_mismatch")
             if len(runtime["services"]) != 3 or {row["role"] for row in runtime["services"]} != {"api", "worker", "scheduler"}:
                 raise ObservationError("runtime_roles_missing")
-            for row in runtime["services"]:
-                if (row["image_id"] != expected_image_id or row["state"] != "running"
-                        or row["health"] != ("disabled" if row["role"] == "scheduler" else "healthy")
-                        or type(row["restart_count"]) is not int or row["restart_count"] != 0 or row["oom_killed"] is not False
-                        or row["scheduler_enabled"] is not False or row["workspace_research_source"] != "local_bundle"):
-                    raise ObservationError("runtime_not_expected_healthy_read_only")
+            failures = runtime_health_failures(runtime["services"], expected_image_id)
+            if failures:
+                attempt["runtime_failures"] = failures
+                raise ObservationError("runtime_not_expected_healthy_read_only")
             capture.update(identity=identity, session=session.isoformat(), mode=mode,
                            natural_trigger=NATURAL_TRIGGER)
             _immutable(saved, capture)

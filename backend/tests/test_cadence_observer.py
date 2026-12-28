@@ -47,6 +47,7 @@ class Runner:
     def __init__(self, when):
         self.when, self.calls = when, []
         self.fail = None
+        self.runtime = runtime(when)
 
     def __call__(self, command, **kwargs):
         self.calls.append((command, kwargs))
@@ -61,7 +62,7 @@ class Runner:
                               "last_result": 0, "last_run_at": self.when.isoformat(),
                               "next_run_at": self.when.isoformat(), "action_sha": SHA})
         elif command[-1] == "-":
-            out = json.dumps(runtime(self.when))
+            out = json.dumps(self.runtime)
         else:
             phase = command[-1]
             out = json.dumps({"receipt": str(observer.REMOTE_DIRECTORY) + f"/research-counts-{phase}-1792000000.json",
@@ -487,3 +488,38 @@ if ($global:mode -eq 'never') { $global:native.LastTaskResult=0x41303 }
     assert datetime.fromisoformat(actual.pop("next_run_at")) == datetime.fromisoformat("2026-06-18T14:55:00+08:00")
     assert actual == {"task_name": "ETF-Local-Live-Compute", "state": "Ready",
                       "last_result": 2147942402, "action_sha": SHA if mode == "ready" else None}
+
+
+@pytest.mark.parametrize(("role", "field", "value"), [
+    ("api", "restart_count", 1), ("worker", "restart_count", False),
+    ("api", "restart_count", -1), ("api", "oom_killed", True),
+    ("scheduler", "oom_killed", 0), ("worker", "health", "disabled"),
+    ("scheduler", "health", "healthy"), ("api", "image_id", "hidden-image"),
+    ("worker", "state", "hidden-state"), ("scheduler", "scheduler_enabled", True),
+    ("api", "workspace_research_source", "hidden-source"),
+])
+def test_unhealthy_capture_names_only_role_and_failed_field(owned, role, field, value):
+    when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    runner = Runner(when)
+    next(r for r in runner.runtime["services"] if r["role"] == role)[field] = value
+    attempt = invoke(owned, when=when, runner=runner)
+    assert attempt["state"] == "UNKNOWN"
+    assert attempt["reason"] == "runtime_not_expected_healthy_read_only"
+    assert attempt["runtime_failures"] == {role: [field]}
+    path = owned / "receipts/stability-observations/2026-10-16"
+    saved = next((path / "attempts").glob("*.json")).read_text(encoding="utf-8")
+    assert json.loads(saved)["runtime_failures"] == attempt["runtime_failures"]
+    assert "hidden-" not in saved
+    assert not (path / "before.json").exists()
+    after = invoke(owned, mode="after", when=when.replace(hour=17, minute=51))
+    assert after["reason"] == "before_capture_missing"
+
+
+def test_health_reports_all_failures_without_runtime_values(owned):
+    when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    runner = Runner(when)
+    runner.runtime["services"][0].update(restart_count=4, oom_killed=True)
+    runner.runtime["services"][1].update(state="hidden-state")
+    assert invoke(owned, runner=runner)["runtime_failures"] == {
+        "api": ["restart_count", "oom_killed"], "worker": ["state"],
+    }
