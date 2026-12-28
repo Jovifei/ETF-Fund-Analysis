@@ -1,7 +1,7 @@
 """One deterministic close-window dispatcher; the OS lock owns execution."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import json
 import re
@@ -148,9 +148,19 @@ def load_pending_bundle(root: Path, attempt: dict, identity: dict, *, now: datet
     return bundle
 
 
+def tail_due(previous: str, now: datetime) -> bool:
+    """Only bridge adjacent five-minute slots before the next minute wake."""
+    local = now.astimezone(SHANGHAI)
+    target = local.replace(second=0, microsecond=0)
+    prior = target - timedelta(minutes=5)
+    return (previous == prior.strftime('%Y-%m-%d %H:%M')
+            and prior.strftime('%H:%M') in DISPATCH_SLOTS
+            and target.strftime('%H:%M') in DISPATCH_SLOTS)
+
+
 def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=utc_now,
                   slots=DISPATCH_SLOTS, recover_export=None, execution=None,
-                  universe_size: int | None = None) -> int:
+                  universe_size: int | None = None, follow_from: str | None = None) -> int:
     """Execute at most the newest eligible slot; the next minute catches overruns.
 
     run_job(mode, on_task, on_export, on_receipt, lock) returns its actual exit
@@ -166,6 +176,12 @@ def dispatch_once(root: Path, identity: dict, *, calendar, run_job, replay, now=
         ledger = LocalJobLedger(root)
         ledger.recover_interrupted(now(), lock_held=True)
         current = now()
+        if follow_from is not None:
+            target = current.astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M')
+            if (not tail_due(follow_from, current) or target[-5:] not in slots
+                    or (ledger.get_slot(follow_from) or {}).get('status') != 'DELIVERED'
+                    or (ledger.get_slot(target) or {}).get('status') != 'PENDING'):
+                return 0
         decision = calendar.decision(current.astimezone(SHANGHAI).date())
         verified = decision.verified and decision.is_trade_day
         if not decision.verified:

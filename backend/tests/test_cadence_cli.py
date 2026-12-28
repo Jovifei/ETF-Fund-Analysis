@@ -333,3 +333,54 @@ def test_replay_persists_both_original_and_retry(cli, tmp_path, monkeypatch):
     assert cli.replay_receipt("unused", {"manifest": manifest}, path) == first
     assert json.loads(path.read_bytes()) == first
     assert json.loads((tmp_path / "retry-bundle_11.receipt.json").read_bytes()) == repeat
+
+
+@pytest.mark.parametrize("finished, first_rc, follow", [
+    ("14:49:59", 0, False), ("14:50:00", 0, True), ("14:50:07", 0, True),
+    ("14:50:59", 0, True), ("14:51:00", 0, False), ("14:55:02", 0, False),
+    ("14:50:07", 1, False), ("14:50:07", 2, False),
+])
+def test_tail_wake_one_bounded_followup(cli, run_args, monkeypatch, finished, first_rc, follow):
+    from app.workspace import local_dispatch
+    run_args.no_upload = False
+    monkeypatch.setattr(cli, 'get_current_git_sha', lambda: run_args.expected_sha)
+    monkeypatch.setattr(cli, 'cmd_run', lambda child: first_rc)
+    monkeypatch.setattr(local_dispatch, 'utc_now', lambda: datetime.fromisoformat('2026-10-16T' + finished + '+08:00'))
+    calls = []
+
+    def once(*a, **kw):
+        calls.append(kw.get('follow_from'))
+        if len(calls) == 1:
+            return kw['run_job']('fast', slot_id='2026-10-16 14:45', lock=None, on_task=None,
+                                 on_export_intent=None, on_export=None, on_receipt=None)
+        return 2
+
+    monkeypatch.setattr(local_dispatch, 'dispatch_once', once)
+    assert cli.cmd_dispatch(run_args) == (2 if follow else first_rc)
+    assert calls == ([None, '2026-10-16 14:45'] if follow else [None])
+
+
+@pytest.mark.parametrize('drift', ['sha', 'config'])
+def test_handoff_revalidates_the_owner(cli, run_args, monkeypatch, drift):
+    from app.workspace import local_dispatch
+    run_args.no_upload = False
+    monkeypatch.setattr(cli, 'get_current_git_sha', lambda: run_args.expected_sha)
+    monkeypatch.setattr(local_dispatch, 'utc_now', lambda: datetime.fromisoformat('2026-10-16T14:55:07+08:00'))
+
+    def once(*a, **kw):
+        assert not kw.get('follow_from')
+        return kw['run_job']('fast', slot_id='2026-10-16 14:50', lock=None, on_task=None,
+                             on_export_intent=None, on_export=None, on_receipt=None)
+
+    def mutate(child):
+        if drift == 'sha':
+            monkeypatch.setattr(cli, 'get_current_git_sha', lambda: 'd' * 40)
+        else:
+            with Path(child.config).open('a') as stream:
+                stream.write(' ')
+        return 0
+
+    monkeypatch.setattr(local_dispatch, 'dispatch_once', once)
+    monkeypatch.setattr(cli, 'cmd_run', mutate)
+    with pytest.raises(ValueError, match='inputs changed'):
+        cli.cmd_dispatch(run_args)
