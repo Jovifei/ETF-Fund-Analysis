@@ -638,3 +638,53 @@ def test_private_fast_explicitly_enables_sina_timeout_recovery(baseline, monkeyp
     local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
                              private_research=True, now=now)
     assert provider.retry_sina_timeout_once is True
+
+def test_fast_reuses_history_analysis_only_in_the_same_run(baseline, monkeypatch):
+    from app.utils import input_lineage
+
+    settings, codes, now, _ = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    fake_fast_tasks(monkeypatch, now)
+    digests = []
+    original = input_lineage.history_digest
+
+    def count(rows):
+        digests.append(rows[0].instrument_id)
+        return original(rows)
+
+    monkeypatch.setattr(input_lineage, "history_digest", count)
+    for round_number in (1, 2):
+        local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+                                 private_research=True, now=now)
+        assert digests == [1, 2, 3] * round_number
+    local.validate_base_manifest(settings, codes, base, code_sha=SHA, now=now)
+    assert digests == [1, 2, 3] * 3
+
+
+@pytest.mark.parametrize("stage", ["refresh_quotes", "refresh_signals", "refresh_decision_board"])
+@pytest.mark.parametrize("change", ["background", "source", "snapshot", "strategy"])
+def test_fast_still_blocks_between_stage_input_changes(baseline, monkeypatch, stage, change):
+    settings, codes, now, engine = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    calls = fake_fast_tasks(monkeypatch, now)
+
+    def mutate(task, result, run_id):
+        if task != stage or not result or result["status"] != "succeeded":
+            return
+        with Session(engine) as db, db.begin():
+            if change == "snapshot":
+                db.scalar(select(IndicatorSnapshot)).technical_score = 99
+            elif change == "strategy":
+                settings.load_strategy()["forecast"]["min_history"] += 1
+            else:
+                bar = db.scalar(select(DailyBar).where(DailyBar.instrument_id == 3)
+                                .order_by(DailyBar.trade_date))
+                if change == "source":
+                    bar.source = "unverified"
+                else:
+                    bar.amount += 1
+
+    with pytest.raises(ValueError, match="base"):
+        local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+                                 now=now, private_research=True, on_task=mutate)
+    assert calls[-1][0] == stage
