@@ -454,14 +454,20 @@ function Get-TimeZone {
 }
 function Get-ScheduledTask { param($TaskName,$ErrorAction) $null }
 function New-ScheduledTaskAction { param($Execute,$Argument,$WorkingDirectory) $global:captured=$Argument; [pscustomobject]@{Arguments=$Argument} }
-function New-ScheduledTaskTrigger { param([switch]$Daily,$At) [pscustomobject]@{At=$At} }
+$global:wakes=@()
+function New-ScheduledTaskTrigger {
+    param([switch]$Daily,$At)
+    if (-not $Daily) { throw "Expected daily trigger" }
+    $global:wakes+=[TimeSpan]::Parse($At).ToString()
+    [pscustomobject]@{At=$At}
+}
 function New-ScheduledTaskSettingsSet { param($MultipleInstances,$ExecutionTimeLimit) [pscustomobject]@{Enabled=$true} }
 function Register-ScheduledTask { throw 'must never register a task in this test' }
 """ % (zone, offset, daylight)
     command+="& "+quote(root/"scripts"/"register_local_notification_task.ps1")
     command+=" -Python "+quote(sys.executable)+" -Workspace "+quote(root)+" -LocalRoot "+quote(tmp_path)
     command+=" -Slots @("+",".join(quote(slot) for slot in slots)+")\n"
-    command+="$global:captured | ConvertTo-Json -Compress\n"
+    command+="@{args=$global:captured; wakes=$global:wakes} | ConvertTo-Json -Compress\n"
     result=subprocess.run([shell,"-NoProfile","-NonInteractive","-Command",command],capture_output=True,text=True,timeout=30)
     if not allowed:
         assert result.returncode != 0
@@ -469,8 +475,12 @@ function Register-ScheduledTask { throw 'must never register a task in this test
         assert "PREVIEW ONLY" not in result.stdout
         return
     assert result.returncode==0,result.stderr
-    arguments=json.loads(result.stdout.splitlines()[-1])
-    assert arguments.endswith(" --slots "+" ".join(slots))
+    preview=json.loads(result.stdout.splitlines()[-1])
+    assert preview["args"].endswith(" --slots "+" ".join(slots))
+    expected=[(datetime.strptime(slot,"%H:%M")+timedelta(minutes=i)).strftime("%H:%M:%S")
+              for slot in slots for i in range(1 if slot=="18:00" else 11)]
+    assert preview["wakes"]==expected
+    assert len(set(expected))==len(expected)
     assert "PREVIEW ONLY" in result.stdout and "Registered DISABLED" not in result.stdout
 
 
@@ -524,3 +534,23 @@ def test_dispatch_accepts_an_explicit_approved_pair(cli, tmp_path, monkeypatch):
             "--config-hash", active["config_hash"]]
     assert module.main(args) == 0
     assert seen == [(active["code_sha"], active["config_hash"])]
+
+
+@pytest.mark.parametrize("ready_at, expected", [(1, "normal"), (7, "normal"), (9, "normal"),
+                                                 (10, "status"), (None, "status")])
+def test_repeated_minute_checks_emit_one_event(cli, tmp_path, packet, ready_at, expected):
+    module = cli()
+    (tmp_path / ".local-live").touch()
+    emissions = []
+    for minute in range(11):
+        if minute == ready_at:
+            seed(tmp_path, *packet)
+        result = module.dispatch(tmp_path, now=AT.replace(minute=30 + minute, second=2), dry_run=True,
+                                 code_sha="a"*40, config_hash="b"*64, slots=("14:30",), calendar_verified=True)
+        if result["queued"]:
+            emissions.append(minute)
+    # This fixture was received at 14:34, even when copied into the outbox earlier.
+    assert emissions == [max(4, ready_at) if expected == "normal" else 10]
+    previews = list((tmp_path / "preview").rglob("previews/*.json"))
+    assert len(previews) == 1
+    assert json.loads(previews[0].read_text("utf8"))["binding"]["kind"] == expected
