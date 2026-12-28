@@ -1220,17 +1220,46 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
 SETTLED_BASE_VERSION = "local-settled-base-v1"
 
 
+def _analyze_base_history(settings, instruments, target_ids, bars_by_instrument, strategy):
+    from app.providers.data_contract import assess_history, trailing_unverified_history
+    from app.providers.corporate_action_contract import research_history_rows
+    from app.utils.input_lineage import history_digest, calculation_digest
+
+    quality = {}
+    history_hashes = {"indicator": {}, "forecast": {}}
+    minimums = (("indicator", 30), ("forecast", int(strategy["forecast"].get("min_history", 180))))
+    for item in instruments:
+        raw = bars_by_instrument[item.id]
+        research = raw if settings.market_provider == "mock" else research_history_rows(raw, item.ts_code)
+        # The same rows must drive the history check and the panel digest.
+        if settings.market_provider != "mock" and (issues := assess_history(research)):
+            if item.id in target_ids:
+                raise ValueError("base target history unqualified")
+            quality[item.id] = issues[0]
+        stale = trailing_unverified_history(research) if item.id in quality else None
+        if item.id in quality and stale is None:
+            continue
+        if stale:
+            research = [row for row in research if row.trade_date <= stale["qualified_through"]]
+        if len(research) >= min(minimum for _, minimum in minimums):
+            research_hash = history_digest(research)
+            for kind, minimum in minimums:
+                if len(research) >= minimum:
+                    history_hashes[kind][item.id] = research_hash
+    panel_hashes = {kind: calculation_digest(values, strategy, f"{kind}-panel-v2")
+                    for kind, values in history_hashes.items()}
+    return quality, history_hashes, panel_hashes
+
+
 def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None,
-                partial_settlement_coverage=None):
+                partial_settlement_coverage=None, _history_cache=None):
     """Read actual immutable daily inputs; never hash mutable signal/board tables."""
     from app.models import DailyBar, ForecastSnapshot, IndicatorSnapshot, UnitCertificationEvidence
     from app.services.execution_scope import target_instruments, execution_scope
     from app.services.settlement import settled_session
     from app.services.snapshot_contract import snapshot_issues, formal_forecast_horizons, _normalize_time
     from app.services.trading_calendar_service import TradingCalendarService
-    from app.providers.data_contract import assess_history, trailing_unverified_history
-    from app.providers.corporate_action_contract import official_corporate_actions, research_history_rows
-    from app.utils.input_lineage import history_digest, calculation_digest
+    from app.providers.corporate_action_contract import official_corporate_actions
     if not isinstance(code_sha, str) or not re.fullmatch(r"[0-9a-f]{40}", code_sha) or set(code_sha) == {"0"}:
         raise ValueError("base requires fixed code identity")
     if settings.workspace_research_source != "database" or settings.timezone_name != "Asia/Shanghai":
@@ -1259,10 +1288,9 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                 raise ValueError("base requires explicit target scope")
             ids, target_ids = [i.id for i in instruments], [i.id for i in targets]
             scope = execution_scope(instruments, universe)
-            quality = {}
             def columns(row):
                 return {c.name: getattr(row, c.name) for c in row.__table__.columns}
-            inputs = {"instruments": [columns(i) for i in instruments], "quality": quality,
+            inputs = {"instruments": [columns(i) for i in instruments],
                       "corporate_actions": {i.ts_code: [str(e) for e in official_corporate_actions(i.ts_code)]
                                             for i in instruments}}
             query = select(DailyBar).where(DailyBar.instrument_id.in_(ids)).order_by(
@@ -1285,28 +1313,19 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
             for row in bars:
                 bars_by_instrument[row.instrument_id].append(row)
             strategy = settings.load_strategy()
-            history_hashes = {"indicator": {}, "forecast": {}}
-            minimums = (("indicator", 30), ("forecast", int(strategy["forecast"].get("min_history", 180))))
-            for item in instruments:
-                raw = bars_by_instrument[item.id]
-                research = raw if settings.market_provider == "mock" else research_history_rows(raw, item.ts_code)
-                # The same rows must drive the history check and the panel digest.
-                if settings.market_provider != "mock" and (issues := assess_history(research)):
-                    if item.id in target_ids:
-                        raise ValueError("base target history unqualified")
-                    quality[item.id] = issues[0]
-                stale = trailing_unverified_history(research) if item.id in quality else None
-                if item.id in quality and stale is None:
-                    continue
-                if stale:
-                    research = [row for row in research if row.trade_date <= stale["qualified_through"]]
-                if len(research) >= min(minimum for _, minimum in minimums):
-                    research_hash = history_digest(research)
-                    for kind, minimum in minimums:
-                        if len(research) >= minimum:
-                            history_hashes[kind][item.id] = research_hash
-            panel_hashes = {kind: calculation_digest(values, strategy, f"{kind}-panel-v2")
-                            for kind, values in history_hashes.items()}
+            # Only the derived daily history can be reused. Every check reads all
+            # columns again, including background instruments and old corrections.
+            if _history_cache is not None and _db is None:
+                key = (identity, settings.market_provider, target, tuple(target_ids),
+                       stable_hash(inputs), stable_hash(strategy))
+                if key not in _history_cache:
+                    _history_cache.clear()
+                    _history_cache[key] = _analyze_base_history(
+                        settings, instruments, target_ids, bars_by_instrument, strategy)
+                inputs["quality"], history_hashes, panel_hashes = _history_cache[key]
+            else:
+                inputs["quality"], history_hashes, panel_hashes = _analyze_base_history(
+                    settings, instruments, target_ids, bars_by_instrument, strategy)
             inputs["unit_evidence"] = stable_hash([columns(row) for row in db.scalars(
                 select(UnitCertificationEvidence).order_by(UnitCertificationEvidence.id))])
             for item in targets:
@@ -1399,24 +1418,24 @@ def _base_core(value):
 
 
 def create_base_manifest(settings, universe, *, code_sha, now=None, execution_hash=None,
-                         partial_settlement_coverage=None):
+                         partial_settlement_coverage=None, _history_cache=None):
     """Create a local-only receipt after successful settled base computation."""
     if execution_hash is not None:
         _require_hash(execution_hash, "execution")
     value = _base_state(settings, universe, code_sha, now or datetime.now(settings.timezone),
-                        partial_settlement_coverage=partial_settlement_coverage)
+                        partial_settlement_coverage=partial_settlement_coverage, _history_cache=_history_cache)
     if execution_hash is not None:
         value["execution_hash"] = execution_hash
     return value
 
 
 def validate_base_manifest(settings, universe, base, *, code_sha, now=None, execution_hash=None,
-                           partial_settlement_coverage=None):
+                           partial_settlement_coverage=None, _history_cache=None):
     if not isinstance(base, dict) or base.get("contract_version") != SETTLED_BASE_VERSION:
         raise ValueError("base manifest missing")
     current = create_base_manifest(settings, universe, code_sha=code_sha, now=now,
                                    execution_hash=execution_hash,
-                                   partial_settlement_coverage=partial_settlement_coverage)
+                                   partial_settlement_coverage=partial_settlement_coverage, _history_cache=_history_cache)
     if current != base:
         raise ValueError("base input identity changed")
     return base
@@ -1487,7 +1506,13 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
     from app.services.task_service import TaskService
     from app.workspace.local_job_ledger import public_error_type
     initial = now or datetime.now(settings.timezone)
-    validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=initial, execution_hash=execution_hash)
+    history_cache = {}
+
+    def check_base(at):
+        validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=at,
+                               execution_hash=execution_hash, _history_cache=history_cache)
+
+    check_base(initial)
     if not validate_provider_admission(settings.market_provider, evidence=admission, purpose="compute",
                                        private_research=private_research)["operation_permitted"]:
         raise ValueError("fast provider admission blocked")
@@ -1513,7 +1538,7 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
                 on_task(task, None, run_id)
             phase = "compute_base_validation"
             try:
-                validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=reference(), execution_hash=execution_hash)
+                check_base(reference())
                 phase = "compute_transaction_start"
                 with Session(engine) as db, db.begin():
                     if engine.dialect.name == 'sqlite':
@@ -1568,7 +1593,7 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
                 on_task(task, result, run_id)
             if result.get("status") != "succeeded":
                 break
-        validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=reference(), execution_hash=execution_hash)
+        check_base(reference())
         if len(results) == 3 and all(row.get("status") == "succeeded" for row in results):
             results[-1]["fast_input"] = {"target_codes": sorted(universe), "quote_ids": sorted(quote_ids),
                                           "input_hash": quote_hash, "actionable": False}
