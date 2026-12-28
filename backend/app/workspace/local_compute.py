@@ -1495,6 +1495,10 @@ def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission
         settings = settings.model_copy(update={"tushare_token": "", "ftshare_enabled": False})
     engine = create_engine(settings.database_url)
     service = TaskService(settings, execution_policy=TaskExecutionPolicy(resolve_runtime_provider=not private_research))
+    if private_research and settings.market_provider == "public_composite":
+        from app.providers.composite import CompositeProvider
+        if isinstance(getattr(service, "provider", None), CompositeProvider):
+            service.provider.retry_sina_timeout_once = True
     results = []
     quote_ids = None
     quote_hash = None

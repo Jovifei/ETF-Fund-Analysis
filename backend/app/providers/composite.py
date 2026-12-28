@@ -16,7 +16,7 @@ from app.utils.hashing import stable_hash
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
-QUOTE_ROUTE_VERSION = "quote-route-v2-degraded-deferral"
+QUOTE_ROUTE_VERSION = "quote-route-v3-bounded-sina-timeout"
 _SAFE_FAILURE_CLASSES = frozenset(
     {
         "CapabilityUnavailable",
@@ -83,6 +83,7 @@ class CompositeProvider(MarketProvider):
         if not providers:
             raise ValueError("CompositeProvider 至少需要一个 provider")
         self.providers = providers
+        self.retry_sina_timeout_once = False
         self.last_trace: list[ProviderTrace] = []
         self._closed = False
 
@@ -284,6 +285,7 @@ class CompositeProvider(MarketProvider):
                     and getattr(provider, "quote_selection_capability", "unknown") == "degraded_only"}
         order = [item for item in order if item[0] not in deferred] + [item for item in order if item[0] in deferred]
         called = set()
+        can_retry = operation == "fetch_spot_quotes" and self.retry_sina_timeout_once is True
         for index, provider in order:
             missing = [code for code in requested if code not in selected]
             if not missing:
@@ -291,7 +293,22 @@ class CompositeProvider(MarketProvider):
             called.add(index)
             started = time.perf_counter()
             try:
-                rows = list(call(provider, missing) or [])
+                try:
+                    response = call(provider, missing)
+                except ProviderError as exc:
+                    # A typed timeout before a usable response is the only retryable case.
+                    # Never merge a failed response with its replacement.
+                    if not (can_retry and isinstance(provider, SinaProvider)
+                            and type(exc) is ProviderError and exc.safe_code == "SINA_QUOTE_TIMEOUT"):
+                        raise
+                    can_retry = False
+                    self.last_trace.append(ProviderTrace(
+                        operation, provider.name, "failed", (time.perf_counter() - started) * 1000,
+                        0, "SINA_QUOTE_TIMEOUT",
+                    ))
+                    started = time.perf_counter()
+                    response = call(provider, missing)
+                rows = list(response or [])
                 if index in deferred and any(self._quote_is_qualified(row)
                         and not str(getattr(row, "source", "")).startswith("tushare:fund_daily") for row in rows):
                     raise QuoteCapabilityContractError("quote capability contract violated")

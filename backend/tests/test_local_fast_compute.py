@@ -265,11 +265,12 @@ def test_fast_rejects_invalid_base_before_any_provider_call(baseline, monkeypatc
                                  private_research=True, now=now)
 
 
-def fake_fast_tasks(monkeypatch, now, *, mode=None):
+def fake_fast_tasks(monkeypatch, now, *, mode=None, provider=None):
     from app.models import QuoteSnapshot, DecisionBoardProvisionalInput
     calls = []
     class Tasks:
         def __init__(self, settings, **kwargs):
+            self.provider = provider
             assert kwargs["execution_policy"].resolve_runtime_provider is False
         def close(self): pass
         def run(self, db, task, **kwargs):
@@ -624,3 +625,16 @@ def test_base_rejects_missing_target_history(baseline):
         db.execute(delete(DailyBar).where(DailyBar.instrument_id == 1))
     with pytest.raises(ValueError, match="target history unqualified"):
         local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+
+
+def test_private_fast_explicitly_enables_sina_timeout_recovery(baseline, monkeypatch):
+    from app.providers.composite import CompositeProvider
+
+    settings, codes, now, engine = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    provider = CompositeProvider([object()])
+    assert not getattr(provider, "retry_sina_timeout_once", False)
+    fake_fast_tasks(monkeypatch, now, provider=provider)
+    local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
+                             private_research=True, now=now)
+    assert provider.retry_sina_timeout_once is True
