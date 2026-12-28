@@ -227,13 +227,13 @@ class MarketService:
             and instrument_count > 1
         )
 
-    def _prefetch_daily_bars(self, instruments, plan, end_date):
+    def _prefetch_daily_bars(self, instruments, plan, end_date, *, allow_retry):
         """Fetch daily bars concurrently; never touches the DB inside workers.
 
         Each worker thread owns its provider stack (a fresh provider built by
         the factory) so CompositeProvider.last_trace is never shared between
-        threads. The returned providers stay open until the caller has recorded
-        attempt audits and any sequential retry for this refresh.
+        threads. Freeze each trace before reusing a provider. Finish the entire
+        first pass before scheduling eligible retries in the same bounded pool.
         """
         workers = max(1, min(8, int(self.settings.local_bars_fetch_workers), len(instruments)))
         local = threading.local()
@@ -249,31 +249,45 @@ class MarketService:
                     created.append(provider)
             return provider
 
-        def fetch(instrument):
+        def fetch(code, start_date):
             provider = worker_provider()
             timer = AuditTimer()
             records: list = []
             error: Exception | None = None
-            start_date = plan[instrument.id][0]
             try:
-                records = list(provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
+                records = list(provider.fetch_daily_bars(code, start_date, end_date))
             except Exception as exc:  # provider failure is data, not a crash
                 error = exc
             return {"provider": provider, "records": records, "error": error, "timer": timer,
                     "traces": _snapshot_provider_traces(provider)}
 
-        results: dict[str, dict] = {}
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="daily-bars-fetch") as executor:
-            futures = {instrument.ts_code: executor.submit(fetch, instrument) for instrument in instruments}
-            for instrument in instruments:
+        def fetch_pass(executor, requests):
+            futures = {code: executor.submit(fetch, code, start) for code, start in requests.items()}
+            batch = {}
+            for code, future in futures.items():
                 try:
-                    results[instrument.ts_code] = futures[instrument.ts_code].result()
+                    batch[code] = future.result()
                 except Exception as exc:
-                    # Only worker-provider construction can raise outside fetch().
-                    results[instrument.ts_code] = {
-                        "provider": self.provider, "records": [], "error": exc, "timer": AuditTimer(),
-                        "traces": None,
-                    }
+                    # Construction failure has no trace. Never borrow the parent trace.
+                    batch[code] = {"provider": self.provider, "records": [], "error": exc,
+                                   "timer": AuditTimer(), "traces": []}
+            return batch
+
+        requests = {item.ts_code: plan[item.id][0] for item in instruments}
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="daily-bars-fetch") as executor:
+            results = fetch_pass(executor, requests)
+            if allow_retry:
+                pending = {}
+                for code, first in results.items():
+                    try:
+                        if _history_recovery_candidate(first["provider"], first["records"], end_date,
+                                                       traces=first["traces"]):
+                            pending[code] = requests[code]
+                    except Exception as exc:
+                        # Keep malformed input local to this instrument, as in serial mode.
+                        first["error"] = exc
+                for code, second in fetch_pass(executor, pending).items():
+                    results[code]["retry"] = second
         return results, created
 
     @staticmethod
@@ -337,8 +351,10 @@ class MarketService:
             plan[instrument.id] = (start_date, legacy_count)
         prefetched = None
         worker_providers: list = []
+        allow_retry = retry_history_once is True and self.settings.market_provider in {"public_composite", "akshare"}
         if self._parallel_fetch_eligible(len(instruments)):
-            prefetched, worker_providers = self._prefetch_daily_bars(instruments, plan, end_date)
+            prefetched, worker_providers = self._prefetch_daily_bars(
+                instruments, plan, end_date, allow_retry=allow_retry)
         for instrument in instruments:
             start_date, legacy_count = plan[instrument.id]
             timer = AuditTimer()
@@ -350,6 +366,13 @@ class MarketService:
             try:
                 if prefetched is not None:
                     fetched = prefetched[instrument.ts_code]
+                    if "retry" in fetched:
+                        if self.persist_provider_audits:
+                            record_provider_audit(
+                                db, run_id=run_id, operation="fetch_daily_bars", provider=fetched["provider"],
+                                result=fetched["records"], error=fetched["error"],
+                                latency_ms=fetched["timer"].elapsed_ms, traces=fetched["traces"])
+                        attempts, fetched = 2, fetched["retry"]
                     records = fetched["records"]
                     fetch_error = fetched["error"]
                     timer = fetched["timer"]
@@ -361,7 +384,7 @@ class MarketService:
                         records = list(fetch_provider.fetch_daily_bars(instrument.ts_code, start_date, end_date))
                     except Exception as exc:
                         fetch_error = exc
-                if (retry_history_once is True and self.settings.market_provider in {"public_composite", "akshare"}
+                if (prefetched is None and allow_retry
                         and _history_recovery_candidate(fetch_provider, records, end_date, traces=audit_traces)):
                     if self.persist_provider_audits:
                         # Stage attempt-one audit before its Composite trace is overwritten.

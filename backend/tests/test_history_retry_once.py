@@ -415,3 +415,107 @@ def test_diagnostic_does_not_hide_loss_of_the_core_transaction(history_db):
             run(history_db, PublicAdapter("tencent"), enabled=False, primary=False)
     finally:
         event.remove(history_db, "do_orm_execute", lost_transaction)
+
+
+@pytest.mark.parametrize("recover", [True, False])
+def test_parallel_retry_waits_for_first_pass_and_preserves_both_audits(history_db, recover):
+    import threading
+    from collections import Counter
+    from sqlalchemy import event
+
+    db = history_db
+    codes = ("510300.SH", "510500.SH", "510900.SH")
+    for code in codes[1:]:
+        db.add(Instrument(ts_code=code, symbol=code[:6], name="synthetic"))
+    db.flush()
+    owner = threading.get_ident()
+    main_sql = []
+    counts = Counter()
+    second_workers = set()
+    lock = threading.Lock()
+    second = threading.Barrier(2, timeout=5)
+    first_done = set()
+    premature = []
+
+    class Wave(PublicAdapter):
+        def __init__(self):
+            super().__init__("tencent")
+            self.thread = threading.get_ident()
+
+        def fetch_daily_bars(self, code, start, end):
+            with lock:
+                counts[code] += 1
+                attempt = counts[code]
+                if attempt == 1:
+                    first_done.add(code)
+                else:
+                    if first_done != set(codes):
+                        premature.append(code)
+                    second_workers.add(threading.get_ident())
+            assert self.thread == threading.get_ident() != owner
+            if code == codes[-1]:
+                raise ProviderError("do not retry", safe_code="RATE_LIMITED")
+            if attempt == 2:
+                second.wait()
+            rows = super().fetch_daily_bars(code, start, end)
+            if attempt == 1 or not recover:
+                rows[0].trade_date = end - timedelta(days=1)
+            return rows
+
+    def sql_owner(*args):
+        main_sql.append(threading.get_ident())
+
+    settings = Settings(_env_file=None, market_provider="public_composite").model_copy(
+        update={"local_bars_fetch_workers": 2})
+    service = MarketService(CompositeProvider([PublicAdapter("tencent")]), settings,
+                            provider_factory=lambda: CompositeProvider([Wave()]))
+    event.listen(db.get_bind(), "before_cursor_execute", sql_owner)
+    try:
+        result = service.refresh_daily_bars(db, codes=list(codes), retry_history_once=True)
+    finally:
+        event.remove(db.get_bind(), "before_cursor_execute", sql_owner)
+    assert set(main_sql) == {owner}
+    assert not premature and len(second_workers) == 2 and owner not in second_workers
+    assert counts == dict(zip(codes, (2, 2, 1)))
+    assert result["attempt_counts"] == [{"ts_code": c, "attempts": counts[c]} for c in codes]
+    assert result["completed"] == (2 if recover else 0)
+    assert result["coverage_complete"] is False
+    dates = db.scalars(select(DailyBar.trade_date)).all()
+    assert dates == [date(2026, 10, 15 if recover else 14)] * 2
+    audits = db.scalars(select(ProviderAudit).order_by(ProviderAudit.id)).all()
+    first = ("partial", "target_date_missing")
+    final = ("ok", None) if recover else first
+    assert [(row.status, row.reason) for row in audits] == [
+        first, final, first, final, ("failed", "RATE_LIMITED")]
+
+
+def test_parallel_eligibility_exception_is_contained_and_workers_close(history_db, monkeypatch):
+    from app.services import market_service
+
+    db = history_db
+    db.add(Instrument(ts_code="510500.SH", symbol="510500", name="synthetic"))
+    db.flush()
+    created = []
+    closed = []
+
+    def factory():
+        provider = CompositeProvider([PublicAdapter("tencent")])
+        created.append(provider)
+        provider.close = lambda: closed.append(provider)
+        return provider
+
+    def eligibility(provider, records, end_date, traces=None):
+        if records[0].ts_code == "510300.SH":
+            raise ValueError("malformed data")
+        return False
+
+    monkeypatch.setattr(market_service, "_history_recovery_candidate", eligibility)
+    settings = Settings(_env_file=None, market_provider="public_composite").model_copy(
+        update={"local_bars_fetch_workers": 2})
+    service = MarketService(CompositeProvider([PublicAdapter("tencent")]), settings,
+                            provider_factory=factory)
+    result = service.refresh_daily_bars(db, retry_history_once=True)
+    assert result["failures"] == [{"ts_code": "510300.SH", "error": "ValueError"}]
+    assert result["completed"] == 1
+    assert db.scalar(select(Instrument.ts_code).join(DailyBar)) == "510500.SH"
+    assert created and closed == created
