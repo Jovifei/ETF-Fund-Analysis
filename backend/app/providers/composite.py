@@ -8,8 +8,9 @@ from datetime import date, time as day_time
 from zoneinfo import ZoneInfo
 from typing import Any, TypeVar
 
-from app.market_context.contracts import MarketContextItem, MarketContextObservation
+from app.market_context.contracts import ContextKind, MarketContextItem, MarketContextObservation
 from app.providers.base import CapabilityUnavailable, MarketProvider, ProviderError, QuoteCapabilityContractError
+from app.providers.sina import SinaProvider
 from app.providers.types import BarRecord, InstrumentRecord, NewsRecord, QuoteRecord, SectorRecord
 from app.utils.hashing import stable_hash
 
@@ -563,13 +564,47 @@ class CompositeProvider(MarketProvider):
         return sorted(unique.values(), key=lambda item: item.published_at, reverse=True)
 
     def fetch_market_context(self, requests: list[MarketContextItem]) -> list[MarketContextObservation]:
-        # Context cards may be partially covered by a provider, so an empty result
-        # is a valid response and missing requested rows remain explicit in the service.
-        return self._invoke(
-            "fetch_market_context",
-            lambda provider: provider.fetch_market_context(requests),
-            allow_empty=True,
-        )
+        proxies = [item for item in requests if item.context_kind is ContextKind.TRADABLE_PROXY]
+        if not proxies:
+            return self._invoke(
+                "fetch_market_context", lambda p: p.fetch_market_context(requests), allow_empty=True,
+            )
+        self.last_trace = []
+        if len({item.context_id for item in requests}) != len(requests):
+            raise ProviderError("duplicate context id")
+        regular = [item for item in requests if item.context_kind is not ContextKind.TRADABLE_PROXY]
+        observations = []
+        if regular:
+            try:
+                observations = self._invoke(
+                    "fetch_market_context", lambda p: p.fetch_market_context(regular), allow_empty=True,
+                )
+            except ProviderError:
+                # The original failures are in last_trace. Try the independent proxy route.
+                pass
+            allowed = {item.context_id for item in regular}
+            if any(row.context_id not in allowed for row in observations):
+                raise ProviderError("unexpected context route")
+        sina = next((p for p in self.providers if isinstance(p, SinaProvider)), None)
+        if sina is None:
+            self.last_trace.append(ProviderTrace(
+                "fetch_market_context", "sina", "unsupported", 0.0, 0, "no_timestamped_proxy_provider",
+            ))
+            return observations
+        started = time.perf_counter()
+        try:
+            rows = sina.fetch_proxy_context(proxies)
+        except Exception as exc:
+            status = "unsupported" if isinstance(exc, CapabilityUnavailable) else "failed"
+            rows, reason = [], _safe_failure_label(exc)
+        else:
+            status = "ok" if rows else "failed"
+            reason = None if len(rows) == len(proxies) else "proxy_quote_incomplete_or_invalid"
+        self.last_trace.append(ProviderTrace(
+            "fetch_market_context", sina.name, status, (time.perf_counter() - started) * 1000,
+            len(rows), reason, stable_hash(rows) if rows else None,
+        ))
+        return [*observations, *rows]
 
     def is_trade_day(self, day: date) -> bool:
         for provider in self.providers:

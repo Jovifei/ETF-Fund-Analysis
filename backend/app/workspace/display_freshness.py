@@ -27,10 +27,13 @@ def context_display(observation, *, now=None, context_kind='index', timezone='As
     stored = str(obs.get('freshness') or 'unknown')
     date_only = bool(source and context_kind == 'index' and source.time().replace(tzinfo=None) == datetime.min.time())
     age = (now-source).total_seconds() if source else None
+    timed_proxy = context_kind == 'tradable_proxy' and obs.get('source') == 'sina:hq_sinajs:v1'
+    if timed_proxy:
+        max_age_minutes = min(max_age_minutes, 20)
     state, note = 'unavailable', '尚无可核实的数据时间；抓取时间不能替代源时间。'
     if obs.get('is_mock'):
         state, note = 'mock', '演示数据，不是市场行情。'
-    elif source is not None and source > now + timedelta(minutes=5):
+    elif source is not None and source > now + timedelta(minutes=0 if timed_proxy else 5):
         state, note = 'unverified', '源时间在未来，请核对时区与上游字段。'
     elif source is not None and obs.get('verification_status') != 'verified':
         state, note = 'unverified', '源记录未验证；有数值不等于实时或可操作。'
