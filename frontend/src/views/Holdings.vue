@@ -29,7 +29,7 @@ function template() { downloadBlob(new Blob(['\ufeff基金代码,份额,每份�
 async function inspectRisk() { await act(async () => { risk.value = await api<Record<string, unknown>>('/api/workspace/portfolio-risk') }) }
 </script>
 <template>
-<div class="page-heading"><div><span class="eyebrow">PERSONAL PORTFOLIO</span><h1>我的持仓</h1><p>基金技术状态与个人成本，始终分开判断。</p></div><div class="heading-actions"><button class="button" @click="q.reload"><RefreshCw :size="15"/>刷新持仓</button><button class="button" @click="template">导入模板</button></div></div>
+<div class="page-heading"><div><h1>我的持仓</h1><p>基金技术状态与个人成本，始终分开判断。</p></div><div class="heading-actions"><button class="button" @click="q.reload"><RefreshCw :size="15"/>刷新持仓</button><button class="button" @click="template">导入模板</button></div></div>
 <div v-if="message" class="notice" role="status">{{ message }}</div><div v-if="error" class="form-error" role="alert">{{ error }}</div>
 <PageState :loading="q.loading.value" :error="q.error.value" @retry="q.reload"><template v-if="q.data.value"><div class="cards"><div class="stat-card"><small>已录入持仓市值</small><div class="value">{{ compact(q.data.value.total_market_value) }}</div><p>缺失行情时不以成本价代替</p></div><div class="stat-card"><small>持仓基金</small><div class="value">{{ q.data.value.items.length }}<em>只</em></div><p>只包含当前账户</p></div><div class="stat-card"><small>尚未取得价格</small><div class="value">{{ q.data.value.unpriced_count }}<em>只</em></div><p>权重不包含未录入的现金</p></div><div class="stat-card"><small>组合风险上下文</small><button class="button" :disabled="busy" @click="inspectRisk">查看集中度与相关性</button><p>不是共享市场信号</p></div></div>
 <div class="card section"><div class="card-header"><h2><BriefcaseBusiness :size="17"/>持仓明细</h2><small>成本与份额均为人工确认记录</small></div><div v-if="!q.data.value.items.length" class="empty-inline">尚未录入持仓。可在下方手工录入、导入表格，或识别截图。</div><div v-else class="table-scroll"><table><thead><tr><th>基金</th><th class="numeric">份额 / 每份成本</th><th class="numeric">价格 / 浮动盈亏</th><th class="numeric">持仓权重</th><th>当前研究动作</th><th>来源</th><th></th></tr></thead><tbody><tr v-for="row in q.data.value.items" :key="row.ts_code"><td class="name-cell"><RouterLink :to="`/etf/${row.ts_code}`">{{ row.name }}</RouterLink><small>{{ row.ts_code }} · {{ row.theme }}</small></td><td class="numeric">{{ num(row.shares, 2) }}<small>{{ num(row.cost_price, 4) }}</small></td><td class="numeric">{{ num(row.quote.price, 3) }}<small :class="direction(row.pnl)">{{ num(row.pnl, 2) }} / {{ pct(row.pnl_ratio) }}</small></td><td class="numeric">{{ pct(row.weight) }}</td><td><span class="grade" :data-grade="row.grade">{{ row.grade }}</span></td><td><Badge :value="row.quote.status"/><small>{{ stamp(row.quote.source_time) }}</small></td><td><button class="icon-button" :aria-label="`移除 ${row.name}`" :disabled="busy" @click="remove(row.ts_code)"><Trash2 :size="14"/></button></td></tr></tbody></table></div><div class="table-footer">{{ q.data.value.data_warning }}</div></div></template></PageState>
@@ -40,6 +40,13 @@ async function inspectRisk() { await act(async () => { risk.value = await api<Re
 </template>
 
 <style scoped>
+/* 双文件导入区与手工录入表单分别排版。 */
+div.form-grid > .field { min-width:0; margin-bottom:0 }
+.file-input { margin-top:auto }
+div.form-grid > .small-note { grid-column:1 / -1 }
+@media (min-width:681px) {
+  div.form-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
 .cards .stat-card {
   display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(44px,auto) 1fr;
   row-gap:8px; align-items:start;
