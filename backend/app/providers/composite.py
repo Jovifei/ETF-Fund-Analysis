@@ -16,7 +16,7 @@ from app.utils.hashing import stable_hash
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
-QUOTE_ROUTE_VERSION = "quote-route-v3-bounded-sina-timeout"
+QUOTE_ROUTE_VERSION = "quote-route-v4-scoped-intraday-timeout"
 _SAFE_FAILURE_CLASSES = frozenset(
     {
         "CapabilityUnavailable",
@@ -259,6 +259,8 @@ class CompositeProvider(MarketProvider):
         codes: list[str],
         call: Callable[[MarketProvider, list[str]], list[T]],
         aliases: Callable[[T], set[str]],
+        *,
+        quote_retry_guard: Callable[[list[str]], bool] | None = None,
     ) -> list[T]:
         """Fill a requested code set provider-by-provider without overwriting priority.
 
@@ -298,12 +300,19 @@ class CompositeProvider(MarketProvider):
                 except ProviderError as exc:
                     # A typed timeout before a usable response is the only retryable case.
                     # Never merge a failed response with its replacement.
-                    if not (can_retry and isinstance(provider, SinaProvider)
-                            and type(exc) is ProviderError and exc.safe_code == "SINA_QUOTE_TIMEOUT"):
+                    if not (isinstance(provider, SinaProvider) and type(exc) is ProviderError
+                            and exc.safe_code == "SINA_QUOTE_TIMEOUT"):
+                        raise
+                    latency_ms = (time.perf_counter() - started) * 1000
+                    if quote_retry_guard is not None:
+                        # Full runs may retry only the original batch on the first source.
+                        can_retry = (len(called) == 1 and missing == requested
+                                     and quote_retry_guard(requested) is True)
+                    if not can_retry:
                         raise
                     can_retry = False
                     self.last_trace.append(ProviderTrace(
-                        operation, provider.name, "failed", (time.perf_counter() - started) * 1000,
+                        operation, provider.name, "failed", latency_ms,
                         0, "SINA_QUOTE_TIMEOUT",
                     ))
                     started = time.perf_counter()
@@ -467,12 +476,15 @@ class CompositeProvider(MarketProvider):
     def fetch_minute_bars(self, ts_code: str, interval: str, start_date: date, end_date: date) -> list[BarRecord]:
         return self._invoke("fetch_minute_bars", lambda provider: provider.fetch_minute_bars(ts_code, interval, start_date, end_date))
 
-    def fetch_spot_quotes(self, codes: list[str]) -> list[QuoteRecord]:
+    def fetch_spot_quotes(
+        self, codes: list[str], *, quote_retry_guard: Callable[[list[str]], bool] | None = None,
+    ) -> list[QuoteRecord]:
         return self._invoke_by_requested_code(
             "fetch_spot_quotes",
             codes,
             lambda provider, missing: getattr(provider, "fetch_current_quotes", provider.fetch_spot_quotes)(missing),
             lambda item: {item.ts_code},
+            quote_retry_guard=quote_retry_guard,
         )
 
     def fetch_share_scales(self, codes: list[str], start_date: date, end_date: date):

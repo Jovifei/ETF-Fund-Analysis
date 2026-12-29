@@ -523,6 +523,8 @@ class MarketService:
         db: Session,
         codes: list[str] | None = None,
         run_id: str | None = None,
+        *,
+        quote_retry_guard: Callable[[list[str]], bool] | None = None,
     ) -> dict:
         from app.services.research_write_guard import require_research_write
         require_research_write(self.settings, "MarketService.refresh_quotes")
@@ -539,7 +541,11 @@ class MarketService:
         error: Exception | None = None
         records = []
         try:
-            records = self._validated_quote_batch(self.provider.fetch_spot_quotes(list(by_code)), set(by_code))
+            if quote_retry_guard is not None and isinstance(self.provider, CompositeProvider):
+                batch = self.provider.fetch_spot_quotes(list(by_code), quote_retry_guard=quote_retry_guard)
+            else:
+                batch = self.provider.fetch_spot_quotes(list(by_code))
+            records = self._validated_quote_batch(batch, set(by_code))
         except Exception as exc:
             error = exc
             raise

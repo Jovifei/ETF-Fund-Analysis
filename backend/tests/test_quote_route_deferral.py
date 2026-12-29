@@ -234,3 +234,18 @@ def test_two_confirmed_timeouts_have_two_independent_failed_traces(monkeypatch):
     assert [(t.provider, t.status, t.reason) for t in provider.last_trace] == [
         ("sina", "failed", "SINA_QUOTE_TIMEOUT"), ("sina", "failed", "SINA_QUOTE_TIMEOUT"),
         ("fallback", "fallback_used", None)]
+
+
+@pytest.mark.parametrize('prior', [[], [quote(A, 'primary')]])
+def test_full_timeout_guard_only_applies_to_the_first_source_and_current_call(monkeypatch, prior):
+    timeout = ProviderError('synthetic', safe_code='SINA_QUOTE_TIMEOUT')
+    source, calls = _sina_batch(monkeypatch, timeout, timeout, timeout)
+    fallback = Quotes('fallback', [quote(A, 'backup'), quote(B, 'backup')])
+    provider = CompositeProvider([Quotes('primary', prior), source, fallback])
+    checks = []
+    provider.fetch_spot_quotes([A, B], quote_retry_guard=lambda batch: checks.append(batch) or True)
+    assert checks == []
+    assert calls == [[B] if prior else [A, B]]
+    provider.providers = [source, fallback]
+    provider.fetch_spot_quotes([A, B])
+    assert len(calls) == 2

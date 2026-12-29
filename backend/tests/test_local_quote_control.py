@@ -201,3 +201,131 @@ def test_closed_partial_proof_and_raw_quality_remain_unchanged(closing_batch):
     assert local_compute.closed_session_result_accepted(captured)
     assert captured["coverage_complete"] is False and captured["status"] == "partial"
     assert local_compute.quote_control_coverage(captured, scope_hash=digest(sorted(CODES)), run_id=result["run_id"]) is None
+
+
+@pytest.mark.parametrize('mode, attempts', [
+    ('recovered', 2), ('manual', 2), ('repeated', 2), ('stale', 2), ('late', 1),
+    ('other_scope', 1), ('disabled', 1), ('another_source', 1), ('other_error', 1),
+    ('partial', 1), ('closed', 1), ('unverified', 1), ('wrong_slot', 1), ('elapsed', 1),
+    ('full_slot', 2), ('lunch', 1), ('rollover', 1), ('missed_slot', 1), ('auction', 1),
+    ('no_backup', 2), ('rollback', 1), ('wrong_date', 1), ('backup_first', 0), ('denied', 0),
+])
+def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatch, mode, attempts):
+    import httpx
+
+    from app.models import ProviderAudit
+    from app.providers.composite import CompositeProvider
+    from app.providers.sina import SinaProvider
+    from app.services import market_service, task_service
+    from app.services.trading_calendar_service import TradingCalendarService
+    from test_sina_quote_provider import _quote_payload
+
+    settings, fallback, engine, at = real_quotes
+    _quote_only_chain(monkeypatch)
+    if mode == 'another_source':
+        settings = settings.model_copy(update={'market_provider': 'akshare'})
+    if mode == 'disabled':
+        with Session(engine) as db, db.begin():
+            db.scalar(select(Instrument).where(Instrument.ts_code == CODES[1])).enabled = False
+    if mode == 'unverified':
+        monkeypatch.setattr(TradingCalendarService, 'actionable_day', lambda *args: False)
+
+    start = {
+        'closed': at.replace(hour=17, minute=40), 'auction': at.replace(hour=9, minute=20),
+        'full_slot': at.replace(hour=13, minute=56), 'lunch': at.replace(hour=11, minute=30),
+        'rollover': at.replace(hour=11, minute=30),
+    }.get(mode, at)
+    wall = [start]
+
+    class LocalClock(local_compute.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall[0].astimezone(tz) if tz else wall[0].replace(tzinfo=None)
+
+    monkeypatch.setattr(market_service, 'datetime', LocalClock)
+    monkeypatch.setattr(task_service, 'datetime', LocalClock)
+    monkeypatch.setattr(local_compute, 'datetime', LocalClock)
+    calls = []
+
+    def respond(request):
+        calls.append(request.url.path)
+        codes = CODES
+        if mode == 'partial':
+            codes = CODES[:1]
+        if mode == 'other_error':
+            return httpx.Response(403)
+        if mode == 'late':
+            wall[0] = at + timedelta(seconds=120)
+        if mode == 'lunch':
+            wall[0] = start + timedelta(seconds=1)
+        if mode == 'rollover':
+            wall[0] = at
+        if mode == 'rollback':
+            wall[0] = start - timedelta(seconds=1)
+        if mode in ('repeated', 'no_backup') or (len(calls) == 1 and mode != 'partial'):
+            raise httpx.ReadTimeout('synthetic')
+        source_time = start - timedelta(minutes=30 if mode == 'stale' else 1)
+        body = '\n'.join(_quote_payload(code, source_time=source_time.strftime('%Y-%m-%d,%H:%M:%S'))
+                         for code in codes)
+        return httpx.Response(200, content=body.encode('gb18030'))
+
+    client = httpx.Client(transport=httpx.MockTransport(respond))
+    source = SinaProvider(settings, client=client)
+    fallback.name = 'backup'
+    sources = [source, fallback]
+    if mode == 'no_backup':
+        sources = [source]
+    if mode == 'backup_first':
+        sources.reverse()
+    provider = CompositeProvider(sources)
+    monkeypatch.setattr(task_service, 'TaskService', lambda settings, **kw: TaskService(
+        settings, provider=provider, execution_policy=TaskExecutionPolicy(resolve_runtime_provider=False)))
+    slot = {'manual': None, 'wrong_slot': '2026-10-16 17:40', 'elapsed': '2026-10-16 14:20',
+            'full_slot': '2026-10-16 13:55', 'missed_slot': '2026-10-16 14:45', 'wrong_date': '2026-10-15 14:30',
+            'closed': None, 'lunch': None, 'rollover': None, 'auction': None}.get(mode, '2026-10-16 14:30')
+    codes = CODES[:1] if mode == 'other_scope' else CODES
+
+    def run():
+        return local_compute.compute_local(settings, codes, private_research=True, settlement_slot_id=slot,
+                                           closed_session_research=slot is not None)
+
+    with client:
+        if mode == 'denied':
+            with pytest.raises(ValueError, match='provider acquisition'):
+                local_compute.compute_local(settings, codes, private_research=True, admission={'status': 'DENIED'})
+            assert not calls
+            return
+        if mode == 'no_backup':
+            with pytest.raises(task_service.TaskExecutionError):
+                run()
+            assert len(calls) == 2 and calls[0] == calls[1]
+            with Session(engine) as db:
+                failed = db.scalars(select(TaskRun)).one()
+                assert failed.status == 'failed' and failed.task_name == 'refresh_quotes'
+                audits = db.scalars(select(ProviderAudit).where(ProviderAudit.run_id == failed.run_id)).all()
+                assert [row.reason for row in audits] == ['SINA_QUOTE_TIMEOUT'] * 2
+                assert not db.scalar(select(QuoteSnapshot.id))
+            return
+        results = run()
+    result = next(r for r in results if r['task_name'] == 'refresh_quotes')
+    assert len(calls) == attempts
+    active_codes = codes[:1] if mode == 'disabled' else codes
+    assert calls == ['/list=' + ','.join('sh' + code[:6] for code in active_codes)] * attempts
+    assert provider.retry_sina_timeout_once is False
+    with Session(engine) as db:
+        audits = db.scalars(select(ProviderAudit).where(ProviderAudit.run_id == result['run_id'],
+                            ProviderAudit.provider == 'sina').order_by(ProviderAudit.id)).all()
+        assert len(audits) == attempts
+        assert all(a.latency_ms >= 0 for a in audits)
+        if attempts == 2:
+            assert audits[0].reason == 'SINA_QUOTE_TIMEOUT' and audits[0].record_count == 0
+            assert audits[1].status == ('failed' if mode == 'repeated' else 'ok')
+        snapshots = db.scalars(select(QuoteSnapshot)).all()
+        if mode in ('recovered', 'manual', 'full_slot'):
+            assert len(snapshots) == len(CODES) and all(row.price == 2.10 for row in snapshots)
+            assert all(row.quote_time == (start - timedelta(minutes=1)).replace(tzinfo=None) for row in snapshots)
+            assert local_compute.quote_control_coverage(result, scope_hash=digest(sorted(CODES)),
+                                                        run_id=result['run_id'])['coverage_complete']
+        if mode == 'stale':
+            assert not any(row.is_realtime for row in snapshots)
+            assert not any(r['task_name'] == 'refresh_signals' for r in results)

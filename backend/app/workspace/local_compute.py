@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import json
 import re
+from functools import partial
 from math import copysign, isfinite
 import shutil
 from datetime import date, datetime, time, timedelta, timezone
@@ -852,6 +853,36 @@ def doctor_check(root: Path | str, database: Path | str, profile: str = "live") 
     }
 
 
+def _intraday_retry_open(settings: Settings, started: datetime, slot_id: str | None,
+                         universe: list[str] | None, requested: list[str]) -> bool:
+    """Recheck the actual batch and remaining window after a typed timeout."""
+    from app.services.trading_calendar_service import TradingCalendarService
+    from app.workspace.local_stability import DEFAULT_DEADLINES
+    from app.workspace.refresh_policy import session_quote_window_open
+
+    approved = _approved_universe(universe)
+    if (not approved or settings.timezone_name != "Asia/Shanghai" or started.tzinfo is None
+            or len(requested) != len(approved) or set(requested) != set(approved)):
+        return False
+    if not TradingCalendarService(settings).actionable_day(started.date()):
+        return False
+    now = datetime.now(settings.timezone)
+    if (now < started or now.date() != started.date()
+            or started.hour < 12 <= now.hour
+            or not session_quote_window_open(started, is_trade_day=True)
+            or not session_quote_window_open(now, is_trade_day=True)):
+        return False
+    if slot_id is None:
+        return True
+    if not isinstance(slot_id, str):
+        return False
+    slot = slot_id.rsplit(" ", 1)[-1]
+    if slot not in DEFAULT_DEADLINES or slot_id != f"{started.date()} {slot}":
+        return False
+    planned = datetime.combine(started.date(), time.fromisoformat(slot), tzinfo=settings.timezone)
+    return planned <= started and now < planned + timedelta(seconds=DEFAULT_DEADLINES[slot])
+
+
 def _settlement_slot_eligible(slot_id: str | None, now: datetime, settings: Settings) -> bool:
     if settings.timezone_name != "Asia/Shanghai" or not isinstance(slot_id, str) or now.tzinfo is None:
         return False
@@ -1166,6 +1197,10 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                     before_quote_id = ((db.scalar(select(func.max(QuoteSnapshot.id))) or 0)
                                        if task == "refresh_quotes" else 0)
                     started = datetime.now(settings.timezone)
+                    if (task == "refresh_quotes" and private_research is True
+                            and settings.market_provider == "public_composite"):
+                        kwargs["quote_retry_guard"] = partial(
+                            _intraday_retry_open, settings, started, settlement_slot_id, universe)
                     if (task == "refresh_quotes" and private_research and closed_session_research
                             and _settlement_slot_eligible(settlement_slot_id, started, settings)
                             and _closed_research_session(started, settings) is not None):

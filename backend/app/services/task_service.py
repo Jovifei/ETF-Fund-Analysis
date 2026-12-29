@@ -358,6 +358,10 @@ class TaskService:
                 db, codes=kwargs.get("codes"), interval=kwargs.get("interval", "30m"), run_id=run_id)
         if task_name == "refresh_quotes":
             self._ensure_instruments(db, run_id)
+            guard = kwargs.get("quote_retry_guard")
+            if callable(guard) and not self.execution_policy.resolve_runtime_provider:
+                return self.market.refresh_quotes(db, codes=kwargs.get("codes"), run_id=run_id,
+                                                  quote_retry_guard=guard)
             return self.market.refresh_quotes(db, codes=kwargs.get("codes"), run_id=run_id)
         if task_name == "refresh_share_scales":
             from app.services.share_scale_service import ShareScaleService
