@@ -59,7 +59,7 @@ describe('published market context on the overview', () => {
         input_observation: { type: 'settled_daily_research', source_session: '2026-10-12', is_realtime: false } },
     })
     const summary = wrapper.get('[data-testid="local-bundle-generation"]')
-    expect(summary.text()).toBe('2026-10-12 收盘结果 · 34 只标的 · 非实时 · 仅供回看')
+    expect(summary.text()).toBe('2026-10-12 收盘结果 · 34 只 · 非实时 · 仅供回看')
     expect(summary.text()).not.toContain('批次 7')
     expect(wrapper.text()).not.toContain('网站只读展示')
     expect(wrapper.text()).not.toContain('采集和计算在本机完成')
@@ -87,7 +87,7 @@ describe('published market context on the overview', () => {
     await wrapper.findAll('button').find(button => button.text() === '重新读取')!.trigger('click')
     await flushPromises()
     expect(wrapper.text()).toContain('暂时无法更新，仍显示上一次结果。')
-    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toContain('2026-10-12 收盘结果 · 34 只标的')
+    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toContain('2026-10-12 收盘结果 · 34 只')
     const diagnostics = wrapper.get('[data-testid="local-bundle-diagnostics"]')
     expect(diagnostics.attributes('open')).toBeUndefined()
     expect(diagnostics.text()).toContain('fixture technical failure')
@@ -113,13 +113,13 @@ describe('published market context on the overview', () => {
       total: 34, is_stale: true, generated_at: '2026-10-12T06:30:00Z',
     } })
     expect(wrapper.get('[data-testid="local-bundle-generation"]').text())
-      .toBe('ETF 研究快照 · 34 只标的 · 结果生成 10/12 14:30 · 仅供回看')
+      .toBe('研究快照 · 34 只 · 生成 10/12 14:30 · 仅供回看')
   })
 
   it('shows a settled result inside its display window without the readback label', async () => {
     const { wrapper } = await openOverview({}, { local: true, overview: { total: 34, is_stale: false,
       input_observation: { type: 'settled_daily_research', source_session: '2026-10-12', is_realtime: false } } })
-    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toBe('2026-10-12 收盘结果 · 34 只标的 · 非实时')
+    expect(wrapper.get('[data-testid="local-bundle-generation"]').text()).toBe('2026-10-12 收盘结果 · 34 只 · 非实时')
   })
 
   it('shows no usable context when the bundle only has missing observations', async () => {

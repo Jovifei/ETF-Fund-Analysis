@@ -15,6 +15,7 @@ import { availabilityReason } from '../lib/availability'
 import {withGeneration} from '../lib/generation'
 import ForecastCards from '../components/ForecastCards.vue'
 import SampleFrequency from '../components/SampleFrequency.vue'
+import CloseHistory from '../components/CloseHistory.vue'
 import type {Forecast} from '../lib/types'
 import {ChartCandlestick, ChartNoAxesCombined, Sparkles} from 'lucide-vue-next'
 const EtfChart = defineAsyncComponent(() => import('../components/EtfChart.vue'))
@@ -59,7 +60,7 @@ const boardReference = computed(() => {
 })
 useVisibleRefresh(()=>q.refresh())
 const chartPeriods=computed(()=>[{id:'1d',name:'日 K'},{id:'1w',name:'周 K'},{id:'1mo',name:'月 K'},{id:'30m',name:'30 分钟'},{id:'60m',name:'小时 K'}].filter(p=>q.data.value?.research_source!=='local_bundle'||['1d','1w','1mo'].includes(p.id)))
-const chartBasis = ref<'raw' | 'research'>('raw')
+const chartBasis = ref<'raw' | 'research' | null>(null)
 const researchBars = computed(() => {
   const current = chart.data.value
   return chartBasis.value === 'research' && current?.basis_transition && current.research_bars?.length ? current.research_bars : null
@@ -131,20 +132,23 @@ function distance(level: SupportLevel | number | null | undefined) {
 const distanceLabel = computed(() => researchBars.value ? '较研究收盘' : '较最后报价')
 const supportLevelContext = computed(() => {
   if (!sr.value) return '暂无与图表口径匹配的价位'
-  const basis = researchBars.value ? '研究价格序列' : chart.data.value ? '图表价格序列' : '价格口径待核验'
-  return basis + ' · ' + (sr.value.source_as_of_date ? '价位截至 ' + sr.value.source_as_of_date : '未提供价位日期')
+  const basis = researchBars.value ? '研究价' : chart.data.value ? '图表价' : '价格口径待核验'
+  return '聚类价格带 · ' + basis + ' · ' + (sr.value.source_as_of_date ? '价位截至 ' + sr.value.source_as_of_date : '价位日期未知')
 })
 </script>
-<template><div v-if="typeof route.query.generation==='string'" class="pinned-bar"><span>当前查看固定批次</span><RouterLink class="button" data-testid="read-latest-generation" :to="latestLocation">读取最新批次</RouterLink></div><PageState :loading="q.loading.value&&!q.data.value" :error="q.data.value?'':q.error.value" :empty="!q.data.value" @retry="q.reload"><template v-if="q.data.value"><div v-if="q.error.value" class="notice warning-notice" role="status">详情刷新失败，下面保留上次成功读取的数据：{{q.error.value}}</div><div class="page-heading fund-heading"><div><p class="eyebrow">{{q.data.value.instrument.kind}} / {{code}} / {{q.data.value.instrument.theme_l1}}</p><h1>{{q.data.value.instrument.name}} <span class="grade" :data-grade="q.data.value.decision?.grade">{{q.data.value.decision?.grade??'研究决策未生成'}}</span></h1><div data-testid="detail-research-summary">
+<template><div v-if="typeof route.query.generation==='string'" class="pinned-bar"><span>固定批次</span><RouterLink class="button" data-testid="read-latest-generation" :to="latestLocation">最新批次</RouterLink></div><PageState :loading="q.loading.value&&!q.data.value" :error="q.data.value?'':q.error.value" :empty="!q.data.value" @retry="q.reload"><template v-if="q.data.value"><div v-if="q.error.value" class="notice warning-notice" role="status">详情刷新失败，下面保留上次成功读取的数据：{{q.error.value}}</div><div class="page-heading fund-heading"><div><p class="eyebrow">{{q.data.value.instrument.kind}} / {{code}} / {{q.data.value.instrument.theme_l1}}</p><h1>{{q.data.value.instrument.name}} <span class="grade" :data-grade="q.data.value.decision?.grade">{{q.data.value.decision?.grade??'研究决策未生成'}}</span></h1><div data-testid="detail-research-summary">
   <p class="fund-reason" v-if="decisionExplanation?.primary_basis || q.data.value.decision?.grade_reason">{{decisionExplanation?.primary_basis || q.data.value.decision?.grade_reason}}</p>
   <p class="as-of">指标截至 {{q.data.value.indicator_as_of??'未知'}}</p>
 </div></div><div class="heading-actions"><FavoriteButton :code="code"/><RouterLink class="button" :to="{path:'/holdings',query:{code}}">录入持仓</RouterLink></div></div><div v-if="q.data.value.instrument.enabled===false" class="notice" role="status">{{reasonLabel(q.data.value.availability?.instrument?.reason_code)}}</div><div v-if="q.data.value.quote.is_mock||q.data.value.quote.status==='mock'" class="notice warning-notice" role="status">演示/Mock 报价，不可操作。</div>
  <p v-if="q.data.value.is_stale" class="stale-line" data-testid="local-bundle-status" role="status">当前为历史数据，仅供回看。<span v-if="quoteWarning && q.data.value.quote.status !== 'stale'">{{ quoteWarning }}</span></p>
 <p v-else-if="quoteWarning" class="stale-line" role="status">{{ quoteWarning }}</p>
-<div class="detail-result-cards" data-testid="detail-result-cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>报价时间 {{stamp(q.data.value.quote.source_time)}}</small></article><article class="stat-card"><div class="label">支撑带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{pricePosition}}</small></article><article class="stat-card"><div class="label">压力带 · 聚类价格区</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small>持仓盈亏 <span :class="direction(q.data.value.holding?.pnl_ratio)">{{pct(q.data.value.holding?.pnl_ratio)}}</span> · 未录入不估算</small></article></div>
+<CloseHistory v-if="chartView && (!chartView.basis_transition || chartBasis) && !q.data.value.history_issue
+  && q.data.value.chart_series_id && chartView.series_id === q.data.value.chart_series_id
+  && chartView.source_as_of === q.data.value.daily_as_of" :chart="chartView" :research="chartBasis === 'research'"/>
+<div class="detail-result-cards" data-testid="detail-result-cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>报价 {{stamp(q.data.value.quote.source_time)}}</small></article><article class="stat-card"><div class="label">支撑带</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{pricePosition}}</small></article><article class="stat-card"><div class="label">压力带</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small v-if="q.data.value.holding">盈亏 <span :class="direction(q.data.value.holding.pnl_ratio)">{{pct(q.data.value.holding.pnl_ratio)}}</span></small><small v-else>持仓未录入</small></article></div>
   <div class="level-source">{{ supportLevelContext }}</div>
 <section class="quarter-panel" data-testid="quarter-evidence" aria-label="三个月研究样本">
-  <div><h2>三个月 · 60 个交易日</h2><small>历史相似样本上涨频率，未经校准</small></div>
+  <div><h2>三个月 · 60 个交易日</h2><small>历史相似样本上涨频率 · 未校准</small></div>
   <SampleFrequency :value="studies[60]"/>
 </section>
 <p v-if="decisionExplanation?.evidence_caveats?.length" class="notice warning-notice" role="status">{{ evidenceCaveatText() }}</p>
@@ -244,8 +248,8 @@ const supportLevelContext = computed(() => {
   .fund-heading .as-of { margin-top:2px }
   .fund-heading .fund-reason { overflow-wrap:anywhere }
   .level-source { margin:6px 0 9px }
-  .detail-result-cards .stat-card { padding-block:11px }
-  .detail-result-cards .value { font-size:17px }
+  .detail-result-cards .stat-card { padding-block:9px }
+  .detail-result-cards .value { font-size:19px }
   .quarter-panel { flex-wrap:wrap; gap:6px; padding-block:10px }
   .quarter-panel > div { flex-shrink:1 }
   .detail-tabs { display:flex; gap:8px; justify-content:space-between }

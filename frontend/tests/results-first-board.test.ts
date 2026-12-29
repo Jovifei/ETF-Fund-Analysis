@@ -26,6 +26,54 @@ function board(attachTo?: HTMLElement) {
 }
 
 describe('results-first presentation uses the existing captured board', () => {
+  it('shows a single dated cross-section, not a synthetic price history', async () => {
+    const original = fixture.rows
+    const generated = fixture.generated_at
+    const change = (today: number | null) => ({
+      today, unit: 'decimal_ratio', basis: 'dated_quote_observation',
+      as_of_date: '2026-11-30', target_trade_date: '2026-11-30',
+    })
+    try {
+      fixture.generated_at = '2026-11-30T07:00:00Z'
+      const changes = [-0.025, 0, 0.01, 0.035, null, null]
+      fixture.rows = original.map((row, i) => ({ ...row, returns: change(changes[i]) }))
+      const wrapper = board()
+      const plot = wrapper.get('[data-testid="fund-moves"]')
+      expect(plot.get('[role="img"]').attributes('aria-label')).toContain('上涨 2，平盘 1，下跌 1')
+      expect(plot.text()).toContain('缺 2')
+      expect(plot.findAll('[data-move]')).toHaveLength(4)
+      expect(plot.find('path').exists()).toBe(false)
+      await wrapper.setProps({ generation: 8 })
+      expect(wrapper.find('[data-testid="fund-moves"]').exists()).toBe(false)
+      fixture.rows[0].returns = { ...change(0.1), as_of_date: '2026-11-29', target_trade_date: '2026-11-29' }
+      expect(board().find('[data-testid="fund-moves"]').exists()).toBe(false)
+    } finally {
+      fixture.rows = original
+      fixture.generated_at = generated
+    }
+  })
+
+  it('prints the common close date and unavailable sector once and restores per-row dates on change', () => {
+    const before = fixture.rows
+    try {
+      fixture.rows = before.slice(0, 2).map(row => ({
+        ...row, history: [{ date: '2026-11-30', close: 1.234 }],
+        sector: { available: false, reason_code: 'optional_not_refreshed' },
+      }))
+      const table = board().get('table')
+      expect(table.get('thead').text()).toContain('板块未更新')
+      expect(table.get('thead').text()).toContain('2026-11-30')
+      expect(table.get('tbody').text()).not.toContain('板块未更新')
+      expect(table.findAll('td .close-date')).toHaveLength(0)
+      fixture.rows = [before[0], before[1]]
+      const mixed = board().get('table')
+      expect(mixed.get('thead').text()).not.toContain('2026-11-30')
+      expect(mixed.get('tbody').text()).toContain('无日期')
+    } finally {
+      fixture.rows = before
+    }
+  })
+
   it('names the unavailable sector without implying the fund itself is unverified', () => {
     const before = fixture.rows
     fixture.rows = [

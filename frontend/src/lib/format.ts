@@ -135,3 +135,16 @@ export function dowDetail(structure?: { dow_phase?: string; dow_score?: number; 
   const dateVal = structure.as_of ?? '未知'
   return `道氏趋势: ${label} (phase=${structure.dow_phase}) · 分数: ${scoreVal} · 置信度: ${confVal} · 数据日期: ${dateVal}`
 }
+
+export function isCalendarDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const day = new Date(value + 'T00:00:00Z')
+  return Number.isFinite(day.valueOf()) && day.toISOString().slice(0, 10) === value
+}
+
+// Calendar observations are dated in Shanghai even when the snapshot timestamp is UTC.
+export function observedBy(day: unknown, snapshot: unknown): day is string {
+  if (!isCalendarDay(day)) return false
+  const at = parseTimestamp(snapshot)
+  return !!at && Date.parse(day + 'T00:00:00+08:00') <= at.valueOf()
+}
