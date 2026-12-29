@@ -167,7 +167,7 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
     <RefreshCw :size="14" aria-hidden="true"/>重新读取
   </button>
   <div class="overview-batch">
-    <p v-if="localMode && snapshotReady" class="small-note batch-summary" :class="{ historical: snapshot.data.value?.is_stale }" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
+    <p v-if="localMode && snapshotReady" class="small-note batch-summary" :class="{ historical: snapshot.data.value?.is_stale }" id="overview-batch-summary" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
   <p v-else-if="localMode && !snapshot.error.value" class="notice" role="status">暂无 ETF 结果，请稍后重新读取。</p>
   </div>
 </header>
@@ -181,7 +181,8 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
 
   <!-- 1. PRIMARY HERO: ETF 决策快照矩阵 (Top Fold) -->
   <section class="etf-decisions-section">
-    <OriginalDecisionBoard ref="board" :batch-in-heading="localMode && snapshotReady" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
+    <OriginalDecisionBoard ref="board" :batch-in-heading="localMode && snapshotReady
+      ? (snapshot.data.value?.is_stale ? 'historical' : 'shown') : undefined" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
     <details v-if="localMode && snapshotReady" class="small-note" data-testid="local-bundle-diagnostics">
       <summary>查看批次信息</summary>
       <p>批次 {{ generation }} · 生成 {{ stamp(snapshot.data.value?.generated_at) }}</p><p v-if="snapshot.error.value">{{ snapshot.error.value }}</p>

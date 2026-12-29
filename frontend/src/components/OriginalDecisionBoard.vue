@@ -13,7 +13,7 @@ import type { Forecast } from '../lib/types'
 import { withGeneration } from '../lib/generation'
 import DeferredContent from './DeferredContent.vue'
 
-const props = defineProps<{generation?: string|number|null; ready?: boolean; eager?: boolean; batchInHeading?: boolean}>()
+const props = defineProps<{generation?: string|number|null; ready?: boolean; eager?: boolean; batchInHeading?: 'shown' | 'historical'}>()
 const favorites = useFavorites(), favoriteError = ref('')
 const router = useRouter(), frame = ref<HTMLIFrameElement | null>(null), height = ref(900)
 const horizon = ref(1), filter = ref(''), revision = ref(0), ready = ref(false)
@@ -186,7 +186,9 @@ defineExpose({
 <section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
   <div v-if="!showIframe && displayed && resultRows.length" class="result-intro" data-testid="result-counts">
     <p v-if="!batchInHeading" class="result-stamp">交易日 {{ resultTradeDate }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p>
-    <div class="result-totals" role="group" aria-label="按研究结论筛选">
+    <p v-else-if="displayed.is_stale && batchInHeading !== 'historical'" class="result-stamp late-history" role="status">该批次已过期，仅供回看</p>
+    <div class="result-totals" role="group" aria-label="按研究结论筛选"
+         :aria-describedby="batchInHeading ? 'overview-batch-summary' : undefined">
       <button v-for="{ grade, count } in resultCounts" :key="grade" :data-grade="grade" type="button"
         :aria-pressed="selectedOutcome === grade" :disabled="count === 0 && selectedOutcome !== grade"
         @click="selectOutcome(grade)">
@@ -393,6 +395,7 @@ defineExpose({
 </section></template>
 <style scoped>
 .original-board { margin-top:0; border-radius:12px }
+.result-stamp.late-history { color:var(--warn) }
 .result-stamp { padding:14px 18px 0; font-size:12px; margin:0; color:var(--muted) }
 .result-totals { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:14px }
 .result-totals button {

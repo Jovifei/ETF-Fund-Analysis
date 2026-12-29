@@ -45,6 +45,18 @@ describe('results-first presentation uses the existing captured board', () => {
     expect(cards[0].text()).toContain('1.300–1.400')
   })
 
+  it('keeps a late stale flag visible until the overview itself warns about that batch', async () => {
+    const wrapper = board()
+    const counts = wrapper.get('[data-testid="result-counts"]')
+    await wrapper.setProps({ batchInHeading: 'shown' })
+    expect(counts.get('[role="status"]').text()).toContain('仅供回看')
+    expect(counts.text()).not.toContain('交易日')
+    await wrapper.setProps({ batchInHeading: 'historical' })
+    expect(counts.find('[role="status"]').exists()).toBe(false)
+    expect(counts.text()).not.toContain('仅供回看')
+    expect(counts.get('[role="group"]').attributes('aria-describedby')).toBe('overview-batch-summary')
+  })
+
   it('opens a focus card in the same generation and filters all observation grades', async () => {
     const wrapper = board()
     await wrapper.findAll('[data-testid="result-focus-link"]')[0].trigger('click')
