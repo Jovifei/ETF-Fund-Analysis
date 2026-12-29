@@ -45,13 +45,42 @@ else:
     assert not scheduler.get_settings().scheduler_enabled
     scheduler.STOP = True
     scheduler.main()
-blocked = {"pandas", "numpy", "app.services.task_service", "app.services.decision_board_service", "app.workspace.jobs"}
+blocked = {"app.analysis.adapters", "pandas", "numpy", "app.services.task_service", "app.services.decision_board_service", "app.workspace.jobs"}
 blocked.update({"app.providers.factory", "app.services.watchlist_service", "app.services.runtime_service"})
 if "app.scheduler" in sys.modules:
     blocked.update({"sqlalchemy", "app.db.session", "app.models"})
 assert not blocked.intersection(sys.modules), sorted(blocked.intersection(sys.modules))
 """
     subprocess.run([sys.executable, "-B", "-c", probe, role], env=env, check=True, timeout=60)
+
+
+def test_analysis_public_exports_are_available_on_demand():
+    probe = """
+import sys
+import app.analysis as analysis
+from app.analysis.contracts import AnalysisProvider
+
+assert analysis.AnalysisProvider is AnalysisProvider
+assert 'app.analysis.adapters' not in sys.modules
+assert not hasattr(analysis, 'missing_analysis_attribute')
+assert 'app.analysis.adapters' not in sys.modules
+names = {
+    'AnthropicMessagesAdapter', 'CodexOpenAIResponsesAdapter',
+    'DeepSeekOpenAICompatibleAdapter', 'build_analysis_prompt',
+}
+assert names <= set(analysis.__all__)
+assert names <= set(dir(analysis))
+from app.analysis import build_analysis_prompt
+from app.analysis import adapters
+assert build_analysis_prompt is adapters.build_analysis_prompt
+for name in names:
+    assert getattr(analysis, name) is getattr(adapters, name)
+    assert getattr(analysis, name) is vars(analysis)[name]
+from app.analysis import *
+assert all(globals()[name] is getattr(analysis, name) for name in analysis.__all__)
+"""
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]))
+    subprocess.run([sys.executable, "-B", "-c", probe], env=env, check=True, timeout=60)
 
 
 def test_board_clock_keeps_all_slots_in_shanghai_time():
