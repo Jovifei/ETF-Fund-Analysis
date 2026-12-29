@@ -118,6 +118,19 @@ test('visual alignment keeps enlarged catalog controls readable at the wrap poin
     expect.soft(clipped, 'catalog width ' + width).toEqual([])
     await noPageOverflow(page)
   }
+  await page.setViewportSize({ width: 320, height: 900 })
+  const submit = page.getByRole('button', { name: '搜索目录', exact: true })
+  const input = page.getByLabel('筛选基金目录')
+  await expect(submit).toHaveText('搜索')
+  await expect(input).toHaveAttribute('placeholder', '代码、名称或行业')
+  await aligned(page, 'form.toolbar input, form.toolbar > button', 'top', 2)
+  const search = page.waitForResponse(response => {
+    const url = new URL(response.url())
+    return url.pathname === '/api/search/instruments' && url.searchParams.get('q') === 'ETF'
+  })
+  await input.fill('ETF')
+  await input.press('Enter')
+  expect((await search).ok()).toBeTruthy()
 })
 
 for (const [width, height] of screens) {
