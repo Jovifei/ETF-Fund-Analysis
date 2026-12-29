@@ -26,6 +26,23 @@ function board(attachTo?: HTMLElement) {
 }
 
 describe('results-first presentation uses the existing captured board', () => {
+  it('names the unavailable sector without implying the fund itself is unverified', () => {
+    const before = fixture.rows
+    fixture.rows = [
+      { ...before[0], sector: { available: false, label: '未验证 / 不可用', reason_code: 'optional_not_refreshed' } },
+      { ...before[1], sector: { available: true, label: '宽基' } },
+      { ...before[2], sector: undefined, theme_l1: '主题示例' },
+    ]
+    try {
+      const cells = board().findAll('td.name-cell small')
+      expect(cells[0].text()).toBe(before[0].ts_code + ' · 板块未更新')
+      expect(cells[1].text()).toBe(before[1].ts_code + ' · 宽基')
+      expect(cells[2].text()).toBe(before[2].ts_code + ' · 主题示例')
+    } finally {
+      fixture.rows = before
+    }
+  })
+
   it('counts actual add and reduce grades and preserves missing values', () => {
     const wrapper = board()
     const summary = wrapper.get('[data-testid="result-counts"]')

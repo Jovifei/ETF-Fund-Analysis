@@ -96,7 +96,7 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
 </template>
 
 <style scoped>
-.mobile-decision-board { padding:10px 12px 0 }
+.mobile-decision-board { padding:10px var(--research-inset) 0 }
 .mobile-decision-controls { grid-template-columns:minmax(0,1fr) minmax(124px, 40%); gap:10px }
 .mobile-decision-controls label { font-size:12px; min-width:0 }
 .mobile-decision-controls select,.mobile-decision-controls input { font-size:13px; padding-inline:9px; min-width:0 }
@@ -110,6 +110,10 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
 .mobile-instrument .mobile-link-hint { grid-area:1 / 2 / 3; color:var(--accent) }
 .mobile-reason { margin:8px 0 4px; font-size:13px; color:var(--text); line-height:1.6 }
 .mobile-price-pair { gap:10px }
+.mobile-price-pair > div { display:flex; flex-direction:column; justify-content:space-between }
+@supports (grid-template-rows:subgrid) {
+  .mobile-price-pair > div { display:grid; grid-row:span 2; grid-template-rows:subgrid; row-gap:0; align-items:start }
+}
 .mobile-decision-row p.small-note { margin:3px 0 8px }
 .mobile-study { border-block:1px solid var(--border); padding:8px 0 }
 .mobile-study > small { display:block; font-size:11px; color:var(--muted); margin-bottom:2px }

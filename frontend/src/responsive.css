@@ -1,6 +1,13 @@
 /* QA-R03: reflow, not a scaled-down fixed desktop canvas. Tables retain their
    own horizontal scroll; no global overflow masking and no strategy changes. */
+/* Keep controls on the same axes while text wraps inside each row. */
+.workspace { --research-inset:18px; --header-control:38px; }
+.topbar > .icon-button { width:var(--header-control); height:var(--header-control); }
+.topbar .search-field { min-height:var(--header-control); }
 .topbar .search-wrap { flex:1 1 0; min-width:0; max-width:550px; }
+@media (min-width:1700px) {
+  .topbar,.workspace-footer { padding-inline:40px; }
+}
 .cards { grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr)); }
 .stat-card .label { flex-wrap:wrap; gap:6px; }
 .stat-card .value { overflow-wrap:anywhere; }
@@ -34,9 +41,14 @@
 }
 @media (max-width:680px) {
   body.mobile-navigation-open { overflow:hidden; }
-  .main-shell { width:100%; margin-left:0; }
+  /* The mobile drawer overlays content. Release the desktop inset on the first frame. */
+  .main-shell { width:100%; margin-left:0; transition:none; }
   .main-content { padding:16px 12px; min-height:calc(100vh - 60px); }
-  .workspace .topbar { padding-left:max(12px,env(safe-area-inset-left)); padding-right:max(12px,env(safe-area-inset-right)); }
+  .workspace { --research-inset:12px; --header-control:44px; }
+  .workspace .topbar,.workspace .main-content,.workspace .workspace-footer {
+    padding-left:max(12px,env(safe-area-inset-left));
+    padding-right:max(12px,env(safe-area-inset-right));
+  }
   .sidebar { max-width:calc(100% - 44px); height:100dvh; }
   .icon-button { min-width:44px; min-height:44px; }
   .button { min-height:40px; white-space:normal; }

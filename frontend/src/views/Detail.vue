@@ -109,7 +109,12 @@ const decisionExplanation=computed(()=>q.data.value?.decision_explanation)
 const reasonLabels:Record<string,string>={instrument_disabled:'该标的未启用研究池，仍可查看已有数据。',history_not_prepared:'尚未准备历史行情；需要时可点击下方按钮明确发起。',history_qualification_blocked:'历史数据资格未通过，受影响指标与决策保持阻断。',unexplained_price_discontinuity:'历史价格有无法解释的断点，研究指标与决策保持阻断。',invalid_ohlc:'历史 OHLC 不合法，图表不使用该记录。',ambiguous_price_basis:'历史记录混用了不同价格口径。',price_basis_mismatch:'原始行情与调整研究口径不同，无法映射的叠加线已隐藏。',indicator_values_unavailable:'当前没有可用的指标值。',indicator_snapshot_after_read_time:'指标快照晚于本次读取时点，未用于本次展示。',forecast_snapshot_after_read_time:'预测快照晚于本次读取时点，未用于本次展示。',forecast_not_generated:'当前没有可用预测；这不会隐藏价格和图表。',decision_snapshot_after_read_time:'决策快照晚于本次读取时点，未用于本次展示。',decision_not_generated:'当前没有生成研究决策快照。',quote_unavailable:'当前没有可显示的报价。',no_previous_snapshot:'暂无上一次决策快照可比较。',instrument_absent_from_previous_snapshot:'该标的不在上一次决策快照中。',volume_missing_or_unverified:'成交量缺失或单位未核验；量能相关研究不可用。'}
 function reasonLabel(code:unknown){return typeof code==='string'?reasonLabels[code]??availabilityReason(code):'原因未记录'}
 function decisionDeltaText(){const delta=record(decisionExplanation.value?.comparison);if(delta.status==='available'){if(delta.grade_changed)return `结论由 ${String(delta.previous_grade??'未知')} 变为 ${String(delta.current_grade??'未知')}`;if(delta.data_status_changed)return `研究数据状态由 ${String(delta.previous_data_status??'未知')} 变为 ${String(delta.current_data_status??'未知')}`;return '结论与数据状态均未变化'}return reasonLabel(delta.reason_code)}
-function evidenceCaveatText(){const values=decisionExplanation.value?.evidence_caveats??[];return values.length?values.map(reasonLabel).join('；'):'当前未记录额外数据阻断。'}
+function evidenceCaveatText() {
+  const codes = decisionExplanation.value?.evidence_caveats ?? []
+  if (!codes.length) return '当前未记录额外数据阻断。'
+  const causes = codes.map(code => reasonLabel(code).replace(/。$/, ''))
+  return [...new Set(causes)].join('。') + '。'
+}
 function zoneText(level:SupportLevel|number|null|undefined){
   const rec=record(level)
   const low=numeric(rec.zone_low), high=numeric(rec.zone_high)
@@ -198,13 +203,24 @@ const supportLevelContext = computed(() => {
 .fund-heading p { line-height:1.6; margin-top:4px }
 .fund-heading .as-of { font-size:12px }
 .detail-result-cards { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:12px 0 0; border-radius:10px; border:1px solid var(--border); background:var(--card) }
-.detail-result-cards .stat-card { border:0; padding:16px; border-radius:0; min-width:0; border-left:1px solid var(--border); background:transparent }
+.detail-result-cards .stat-card { border:0; padding:16px var(--research-inset); border-radius:0; min-width:0; border-left:1px solid var(--border); background:transparent }
 .detail-result-cards .stat-card:first-child { border:0 }
 .detail-result-cards .value { font-size:clamp(16px,1.45vw,22px); line-height:1.55; font-variant-numeric:tabular-nums; margin-block:5px }
 .detail-result-cards .stat-card small { line-height:1.5; font-size:11px }
-.detail-result-cards .label { line-height:1.6 }
+.detail-result-cards .label { line-height:max(22px, 1.6em); align-items:flex-start; align-content:flex-start }
+@supports (grid-template-rows:subgrid) {
+  .detail-result-cards .stat-card { display:grid; grid-row:span 3; grid-template-rows:subgrid; align-items:start }
+  .detail-result-cards .label { align-self:stretch }
+}
+@supports not (grid-template-rows:subgrid) {
+  /* Older WebViews need space for the quote badge, even when it wraps. */
+  .detail-result-cards .label { min-height:2em }
+  @media (max-width:420px), (min-width:1051px) and (max-width:1140px) {
+    .detail-result-cards .label { min-height:calc(3em + 16px) }
+  }
+}
 .level-source { color:var(--muted); font-size:11px; margin:7px 0 14px }
-.quarter-panel { display:flex; gap:14px 28px; align-items:center; border-left:3px solid var(--forecast); background:color-mix(in srgb,var(--forecast) 6%,var(--card)); padding:12px 16px; border-radius:4px 9px 9px 4px; margin-bottom:10px }
+.quarter-panel { display:flex; gap:14px 28px; align-items:center; border-left:3px solid var(--forecast); background:color-mix(in srgb,var(--forecast) 6%,var(--card)); padding:12px var(--research-inset); padding-left:calc(var(--research-inset) - 2px); border-radius:4px 9px 9px 4px; margin-bottom:10px }
 .quarter-panel h2 { font-size:14px; margin-bottom:4px }
 .quarter-panel > div { flex-shrink:0 }
 .quarter-panel small { font-size:12px; color:var(--muted) }
@@ -228,9 +244,9 @@ const supportLevelContext = computed(() => {
   .fund-heading .as-of { margin-top:2px }
   .fund-heading .fund-reason { overflow-wrap:anywhere }
   .level-source { margin:6px 0 9px }
-  .detail-result-cards .stat-card { padding:11px }
+  .detail-result-cards .stat-card { padding-block:11px }
   .detail-result-cards .value { font-size:17px }
-  .quarter-panel { flex-wrap:wrap; gap:6px; padding:10px 12px }
+  .quarter-panel { flex-wrap:wrap; gap:6px; padding-block:10px }
   .quarter-panel > div { flex-shrink:1 }
   .detail-tabs { display:flex; gap:8px; justify-content:space-between }
   .detail-tabs button { font-size:13px; gap:5px }

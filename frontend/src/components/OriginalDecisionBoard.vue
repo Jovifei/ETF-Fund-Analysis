@@ -115,6 +115,11 @@ const filteredRows = computed(() => {
 const focusRows = computed(() => horizonMismatch.value ? [] : filteredRows.value
   .filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
 
+function sectorLabel(row: Record<string, unknown>) {
+  const sector = record(row.sector)
+  if (sector.available === false && sector.reason_code === 'optional_not_refreshed') return '板块未更新'
+  return sector.label ?? row.theme_l1 ?? ''
+}
 function forecast(row: Record<string, unknown>): Forecast {
   return record(record(row.forecasts)[String(horizon.value)])
 }
@@ -326,7 +331,7 @@ defineExpose({
             </td>
             <td class="name-cell">
               <strong>{{ row.name }}</strong>
-              <small class="mono">{{ row.ts_code }} · {{ record(row.sector).label ?? row.theme_l1 ?? '' }}</small>
+              <small class="mono">{{ row.ts_code }} · {{ sectorLabel(row) }}</small>
             </td>
             <td class="numeric mono">
               {{ num(historicalClose(row).price, 3) }}<small class="close-date">{{ historicalClose(row).date ?? '无日期' }}</small>
@@ -397,9 +402,10 @@ defineExpose({
 .original-board { margin-top:0; border-radius:12px }
 .result-stamp.late-history { color:var(--warn) }
 .result-stamp { padding:14px 18px 0; font-size:12px; margin:0; color:var(--muted) }
-.result-totals { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:14px }
+.result-totals { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:14px var(--research-inset) }
 .result-totals button {
   --tone:var(--muted);
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:1fr auto;
   min-width:0; padding:13px 14px 11px; border:1px solid transparent;
   background:var(--raised); color:var(--text); font-size:13px; border-radius:7px;
 }
@@ -415,7 +421,7 @@ defineExpose({
 .result-totals :disabled strong { color:inherit }
 .result-track { display:block; height:3px; background:var(--border); border-radius:3px; margin-top:10px }
 .result-track i { display:block; height:100%; background:var(--tone); border-radius:inherit }
-.result-focus { border-block:1px solid var(--border); padding-inline:18px; background:color-mix(in srgb, var(--accent) 4%, var(--card)) }
+.result-focus { border-block:1px solid var(--border); padding-inline:var(--research-inset); background:color-mix(in srgb, var(--accent) 4%, var(--card)) }
 .result-focus summary { display:flex; align-items:center; gap:18px; min-height:42px; cursor:pointer; list-style:none }
 .result-focus summary::-webkit-details-marker { display:none }
 .focus-preview { color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:1 }
@@ -428,8 +434,9 @@ defineExpose({
 .focus-heading small, .result-levels, .result-focus-card p { color:var(--muted); font-size:12px; font-weight:400 }
 .result-levels { margin-block:12px; font-variant-numeric:tabular-nums }
 .result-levels strong { display:block; color:var(--text); font-size:14px; margin-top:4px }
-.board-heading { align-items:center; flex-wrap:wrap; padding:12px 18px; gap:10px 20px; border-bottom:1px solid var(--border) }
+.board-heading { align-items:center; flex-wrap:wrap; padding:12px var(--research-inset); gap:10px 20px; border-bottom:1px solid var(--border) }
 .board-heading h2 { font-size:16px; margin:0 }
+.mode-button { min-height:36px }
 .mode-button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent) }
 .legacy-mode { color:var(--muted); font-size:12px }
 .board-filter-controls { flex:1 1 530px; min-width:0 }
@@ -440,7 +447,7 @@ defineExpose({
 .board-search { margin-left:auto; min-width:0 }
 .board-search:focus-within { outline:2px solid var(--accent); outline-offset:2px }
 .board-horizon select, .fav-toggle-btn, .board-search { min-height:36px; font-size:12px }
-.decision-table .fav-heading { width:50px }
+.decision-table .fav-heading { width:50px; text-align:center }
 .decision-table { table-layout:fixed; min-width:1500px }
 .decision-table caption { caption-side:bottom; color:var(--muted); text-align:left; white-space:normal; font-size:12px; padding:10px 16px }
 .decision-table.compact { min-width:0; width:100%; font-variant-numeric:tabular-nums }
@@ -459,7 +466,7 @@ defineExpose({
 .compact td.name-cell small, .close-date { color:var(--muted); font-size:11px; line-height:1.4 }
 .compact .zones span { display:block; font-size:12px; line-height:1.8 }
 .compact td.numeric { font-size:14px; font-weight:550 }
-.compact .fav-cell { text-align:center }
+.decision-table.compact .fav-cell { padding-inline:4px; text-align:center }
 .star-btn { color:var(--muted); width:30px; height:34px; justify-content:center; align-items:center }
 .compact .reason-detail { display:inline; margin-left:6px }
 .compact .reason-detail summary { display:inline-block }
@@ -472,7 +479,7 @@ defineExpose({
 @media(min-width:681px) and (max-width:1140px) {
   .result-totals button { font-size:12px; padding:10px 7px }
   .result-totals strong { font-size:19px }
-  .result-totals { padding:12px; gap:6px }
+  .result-totals { padding-block:12px; gap:6px }
   .decision-table.compact td, .decision-table.compact th { padding:10px 6px; font-size:12px }
   .compact td.name-cell strong { font-size:13px }
   .compact .zones span { font-size:11px }
@@ -480,19 +487,18 @@ defineExpose({
   .board-filter-controls { column-gap:7px }
 }
 @media(max-width:680px) {
-  .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); padding:9px; gap:6px }
+  .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); padding-block:9px; gap:6px }
   .result-totals button { font-size:12px; padding:8px; min-height:48px }
   .result-totals strong { font-size:18px }
   .result-track { margin-top:6px }
-  .result-focus { padding-inline:12px }
   .result-focus summary { min-height:44px; gap:10px }
   .result-focus-card { padding:12px }
   .result-levels { display:grid; grid-template-columns:1fr 1fr; gap:8px }
   .result-levels span:first-child { grid-column:1/-1 }
   .result-levels strong { font-size:13px }
-  .board-heading { gap:6px; padding:6px 12px; border-bottom:0 }
+  .board-heading { gap:6px; padding-block:6px; border-bottom:0 }
   .board-heading h2 { font-size:14px }
-  .mode-button { min-height:42px }
+  .mode-button { min-height:44px }
   .legacy-mode:not(.returning), .native-decision-wrapper:not(.detailed) { display:none }
   .board-filter-controls:not(.detailed) { display:none }
   .board-heading .actions { margin:0 0 0 auto }
