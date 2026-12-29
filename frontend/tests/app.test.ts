@@ -72,3 +72,27 @@ describe('bootstrap branch transition', () => {
     wrapper.unmount()
   })
 })
+
+it('has four primary destinations, one settings link, and a discoverable tools group on deep links', async () => {
+  const router = createRouter({ history: createMemoryHistory(), routes: ['/', '/factors'].map(path => ({ path, component: { template: '<div />' } })) })
+  await router.push('/')
+  await router.isReady()
+  const wrapper = mount(App, {attachTo:document.body, global:{plugins:[createPinia(), router]}})
+  try {
+    await flushPromises()
+    const navigation = wrapper.get('.nav-scroll')
+    const toggle = navigation.get('button[aria-controls="research-tools"]')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(navigation.findAll('a').filter(a => a.isVisible()).map(a => a.attributes('href')))
+      .toEqual(['/', '/analysis', '/watchlist', '/holdings'])
+    expect(wrapper.findAll('a[href="/settings"]')).toHaveLength(1)
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(navigation.findAll('#research-tools a').filter(a => a.isVisible())).toHaveLength(6)
+    await toggle.trigger('click')
+    await router.push('/factors')
+    await flushPromises()
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(navigation.get('#research-tools a[aria-current="page"]').attributes('href')).toBe('/factors')
+  } finally { wrapper.unmount() }
+})

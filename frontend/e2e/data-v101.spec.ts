@@ -11,7 +11,7 @@ test('original ETF matrix, source status and light data queue share the canonica
   await page.goto('/matrix')
   await expect(page).toHaveURL(/\/#etf-decisions$/)
   expect((await matrixResponse).ok()).toBeTruthy()
-  await expect(page.getByRole('heading', { name: 'ETF 决策研判矩阵', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: '基金研判', exact: true })).toBeVisible()
   const original = await openLegacyDecisionBoard(page)
   await expect(original.locator('.decision-data-row').first()).toBeVisible()
   await expect(original.locator('script[src="/assets/decision_board_workbuddy.js"]')).toHaveCount(1)

@@ -1,22 +1,36 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { Star, Search } from 'lucide-vue-next'
+import { Star, Search, ChevronDown, ScanEye, TableProperties } from 'lucide-vue-next'
 import { useQuery } from '../lib/query'
 import { useFavorites } from '../stores/favorites'
 import { errorText } from '../lib/api'
-import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, stamp } from '../lib/format'
+import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, forecastUsable } from '../lib/format'
 import { decisionRows, historicalClose, explainStatus, shortStatus, publishedResultGrades, resultGrade } from '../lib/decisionSummary'
 import DecisionSummary from './DecisionSummary.vue'
+import SampleFrequency from './SampleFrequency.vue'
+import type { Forecast } from '../lib/types'
 import { withGeneration } from '../lib/generation'
 import DeferredContent from './DeferredContent.vue'
 
-const props = defineProps<{generation?: string|number|null; ready?: boolean; eager?: boolean}>()
+const props = defineProps<{generation?: string|number|null; ready?: boolean; eager?: boolean; batchInHeading?: 'shown' | 'historical'}>()
 const favorites = useFavorites(), favoriteError = ref('')
 const router = useRouter(), frame = ref<HTMLIFrameElement | null>(null), height = ref(900)
 const horizon = ref(1), filter = ref(''), revision = ref(0), ready = ref(false)
 const showIframe = ref(false), selectedGrade = ref('all'), onlyFavorites = ref(false)
 const selectedOutcome = ref<string | null>(null)
+const detailed = ref(false)
+
+function switchColumns() {
+  detailed.value = !detailed.value
+  if (!detailed.value) selectedGrade.value = 'all'
+}
+function switchLegacy() {
+  showIframe.value = !showIframe.value
+  detailed.value = false
+  onlyFavorites.value = false
+  selectAggregate('all')
+}
 
 // Query the horizon the user actually selected. The response carries decision_horizon
 // (the batch's captured horizon) — when they differ, rows arrive with grade=数据异常
@@ -34,7 +48,6 @@ const horizonMismatch = computed(() => {
   return typeof captured === 'number' && captured !== horizon.value
 })
 const resultRows = computed(() => !horizonMismatch.value ? decisionRows(displayed.value, '') : [])
-const focusRows = computed(() => resultRows.value.filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
 const resultCounts = computed(() => {
   const counts = new Map(publishedResultGrades.map(grade => [grade, 0]))
   for (const row of resultRows.value) {
@@ -50,14 +63,16 @@ const resultTradeDate = computed(() => {
 function selectOutcome(grade: string) {
   selectedOutcome.value = selectedOutcome.value === grade ? null : grade
   selectedGrade.value = 'all'
-  onlyFavorites.value = false
-  showIframe.value = false
-  revision.value += 1
-  filter.value = ''
 }
 function selectAggregate(grade: string) {
   selectedOutcome.value = null
   selectedGrade.value = grade
+}
+function resetBoard() {
+  filter.value = ''
+  onlyFavorites.value = false
+  selectAggregate('all')
+  revision.value += 1
 }
 function zoneText(value: unknown) {
   const zone = record(value), low = numeric(zone.low), high = numeric(zone.high)
@@ -97,8 +112,15 @@ const filteredRows = computed(() => {
   return list
 })
 
-function forecast(row: Record<string, unknown>) {
+const focusRows = computed(() => horizonMismatch.value ? [] : filteredRows.value
+  .filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
+
+function forecast(row: Record<string, unknown>): Forecast {
   return record(record(row.forecasts)[String(horizon.value)])
+}
+function sampleReturn(row: Record<string, unknown>) {
+  const value = forecast(row)
+  return forecastUsable(value) ? value.expected_return : null
 }
 
 function mobileControls(value: {filter: string; horizon: number}) {
@@ -147,7 +169,7 @@ function receive(event: MessageEvent) {
   }
 }
 
-watch([horizon, () => displayed.value?.generation], () => { selectedOutcome.value = null })
+watch([horizon, () => displayed.value?.generation], () => selectAggregate('all'))
 watch([displayed, q.error, horizon, filter, revision, () => favorites.entries, () => favorites.busy], deliver)
 onMounted(() => {
   window.addEventListener('message', receive)
@@ -160,108 +182,137 @@ defineExpose({
   refresh: () => q.refresh()
 })
 </script>
-<template><section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
-  <div v-if="displayed && resultRows.length" class="result-intro" data-testid="result-counts">
-    <div><h2>基金研究结果</h2><p>交易日 {{ resultTradeDate }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p></div>
-    <div class="result-totals" role="group" aria-label="按研究结论筛选">
-      <button v-for="{ grade, count } in resultCounts" :key="grade" type="button"
+<template>
+<section id="etf-decisions" class="card section original-board" aria-labelledby="decision-heading">
+  <div v-if="!showIframe && displayed && resultRows.length" class="result-intro" data-testid="result-counts">
+    <p v-if="!batchInHeading" class="result-stamp">交易日 {{ resultTradeDate }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p>
+    <p v-else-if="displayed.is_stale && batchInHeading !== 'historical'" class="result-stamp late-history" role="status">该批次已过期，仅供回看</p>
+    <div class="result-totals" role="group" aria-label="按研究结论筛选"
+         :aria-describedby="batchInHeading ? 'overview-batch-summary' : undefined">
+      <button v-for="{ grade, count } in resultCounts" :key="grade" :data-grade="grade" type="button"
         :aria-pressed="selectedOutcome === grade" :disabled="count === 0 && selectedOutcome !== grade"
-        @click="selectOutcome(grade)">{{ grade }} <strong>{{ count }}</strong></button>
+        @click="selectOutcome(grade)">
+        <span>{{ grade }} <strong>{{ count }}</strong></span>
+        <span aria-hidden="true" class="result-track"><i :style="{ width: (100 * count / resultRows.length) + '%' }"/></span>
+      </button>
     </div>
   </div>
-  <section v-if="focusRows.length" class="result-focus" aria-labelledby="focus-heading">
-    <div class="result-focus-heading"><h2 id="focus-heading">优先关注</h2><p>显示本批次的可加仓与减仓研究结论</p></div>
+  <details v-if="!showIframe && focusRows.length" class="result-focus">
+    <summary>
+      <span class="focus-label"><ScanEye :size="16" aria-hidden="true"/>优先关注 {{ focusRows.length }}</span>
+      <span class="focus-preview">{{ focusRows.slice(0, 2).map(row => row.grade + ' · ' + row.name).join('　') }}</span>
+      <ChevronDown :size="15" aria-hidden="true"/>
+    </summary>
     <div class="result-focus-grid">
       <article v-for="row in focusRows.slice(0, 4)" :key="String(row.ts_code)" class="result-focus-card" data-testid="result-focus-card">
-        <div class="result-focus-top"><div><span class="result-code">{{ row.ts_code }}</span><h3>{{ row.name }}</h3></div><span class="result-grade">{{ row.grade }}</span></div>
-        <p class="result-price"><strong>{{ num(historicalClose(row).price, 3) }}</strong><span>历史收盘 · {{ historicalClose(row).date ?? '日期未知' }}</span></p>
-        <div class="result-levels"><span>研究支撑带 <strong>{{ zoneText(record(row.entry_exit_ref).support_zone) }}</strong></span><span>研究压力带 <strong>{{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</strong></span></div>
-        <p v-if="typeof row.grade_reason === 'string' && row.grade_reason" class="result-reason">{{ row.grade_reason }}</p>
-        <button type="button" class="result-focus-link" data-testid="result-focus-link" @click="navigateTo(String(row.ts_code))">查看详情 →</button>
+        <div class="focus-heading">
+          <h3>{{ row.name }} <small>{{ row.ts_code }}</small></h3>
+          <span class="grade" :data-grade="row.grade">{{ row.grade }}</span>
+        </div>
+        <div class="result-levels">
+          <span>历史收盘 · {{ historicalClose(row).date ?? '日期未知' }}<strong>{{ num(historicalClose(row).price, 3) }}</strong></span>
+          <span>研究支撑带<strong>{{ zoneText(record(row.entry_exit_ref).support_zone) }}</strong></span>
+          <span>研究压力带<strong>{{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</strong></span>
+        </div>
+        <p v-if="typeof row.grade_reason === 'string' && row.grade_reason">{{ row.grade_reason }}</p>
+        <button type="button" class="text-button" data-testid="result-focus-link" @click="navigateTo(String(row.ts_code))">查看详情 →</button>
       </article>
     </div>
     <p v-if="focusRows.length > 4" class="small-note"><a href="#decision-heading">在基金列表中查看其余 {{ focusRows.length - 4 }} 只</a></p>
-  </section>
-  <div class="card-header"><div><h2 id="decision-heading">ETF 决策研判矩阵</h2><p>查看研究分级、收盘行情和关键价位。点击标的查看详情。</p></div>
+  </details>
+
+  <div class="card-header board-heading">
+    <h2 id="decision-heading">基金研判</h2>
     <div class="actions">
-      <button type="button" class="text-button" @click="showIframe = !showIframe">
+      <button v-if="!showIframe" type="button" class="button small mode-button" data-testid="indicator-mode"
+        :aria-pressed="detailed" @click="switchColumns">
+        <TableProperties :size="15" aria-hidden="true"/>{{ detailed ? '精简列表' : '完整指标' }}
+      </button>
+      <button type="button" class="text-button legacy-mode" :class="{ returning: showIframe }" @click="switchLegacy">
         {{ showIframe ? '切回原生表格' : '原版嵌入视图' }}
       </button>
-      <button class="button small" :disabled="q.loading.value" @click="q.reload">重新读取快照</button>
+    </div>
+    <div v-if="!showIframe" class="board-filter-controls" :class="{ detailed }">
+      <span class="list-size" role="status">{{ filteredRows.length }} 只<span v-if="selectedOutcome"> · {{ selectedOutcome }}</span></span>
+      <button v-if="selectedOutcome || selectedGrade !== 'all' || filter || onlyFavorites" type="button" class="text-button clear-board" @click="resetBoard">清除筛选</button>
+      <label class="board-search">
+        <Search :size="13"/>
+        <input v-model="filter" maxlength="128" placeholder="筛选基金、代码或行业" aria-label="搜索决策标的">
+      </label>
+      <label class="board-horizon">
+        <span>研究期限</span>
+        <select v-model.number="horizon" aria-label="研究期限">
+          <option :value="1">1 日</option>
+          <option :value="3">3 日</option>
+          <option :value="7">7 日</option>
+          <option :value="20">20 日</option>
+          <option :value="60">60 日 · 约三个月</option>
+        </select>
+      </label>
+      <button type="button" class="fav-toggle-btn" :class="{ active: onlyFavorites }" :aria-pressed="onlyFavorites" @click="onlyFavorites = !onlyFavorites">
+        <Star :size="13"/>
+        <span>{{ onlyFavorites ? '已选自选' : '只看自选' }}</span>
+      </button>
+    </div>
+    <div class="grade-filter-group" v-show="detailed && !showIframe" role="group" aria-label="分级筛选">
+      <button type="button" class="grade-pill" :class="{ active: selectedGrade === 'all' && selectedOutcome === null }" :aria-pressed="selectedGrade === 'all' && selectedOutcome === null" @click="selectAggregate('all')">
+        全部 <span class="count">{{ gradeCounts.all }}</span>
+      </button>
+      <button type="button" class="grade-pill bull" :class="{ active: selectedGrade === 'bull' }" :aria-pressed="selectedGrade === 'bull'" @click="selectAggregate('bull')">
+        可加仓 / 可入场 <span class="count">{{ gradeCounts.bull }}</span>
+      </button>
+      <button type="button" class="grade-pill neutral" :class="{ active: selectedGrade === 'neutral' }" :aria-pressed="selectedGrade === 'neutral'" @click="selectAggregate('neutral')">
+        中性观察 <span class="count">{{ gradeCounts.neutral }}</span>
+      </button>
+      <button type="button" class="grade-pill bear" :class="{ active: selectedGrade === 'bear' }" :aria-pressed="selectedGrade === 'bear'" @click="selectAggregate('bear')">
+        减仓回避 <span class="count">{{ gradeCounts.bear }}</span>
+      </button>
+      <button v-if="gradeCounts.invalid > 0" type="button" class="grade-pill warn" :class="{ active: selectedGrade === 'invalid' }" :aria-pressed="selectedGrade === 'invalid'" @click="selectAggregate('invalid')">
+        数据异常 <span class="count">{{ gradeCounts.invalid }}</span>
+      </button>
     </div>
   </div>
   <p v-if="q.error.value" class="notice warning-notice" role="alert">{{ q.error.value }}</p>
   <p v-if="horizonMismatch" class="notice warning-notice" role="status" data-testid="horizon-mismatch-notice">
-    所选期限（{{ horizon }} 日）的分级在本批次未发布：批次分级按 {{ (q.data.value as Record<string, unknown>)?.decision_horizon }} 日档采集，因此下表「决策分级」列显示为数据异常；「{{ horizon }} 日研究收益」列为该期限的真实预测值。不用其他期限顶替分级。
+    所选期限为 {{ horizon }} 个交易日。本批只发布了 {{ displayed?.decision_horizon }} 日分级。未发布的分级不作替代，历史样本只看所选期限。
   </p>
-  <DecisionSummary :board="displayed" :filter="filter" :outcome="selectedOutcome" :horizon="horizon" :eager="eager" @controls="mobileControls"/>
-  <p v-if="favoriteError" class="notice" role="alert">{{favoriteError}}</p>
+  <div v-if="!detailed" class="phone-summary">
+    <DecisionSummary :board="displayed" :filter="filter" :outcome="selectedOutcome" :horizon="horizon"
+      :items="filteredRows" :eager="eager" :favorites-only="onlyFavorites" @reset="resetBoard" @controls="mobileControls"/>
+  </div>
+  <p v-if="favoriteError" class="notice" role="alert">{{ favoriteError }}</p>
   <p v-if="!displayed" role="status">{{ q.loading.value ? '正在读取决策快照。' : '暂无可用决策快照。' }}</p>
 
-  <div v-if="!showIframe" class="native-decision-wrapper">
-    <div class="board-toolbar">
-      <div class="grade-filter-group" role="group" aria-label="分级筛选">
-        <button type="button" class="grade-pill" :class="{ active: selectedGrade === 'all' && selectedOutcome === null }" :aria-pressed="selectedGrade === 'all' && selectedOutcome === null" @click="selectAggregate('all')">
-          全部 <span class="count">{{ gradeCounts.all }}</span>
-        </button>
-        <button type="button" class="grade-pill bull" :class="{ active: selectedGrade === 'bull' }" :aria-pressed="selectedGrade === 'bull'" @click="selectAggregate('bull')">
-          可加仓 / 可入场 <span class="count">{{ gradeCounts.bull }}</span>
-        </button>
-        <button type="button" class="grade-pill neutral" :class="{ active: selectedGrade === 'neutral' }" :aria-pressed="selectedGrade === 'neutral'" @click="selectAggregate('neutral')">
-          中性观察 <span class="count">{{ gradeCounts.neutral }}</span>
-        </button>
-        <button type="button" class="grade-pill bear" :class="{ active: selectedGrade === 'bear' }" :aria-pressed="selectedGrade === 'bear'" @click="selectAggregate('bear')">
-          减仓回避 <span class="count">{{ gradeCounts.bear }}</span>
-        </button>
-        <button v-if="gradeCounts.invalid > 0" type="button" class="grade-pill warn" :class="{ active: selectedGrade === 'invalid' }" :aria-pressed="selectedGrade === 'invalid'" @click="selectAggregate('invalid')">
-          数据异常 <span class="count">{{ gradeCounts.invalid }}</span>
-        </button>
-      </div>
-
-      <div class="board-filter-controls">
-        <label class="board-search">
-          <Search :size="13"/>
-          <input v-model="filter" placeholder="搜索代码、名称…" aria-label="搜索决策标的">
-        </label>
-        <label class="board-horizon">
-          <span>研究期限</span>
-          <select v-model.number="horizon" aria-label="研究期限">
-            <option :value="1">1 日</option>
-            <option :value="3">3 日</option>
-            <option :value="7">7 日</option>
-            <option :value="20">20 日</option>
-            <option :value="60">60 日</option>
-          </select>
-        </label>
-        <button type="button" class="fav-toggle-btn" :class="{ active: onlyFavorites }" @click="onlyFavorites = !onlyFavorites">
-          <Star :size="13"/>
-          <span>{{ onlyFavorites ? '已选自选' : '只看自选' }}</span>
-        </button>
-      </div>
-    </div>
-
+  <div v-if="!showIframe" class="native-decision-wrapper" :class="{ detailed }">
     <DeferredContent v-if="displayed" class="table-scroll decision-table-wrap" :estimated-height="900" :eager="eager" tabindex="0" role="region" aria-label="完整指标表格">
-      <table class="decision-table">
+      <table class="decision-table" :class="{ compact: !detailed }">
+          <caption>收盘、涨跌幅按已确认的日线展示。样本收益及上涨频率为历史相似样本统计，未经校准。</caption>
         <thead>
           <tr>
-            <th scope="col" style="width: 38px">自选</th>
-            <th scope="col">标的 / 代码</th>
-            <th scope="col" class="numeric">最新收盘</th>
+            <th scope="col" class="fav-heading">自选</th>
+            <th scope="col">基金 / 代码</th>
+            <th scope="col" class="numeric">历史收盘</th>
             <th scope="col" class="numeric">涨跌幅</th>
             <th scope="col">决策分级</th>
-            <th scope="col">MACD (DIF/DEA)</th>
-            <th scope="col" class="numeric">KDJ-J</th>
-            <th scope="col" class="numeric">RSI</th>
-            <th scope="col" class="numeric">{{ horizon }}日研究收益</th>
-            <th scope="col">威科夫结构</th>
-            <th scope="col">道氏趋势</th>
-            <th scope="col">ATR 波动</th>
+            <template v-if="detailed">
+              <th scope="col" class="technical">MACD (DIF/DEA)</th>
+              <th scope="col" class="technical numeric">KDJ-J</th>
+              <th scope="col" class="technical numeric">RSI</th>
+            </template>
+            <th v-else scope="col">研究支撑 / 压力</th>
+            <th scope="col" class="numeric">{{ horizon }}日样本收益</th>
+            <template v-if="detailed">
+              <th scope="col" class="technical">威科夫结构</th>
+              <th scope="col" class="technical">道氏趋势</th>
+              <th scope="col" class="technical">ATR 波动</th>
+            </template>
+            <th v-else scope="col">{{ horizon }}日历史上涨频率</th>
           </tr>
         </thead>
         <tbody>
           <tr
             v-for="row in filteredRows"
-            v-memo="[row, horizon, !!favorites.entries[String(row.ts_code)]]"
+            v-memo="[row, detailed, horizon, !!favorites.entries[String(row.ts_code)]]"
             :key="String(row.ts_code)"
             class="decision-row"
             tabindex="0"
@@ -278,55 +329,64 @@ defineExpose({
               <small class="mono">{{ row.ts_code }} · {{ record(row.sector).label ?? row.theme_l1 ?? '' }}</small>
             </td>
             <td class="numeric mono">
-              {{ num(historicalClose(row).price, 3) }}<small class="muted mono"> · {{ historicalClose(row).date ?? '无日期' }}</small>
+              {{ num(historicalClose(row).price, 3) }}<small class="close-date">{{ historicalClose(row).date ?? '无日期' }}</small>
             </td>
             <td class="numeric mono" :class="direction(record(row.returns).today)">
               {{ pct(record(row.returns).today) }}
             </td>
             <td>
-              <span class="grade" :data-grade="row.grade">{{ row.grade ?? '未知' }}</span>
+              <span class="grade" :data-grade="row.grade">{{ row.grade_reason === 'selected_horizon_grade_not_published' ? '分级未发布' : row.grade ?? '未知' }}</span>
               <small class="row-status">{{ shortStatus(row) }}</small>
               <details class="reason-detail" @click.stop>
                 <summary>原因</summary>
                 <div class="reason-detail-body">{{ explainStatus(row) }}</div>
               </details>
             </td>
-            <td class="mono">
-              {{ num(record(row.macd).dif, 3) }} / {{ num(record(row.macd).dea, 3) }}
-            </td>
-            <td class="numeric mono">{{ num(record(row.kdj).j, 1) }}</td>
-            <td class="numeric mono">{{ num(record(row.rsi).value, 1) }}</td>
-            <td class="numeric mono" :class="direction(forecast(row).expected_return)">
-              {{ pct(forecast(row).expected_return) }}
-            </td>
-            <td>
-              <details class="structure-detail" @click.stop>
-                <summary class="structure-badge wyckoff" :title="wyckoffDetail(row.structure_v1 as any)">{{ wyckoffLabel(row.structure_v1 as any) }}</summary>
-                <div class="structure-detail-body">{{ wyckoffDetail(row.structure_v1 as any) }}</div>
-              </details>
-            </td>
-            <td>
-              <details class="structure-detail" @click.stop>
-                <summary class="structure-badge dow" :title="dowDetail(row.structure_v1 as any)">{{ dowLabel(row.structure_v1 as any) }}</summary>
-                <div class="structure-detail-body">{{ dowDetail(row.structure_v1 as any) }}</div>
-              </details>
-            </td>
-            <td>
-              <details class="structure-detail" @click.stop :class="String((row.structure_v1 as any)?.atr_risk_bucket ?? '')">
-                <summary class="structure-badge atr" :class="String((row.structure_v1 as any)?.atr_risk_bucket ?? '')" :title="atrDetail(row.structure_v1 as any)">{{ atrRiskLabel(row.structure_v1 as any) }}</summary>
-                <div class="structure-detail-body">{{ atrDetail(row.structure_v1 as any) }}</div>
-              </details>
-            </td>
-          </tr>
+            <template v-if="detailed">
+                <td class="mono">
+                {{ num(record(row.macd).dif, 3) }} / {{ num(record(row.macd).dea, 3) }}
+              </td>
+              <td class="numeric mono">{{ num(record(row.kdj).j, 1) }}</td>
+              <td class="numeric mono">{{ num(record(row.rsi).value, 1) }}</td>
+              </template>
+              <td v-else class="zones">
+                <span>支撑 {{ zoneText(record(row.entry_exit_ref).support_zone) }}</span>
+                <span>压力 {{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</span>
+              </td>
+              <td class="study-return numeric mono" :class="direction(sampleReturn(row))">
+                {{ pct(sampleReturn(row)) }}
+              </td>
+              <template v-if="detailed">
+                <td>
+                <details class="structure-detail" @click.stop>
+                  <summary class="structure-badge wyckoff" :title="wyckoffDetail(row.structure_v1 as any)">{{ wyckoffLabel(row.structure_v1 as any) }}</summary>
+                  <div class="structure-detail-body">{{ wyckoffDetail(row.structure_v1 as any) }}</div>
+                </details>
+              </td>
+              <td>
+                <details class="structure-detail" @click.stop>
+                  <summary class="structure-badge dow" :title="dowDetail(row.structure_v1 as any)">{{ dowLabel(row.structure_v1 as any) }}</summary>
+                  <div class="structure-detail-body">{{ dowDetail(row.structure_v1 as any) }}</div>
+                </details>
+              </td>
+              <td>
+                <details class="structure-detail" @click.stop :class="String((row.structure_v1 as any)?.atr_risk_bucket ?? '')">
+                  <summary class="structure-badge atr" :class="String((row.structure_v1 as any)?.atr_risk_bucket ?? '')" :title="atrDetail(row.structure_v1 as any)">{{ atrRiskLabel(row.structure_v1 as any) }}</summary>
+                  <div class="structure-detail-body">{{ atrDetail(row.structure_v1 as any) }}</div>
+                </details>
+              </td>
+              </template>
+              <td v-else><SampleFrequency :value="forecast(row)"/></td>
+            </tr>
           <tr v-if="!filteredRows.length">
-            <td colspan="12" class="empty-cell">没有匹配条件的标的，请调整筛选条件。</td>
+            <td :colspan="detailed ? 12 : 8" class="empty-cell">没有匹配条件的标的，请调整筛选条件。</td>
           </tr>
         </tbody>
       </table>
     </DeferredContent>
     <div class="table-footer">
-      <span>已展示 {{ filteredRows.length }} / {{ rows.length }} 只标的 · 点击任意标的进入多周期技术分析</span>
-      <span class="small-note">not_calibrated · 收益区间不代表确定性保证</span>
+      <span>{{ filteredRows.length }} / {{ gradeCounts.all }} 只基金 · 选择基金查看走势与依据</span>
+      <span class="small-note">历史上涨频率取自相似样本，不代表未来概率</span>
     </div>
   </div>
 
@@ -334,31 +394,122 @@ defineExpose({
     style="width:100%;border:0;display:block" @load="ready=true;deliver()"/>
 </section></template>
 <style scoped>
-.result-intro{display:flex;align-items:center;justify-content:space-between;gap:24px;margin:0 0 24px;padding:24px 28px;background:#193c40;color:#f3f8f4;border-radius:14px}
-.result-intro h2{font-size:23px;margin:0}.result-intro p:last-child{color:#c5d9d0;font-size:12px;margin:7px 0 0}
-.result-totals{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
-.result-totals button{padding:8px 10px;border:1px solid #80a69e;border-radius:7px;background:transparent;color:#e2eee8;font-size:12px;text-align:left;white-space:nowrap}
-.result-totals button[aria-pressed="true"]{background:#e2eee8;color:#193c40}
-.result-totals button:focus-visible{outline:2px solid #f8d89e;outline-offset:2px}
-.result-totals button:disabled{opacity:.65}
-.result-totals strong{font-size:16px;font-variant-numeric:tabular-nums}
-.result-focus{padding:0 20px 24px}.result-focus-heading h2{font-size:18px;margin:0}.result-focus-heading p{color:var(--muted);font-size:12px;margin:4px 0 14px}.result-focus-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
-.result-focus-card{min-width:0;background:#f5f9f5;color:#19342e;border:1px solid #d8e7dc;border-radius:12px;padding:18px}.result-focus-top{display:flex;justify-content:space-between;gap:8px}.result-focus-card h3{margin:3px 0;font-size:16px}.result-code{color:#5c7870;font-size:12px}.result-grade{align-self:flex-start;color:#175e4b;background:#dcefe5;padding:3px 7px;border-radius:6px;font-size:12px;font-weight:700}.result-price{display:flex;align-items:baseline;gap:8px;margin:17px 0 12px}.result-price strong{font-size:24px;font-variant-numeric:tabular-nums}.result-price span{font-size:12px;color:#5a756d}.result-levels{display:grid;grid-template-columns:1fr 1fr;gap:10px;border-top:1px solid #dbe8df;padding-top:12px}.result-levels span{font-size:12px;color:#5a756d}.result-levels strong{display:block;color:#19342e;font-size:14px;font-variant-numeric:tabular-nums}.result-focus-link{padding:0;margin-top:16px;border:0;background:none;color:#126c58;font-weight:700;cursor:pointer}.result-focus-link:focus-visible{outline:2px solid #b8713e;outline-offset:3px}
-.result-reason{margin:12px 0 0;color:#45675d;font-size:12px;overflow-wrap:anywhere}
-@media(max-width:600px){.result-intro{padding:20px;align-items:stretch;flex-direction:column;gap:16px}.result-focus{padding:0 14px 20px}.result-focus-grid{grid-template-columns:1fr}}
-.decision-table { table-layout:fixed; min-width:1500px; }
+.original-board { margin-top:0; border-radius:12px }
+.result-stamp.late-history { color:var(--warn) }
+.result-stamp { padding:14px 18px 0; font-size:12px; margin:0; color:var(--muted) }
+.result-totals { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:14px }
+.result-totals button {
+  --tone:var(--muted);
+  min-width:0; padding:13px 14px 11px; border:1px solid transparent;
+  background:var(--raised); color:var(--text); font-size:13px; border-radius:7px;
+}
+.result-totals [data-grade="可加仓"], .result-totals [data-grade="可入场"] { --tone:var(--bull) }
+.result-totals [data-grade="可试探"] { --tone:var(--accent) }
+.result-totals [data-grade="减仓"] { --tone:var(--bear) }
+.result-totals [data-grade="数据异常"] { --tone:var(--warn) }
+.result-totals button:disabled { color:var(--muted); background:transparent; border-color:var(--border); opacity:1 }
+.result-totals button:not(:disabled):hover, .result-totals button[aria-pressed="true"] { border-color:var(--tone); background:color-mix(in srgb, var(--tone) 10%, var(--card)) }
+.result-totals button[aria-pressed="true"] { box-shadow:inset 0 0 0 1px var(--tone) }
+.result-totals button > span:first-child { display:flex; align-items:center; justify-content:space-between; gap:4px }
+.result-totals strong { font:600 24px/1.2 var(--stats-font,system-ui); font-variant-numeric:tabular-nums; color:var(--tone) }
+.result-totals :disabled strong { color:inherit }
+.result-track { display:block; height:3px; background:var(--border); border-radius:3px; margin-top:10px }
+.result-track i { display:block; height:100%; background:var(--tone); border-radius:inherit }
+.result-focus { border-block:1px solid var(--border); padding-inline:18px; background:color-mix(in srgb, var(--accent) 4%, var(--card)) }
+.result-focus summary { display:flex; align-items:center; gap:18px; min-height:42px; cursor:pointer; list-style:none }
+.result-focus summary::-webkit-details-marker { display:none }
+.focus-preview { color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:1 }
+.focus-label { display:flex; align-items:center; gap:8px; white-space:nowrap; font-weight:600; font-size:13px; color:var(--accent) }
+.result-focus[open] summary > svg { transform:rotate(180deg) }
+.result-focus-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; padding-bottom:14px }
+.result-focus-card { padding:14px 16px; min-width:0; border-radius:8px; border:1px solid var(--border); background:var(--card); overflow-wrap:anywhere }
+.focus-heading, .result-levels { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px }
+.focus-heading h3 { margin:0; font-size:15px }
+.focus-heading small, .result-levels, .result-focus-card p { color:var(--muted); font-size:12px; font-weight:400 }
+.result-levels { margin-block:12px; font-variant-numeric:tabular-nums }
+.result-levels strong { display:block; color:var(--text); font-size:14px; margin-top:4px }
+.board-heading { align-items:center; flex-wrap:wrap; padding:12px 18px; gap:10px 20px; border-bottom:1px solid var(--border) }
+.board-heading h2 { font-size:16px; margin:0 }
+.mode-button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent) }
+.legacy-mode { color:var(--muted); font-size:12px }
+.board-filter-controls { flex:1 1 530px; min-width:0 }
+.board-heading .actions { margin-right:auto }
+.board-heading .grade-filter-group { flex-basis:100% }
+.list-size { font-weight:600; font-size:13px }
+.clear-board { font-size:12px }
+.board-search { margin-left:auto; min-width:0 }
+.board-search:focus-within { outline:2px solid var(--accent); outline-offset:2px }
+.board-horizon select, .fav-toggle-btn, .board-search { min-height:36px; font-size:12px }
+.decision-table .fav-heading { width:50px }
+.decision-table { table-layout:fixed; min-width:1500px }
+.decision-table caption { caption-side:bottom; color:var(--muted); text-align:left; white-space:normal; font-size:12px; padding:10px 16px }
+.decision-table.compact { min-width:0; width:100%; font-variant-numeric:tabular-nums }
+.compact th:first-child { width:46px }
+.compact th:nth-child(2) { width:17% }
+.compact th:nth-child(3) { width:12% }
+.compact th:nth-child(4) { width:10% }
+.compact th:nth-child(5) { width:13% }
+.compact th:nth-child(6) { width:17% }
+.compact th:nth-child(7) { width:11% }
+.decision-table.compact th, .decision-table.compact td { padding:10px; white-space:normal; overflow-wrap:anywhere }
+.decision-table.compact th { font-size:12px; line-height:1.5; text-wrap:balance }
+.decision-table.compact td { font-size:13px; line-height:1.45 }
+.compact .grade { font-size:12px; white-space:normal; display:table; padding:3px 7px; margin-bottom:3px }
+.compact td.name-cell strong { font-size:14px; line-height:1.5 }
+.compact td.name-cell small, .close-date { color:var(--muted); font-size:11px; line-height:1.4 }
+.compact .zones span { display:block; font-size:12px; line-height:1.8 }
+.compact td.numeric { font-size:14px; font-weight:550 }
+.compact .fav-cell { text-align:center }
+.star-btn { color:var(--muted); width:30px; height:34px; justify-content:center; align-items:center }
+.compact .reason-detail { display:inline; margin-left:6px }
+.compact .reason-detail summary { display:inline-block }
+.compact .row-status { display:inline-block }
+@media(max-width:680px) { .star-btn { min-width:38px; min-height:42px } }
+.decision-table-wrap:focus-visible { outline-offset:-3px }
+@media(min-width:681px) {
+  .phone-summary { display:none }
+}
+@media(min-width:681px) and (max-width:1140px) {
+  .result-totals button { font-size:12px; padding:10px 7px }
+  .result-totals strong { font-size:19px }
+  .result-totals { padding:12px; gap:6px }
+  .decision-table.compact td, .decision-table.compact th { padding:10px 6px; font-size:12px }
+  .compact td.name-cell strong { font-size:13px }
+  .compact .zones span { font-size:11px }
+  .compact :deep(.study-frequency small) { text-wrap:balance }
+  .board-filter-controls { column-gap:7px }
+}
+@media(max-width:680px) {
+  .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); padding:9px; gap:6px }
+  .result-totals button { font-size:12px; padding:8px; min-height:48px }
+  .result-totals strong { font-size:18px }
+  .result-track { margin-top:6px }
+  .result-focus { padding-inline:12px }
+  .result-focus summary { min-height:44px; gap:10px }
+  .result-focus-card { padding:12px }
+  .result-levels { display:grid; grid-template-columns:1fr 1fr; gap:8px }
+  .result-levels span:first-child { grid-column:1/-1 }
+  .result-levels strong { font-size:13px }
+  .board-heading { gap:6px; padding:6px 12px; border-bottom:0 }
+  .board-heading h2 { font-size:14px }
+  .mode-button { min-height:42px }
+  .legacy-mode:not(.returning), .native-decision-wrapper:not(.detailed) { display:none }
+  .board-filter-controls:not(.detailed) { display:none }
+  .board-heading .actions { margin:0 0 0 auto }
+  .board-search { margin-left:0; flex:1; min-width:100px }
+  .board-search input { min-width:0; width:100% }
+  .board-horizon select, .board-search, .fav-toggle-btn, .grade-pill { min-height:44px }
+}
+@media(max-width:360px) {
+  .result-totals button { font-size:11px; padding:7px 5px }
+  .result-totals strong { font-size:16px }
+}
 .decision-table th,.decision-table .name-cell { white-space:normal; overflow-wrap:anywhere; }
 .decision-table td { position: relative; }
-.row-status { display: block; font-size: 10px; color: var(--muted, #8b949e); margin-top: 2px; }
-.reason-detail { margin-top: 2px; font-size: 10px; }
-.reason-detail > summary { color: var(--muted, #8b949e); cursor: pointer; }
-.reason-detail > summary::-webkit-details-marker { display: none; }
-.reason-detail > summary::before { content: '▸ '; }
-.reason-detail[open] > summary::before { content: '▾ '; }
-.reason-detail[open] > summary { color: var(--text, #c9d1d9); }
-.reason-detail-body { position: absolute; z-index: 30; left: 4px; min-width: 220px; max-width: 320px;
-  background: var(--bg, #161b22); color: var(--text, #c9d1d9); border: 1px solid var(--border, #24292f);
-  border-radius: 6px; padding: 8px 10px; font-size: 11px; box-shadow: 0 4px 12px rgba(0,0,0,.4); }
+.row-status { display:block; color:var(--muted); font-size:11px; margin-top:2px }
+.reason-detail { font-size:12px; white-space:normal; overflow-wrap:anywhere }
+.reason-detail summary { color:var(--accent); cursor:pointer }
+.reason-detail-body { padding-block:6px; line-height:1.6 }
 .structure-detail { display: inline-block; }
 .structure-detail > summary { list-style: none; cursor: help; }
 .structure-detail > summary::-webkit-details-marker { display: none; }

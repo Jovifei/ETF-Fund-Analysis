@@ -161,16 +161,28 @@ onDeactivated(() => { savedScroll = window.scrollY })
 async function recompute(){if(busy.value)return;busy.value=true;error.value='';try{const r=await api<{job:DataJob}>('/api/workspace/data-jobs',{method:'POST',body:{task:'recompute',request_key:crypto.randomUUID()}});activeTasks.value=[r.job.job_id];notice.value='已排队重算已存历史：不重新取行情，不调用模型。完成后点击重新读取；可在设置查看任务。'}catch(e){error.value=errorText(e)}finally{busy.value=false}}
 </script>
 <template><section :data-overview-layout="layoutReady ? 'ready' : 'pending'">
-  <div class="page-heading"><div><h1>市场总览</h1></div>
-    <button class="button" @click="reload"><RefreshCw :size="14"/>重新读取</button></div>
-  <p v-if="snapshot.error.value" class="notice" role="status">{{ snapshotReady ? '暂时无法更新，仍显示上一次结果。' : '暂时无法读取 ETF 结果，请稍后重试。' }}</p><nav class="section-tabs" aria-label="总览内容"><a href="#etf-decisions">ETF 决策快照</a><a href="#market-pulse">宏观与美股</a><a href="#market-boards">行业与概念</a><RouterLink to="/analysis">搜索全部 ETF / LOF</RouterLink></nav>
-  <div v-if="route.query.mode === '1430'" class="notice warning-notice">14:30 研究观察 · 尚未完成验证。</div>
-  <p v-if="localMode && snapshotReady" class="small-note" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
+  <header class="page-heading overview-heading">
+  <h1>市场总览</h1>
+  <button type="button" class="button" @click="reload" :disabled="snapshot.loading.value">
+    <RefreshCw :size="14" aria-hidden="true"/>重新读取
+  </button>
+  <div class="overview-batch">
+    <p v-if="localMode && snapshotReady" class="small-note batch-summary" :class="{ historical: snapshot.data.value?.is_stale }" id="overview-batch-summary" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
   <p v-else-if="localMode && !snapshot.error.value" class="notice" role="status">暂无 ETF 结果，请稍后重新读取。</p>
+  </div>
+</header>
+<p v-if="snapshot.error.value" class="notice" role="status">{{ snapshotReady ? '暂时无法更新，仍显示上一次结果。' : '暂时无法读取 ETF 结果，请稍后重试。' }}</p>
+<div v-if="route.query.mode === '1430'" class="notice warning-notice">14:30 研究观察 · 尚未完成验证。</div>
+<nav class="section-tabs overview-tabs" aria-label="总览内容">
+  <a href="#etf-decisions" :class="{ active: !['#market-pulse', '#market-boards'].includes(route.hash) }">基金列表</a>
+  <a href="#market-pulse" :class="{ active: route.hash === '#market-pulse' }">宏观与美股</a>
+  <a href="#market-boards" :class="{ active: route.hash === '#market-boards' }">行业与概念</a>
+</nav>
 
   <!-- 1. PRIMARY HERO: ETF 决策快照矩阵 (Top Fold) -->
   <section class="etf-decisions-section">
-    <OriginalDecisionBoard ref="board" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
+    <OriginalDecisionBoard ref="board" :batch-in-heading="localMode && snapshotReady
+      ? (snapshot.data.value?.is_stale ? 'historical' : 'shown') : undefined" :generation="generation" :ready="snapshotReady" :eager="route.hash === '#market-pulse' || route.hash === '#market-boards'"/>
     <details v-if="localMode && snapshotReady" class="small-note" data-testid="local-bundle-diagnostics">
       <summary>查看批次信息</summary>
       <p>批次 {{ generation }} · 生成 {{ stamp(snapshot.data.value?.generated_at) }}</p><p v-if="snapshot.error.value">{{ snapshot.error.value }}</p>
@@ -229,6 +241,21 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
   <SectorDrawer v-if="drawerOpen" v-model="drawerOpen" :sector="selectedSector" :generation="generation" />
 </section></template>
 <style scoped>
+.overview-heading { display:grid; align-items:center; grid-template-columns:auto 1fr auto; gap:8px 20px; margin-bottom:8px }
+.overview-heading h1 { font-size:clamp(22px, 2.2vw, 28px); line-height:1.3; margin:0 }
+.overview-heading .button { grid-area:1 / 3 }
+.overview-batch { min-width:0 }
+.overview-batch p { margin:0; line-height:1.6 }
+.batch-summary.historical { color:var(--warn) }
+.overview-tabs { margin-bottom:16px; gap:26px; border-color:var(--border) }
+.overview-tabs a { font-size:13px; min-height:42px; font-weight:550 }
+@media (max-width:940px) {
+  .overview-heading { grid-template-columns:auto 1fr }
+  .overview-heading .button { grid-column:2; justify-self:end }
+  .overview-batch { grid-column:1 / -1 }
+  .overview-tabs { gap:18px; margin-bottom:12px }
+}
+
 .market-context-card.interactive { cursor: pointer; }
 .market-context-card:focus-visible { outline: 2px solid var(--accent, #27c5d8); outline-offset: 2px; }
 .market-context-card .small-note { display: block; margin-top: 8px; }
