@@ -27,7 +27,9 @@ for (const width of [320, 681, 1440, 1920]) {
     await expect(page.getByTestId('result-counts')).toBeVisible()
     await aligned(page, '.topbar > button:visible, .overview-heading h1', 'left', 2)
     await aligned(page, '.topbar > button:visible, .topbar .search-field', 'height', 2)
-    await aligned(page, '.result-totals button:first-child, #decision-heading', 'left', 2)
+    const start = await page.getByTestId('fund-moves').count() ? '.move-heading strong' : '.result-totals button:first-child'
+    const below = width <= 680 && await page.locator('.result-focus').count() ? '.focus-label' : '#decision-heading'
+    await aligned(page, start + ', ' + below, 'left', 2)
     if (width <= 680) {
       const first = page.getByTestId('mobile-decision-row').first()
       await first.scrollIntoViewIfNeeded()
@@ -491,3 +493,67 @@ for (const zoom of [0.8, 1.25, 2]) {
     await page.screenshot({ path: info.outputPath(`css-zoom-${zoom}.png`) })
   })
 }
+
+test('distribution and grades leave the first prices in view', async ({ page }) => {
+  const meta = { generation: 3, generated_at: '2026-10-23T15:15:00+08:00', research_source: 'local_bundle',
+    is_stale: true, actionable: false, target_trade_date: '2026-10-23' }
+  const rows = Array.from({ length: 34 }, (_, i) => ({
+    ts_code: String(510000 + i) + '.SH', name: i < 2 ? '模拟ETF' : '模拟基金' + i, grade: i < 2 ? '减仓' : '观望',
+    returns: { today: (i - 16) / 1000, unit: 'decimal_ratio', as_of_date: meta.target_trade_date,
+      target_trade_date: meta.target_trade_date, basis: 'confirmed_daily_close' },
+  }))
+  await page.route('**/api/workspace/overview?*', route => route.fulfill({ json: { ...meta, total: rows.length } }))
+  await page.route('**/api/decision-board?*', route => route.fulfill({ json: {
+    ...meta, rows, snapshot_id: 'sample', horizons: [1, 3, 7, 20, 60],
+  } }))
+  const distribution = page.getByTestId('fund-moves')
+  const grades = page.getByRole('group', { name: '按研究结论筛选' })
+  const focus = page.locator('.result-focus > summary')
+  const mode = page.getByTestId('indicator-mode')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/')
+  await expect(distribution).toBeVisible()
+  await expect(grades.getByRole('button')).toHaveCount(6)
+  await expect(distribution.locator('.tally b')).toHaveText(['17', '1', '16'])
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  for (const width of [1440, 681, 390, 320]) {
+    await page.setViewportSize({ width, height: width < 681 ? 844 : 900 })
+    await expect.poll(() => distribution.evaluate(el => {
+      const items = el.querySelectorAll('.tally span')
+      return [...items].every(x => x.clientWidth + 1 >= x.scrollWidth)
+    })).toBeTruthy()
+    await expect.poll(() => grades.getByRole('button').evaluateAll(buttons =>
+      buttons.every(x => x.getBoundingClientRect().height >= 44 && x.clientWidth + 1 >= x.scrollWidth)
+    )).toBeTruthy()
+    await aligned(page, '.move-heading strong, .focus-label', 'left', 2)
+    const summary = focus.locator('.focus-preview')
+    await expect(summary).toContainText('510000 / 510001')
+    await expect.poll(() => summary.evaluate(el =>
+      el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1
+    )).toBeTruthy()
+    await expect.poll(async () => (await mode.boundingBox())?.height ?? 0).toBeGreaterThanOrEqual(44)
+    if (width > 680) {
+      // The sidebar animates at the breakpoint. Measure both siblings in the same frame.
+      const [graph, filters] = await distribution.or(grades).evaluateAll(nodes =>
+        nodes.map(node => node.getBoundingClientRect().toJSON())
+      )
+      if (!graph?.width || !filters?.width) throw new Error('Missing overview geometry')
+      expect(graph.x + graph.width).toBeLessThanOrEqual(filters.x + 1)
+      expect(Math.abs(graph.y + graph.height / 2 - filters.y - filters.height / 2)).toBeLessThanOrEqual(1)
+      if (width === 1440) await expect(page.locator('tr.decision-row').nth(5)).toBeInViewport({ ratio: .99 })
+    } else {
+      await aligned(page, '.result-focus summary, .mode-button', 'top', 2)
+      await aligned(page, '.result-focus summary, .mode-button', 'height', 2)
+      await focus.click()
+      await expect(page.getByTestId('result-focus-card').first()).toBeVisible()
+      await expect(page.getByRole('heading', { name: '基金研判' })).toBeVisible()
+      await focus.click()
+      await mode.click()
+      await expect(mode).toHaveAttribute('aria-pressed', 'true')
+      await mode.click()
+      await expect(mode).toHaveAttribute('aria-pressed', 'false')
+      await page.evaluate(() => scrollTo(0, 0))
+    }
+    await noPageOverflow(page)
+  }
+})

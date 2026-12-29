@@ -26,6 +26,83 @@ function board(attachTo?: HTMLElement) {
 }
 
 describe('results-first presentation uses the existing captured board', () => {
+  it('shows a single dated cross-section, not a synthetic price history', async () => {
+    const original = fixture.rows
+    const generated = fixture.generated_at
+    const change = (today: number | null) => ({
+      today, unit: 'decimal_ratio', basis: 'dated_quote_observation',
+      as_of_date: '2026-11-30', target_trade_date: '2026-11-30',
+    })
+    try {
+      fixture.generated_at = '2026-11-30T07:00:00Z'
+      const changes = [-0.025, 0, 0.01, 0.035, null, null]
+      fixture.rows = original.map((row, i) => ({ ...row, returns: change(changes[i]) }))
+      const wrapper = board()
+      const plot = wrapper.get('[data-testid="fund-moves"]')
+      expect(plot.get('[role="img"]').attributes('aria-label')).toContain('上涨 2，平盘 1，下跌 1')
+      expect(plot.text()).toContain('缺 2')
+      expect(plot.findAll('[data-move]')).toHaveLength(4)
+      expect(plot.find('path').exists()).toBe(false)
+      await wrapper.setProps({ generation: 8 })
+      expect(wrapper.find('[data-testid="fund-moves"]').exists()).toBe(false)
+      fixture.rows[0].returns = { ...change(0.1), as_of_date: '2026-11-29', target_trade_date: '2026-11-29' }
+      expect(board().find('[data-testid="fund-moves"]').exists()).toBe(false)
+    } finally {
+      fixture.rows = original
+      fixture.generated_at = generated
+    }
+  })
+
+  it('identifies funds sharing a display name without duplicating the warning', () => {
+    const original = fixture.rows
+    try {
+      const pair = original.slice(0, 2).map((row, i) => ({
+        ...row, name: '同名基金', grade: '减仓',
+        returns: { today: i ? -0.02 : 0.03, unit: 'decimal_ratio', basis: 'confirmed_daily_close',
+          as_of_date: '2026-11-27', target_trade_date: '2026-11-27' },
+      }))
+      fixture.rows = pair
+      const item = board()
+      const preview = item.get('.focus-preview').text()
+      expect(preview.match(/同名基金/g)).toHaveLength(1)
+      expect(preview.match(/减仓/g)).toHaveLength(1)
+      const bars = item.findAll('[data-move] title')
+      expect(bars).toHaveLength(2)
+      for (const [i, bar] of bars.entries()) {
+        const code = String(original[i].ts_code)
+        expect(preview).toContain(code.split('.')[0])
+        expect(bar.text()).toContain(code)
+      }
+      const stem = String(original[0].ts_code).split('.')[0]
+      fixture.rows = pair.map((row, i) => ({ ...row, ts_code: stem + (i ? '.SZ' : '.SH') }))
+      const sameDigits = board().get('.focus-preview').text()
+      expect(sameDigits).toContain(stem + '.SH / ' + stem + '.SZ')
+    } finally {
+      fixture.rows = original
+    }
+  })
+
+  it('prints the common close date and unavailable sector once and restores per-row dates on change', () => {
+    const before = fixture.rows
+    try {
+      fixture.rows = before.slice(0, 2).map(row => ({
+        ...row, history: [{ date: '2026-11-30', close: 1.234 }],
+        sector: { available: false, reason_code: 'optional_not_refreshed' },
+      }))
+      const table = board().get('table')
+      expect(table.get('thead').text()).toContain('板块未更新')
+      expect(table.get('thead').text()).toContain('2026-11-30')
+      expect(table.get('tbody').text()).not.toContain('板块未更新')
+      expect(table.findAll('td .close-date')).toHaveLength(0)
+      fixture.rows = [before[0], before[1]]
+      const mixed = board().get('table')
+      expect(mixed.get('thead').text()).not.toContain('2026-11-30')
+      expect(mixed.get('tbody').text()).toContain('无日期')
+    } finally {
+      fixture.rows = before
+    }
+  })
+
   it('names the unavailable sector without implying the fund itself is unverified', () => {
     const before = fixture.rows
     fixture.rows = [

@@ -41,10 +41,10 @@ const resultSummary = computed(() => {
   const session = input?.source_session
   const date = session && /^\d{4}-\d{2}-\d{2}$/.test(session) ? session : undefined
   const settled = input?.type === 'settled_daily_research' && input.is_realtime === false && !data.contains_mock
-  return [date, settled ? '收盘结果' : 'ETF 研究快照'].filter(Boolean).join(' ') +
-    (typeof data.total === 'number' && data.total > 0 ? ' · ' + data.total + ' 只标的' : '') +
+  return [date, settled ? '收盘结果' : '研究快照'].filter(Boolean).join(' ') +
+    (typeof data.total === 'number' && data.total > 0 ? ' · ' + data.total + ' 只' : '') +
     (data.contains_mock ? ' · 演示数据' : input?.is_realtime === false ? ' · 非实时' : '') +
-    (!date && data.is_stale && data.generated_at ? ' · 结果生成 ' + stamp(data.generated_at) : '') +
+    (!date && data.is_stale && data.generated_at ? ' · 生成 ' + stamp(data.generated_at) : '') +
     (data.is_stale ? ' · 仅供回看' : '')
 })
 const snapshotReady = computed(() => snapshot.data.value != null && (!localMode.value || generation.value != null))
@@ -163,8 +163,8 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
 <template><section :data-overview-layout="layoutReady ? 'ready' : 'pending'">
   <header class="page-heading overview-heading">
   <h1>市场总览</h1>
-  <button type="button" class="button" @click="reload" :disabled="snapshot.loading.value">
-    <RefreshCw :size="14" aria-hidden="true"/>重新读取
+  <button type="button" class="button" @click="reload" :disabled="snapshot.loading.value" title="重新读取">
+    <RefreshCw :size="17" aria-hidden="true"/><span>重新读取</span>
   </button>
   <div class="overview-batch">
     <p v-if="localMode && snapshotReady" class="small-note batch-summary" :class="{ historical: snapshot.data.value?.is_stale }" id="overview-batch-summary" data-testid="local-bundle-generation" role="status">{{ resultSummary }}</p>
@@ -251,7 +251,8 @@ async function recompute(){if(busy.value)return;busy.value=true;error.value='';t
 .overview-tabs a { font-size:13px; min-height:42px; font-weight:550 }
 @media (max-width:940px) {
   .overview-heading { grid-template-columns:auto 1fr }
-  .overview-heading .button { grid-column:2; justify-self:end }
+  .overview-heading .button { grid-column:2; justify-self:end; width:44px; height:44px; padding:0; border-radius:50% }
+  .overview-heading .button span { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; white-space:nowrap }
   .overview-batch { grid-column:1 / -1 }
   .overview-tabs { gap:18px; margin-bottom:12px }
 }

@@ -8,6 +8,7 @@ import { errorText } from '../lib/api'
 import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, forecastUsable } from '../lib/format'
 import { decisionRows, historicalClose, explainStatus, shortStatus, publishedResultGrades, resultGrade } from '../lib/decisionSummary'
 import DecisionSummary from './DecisionSummary.vue'
+import FundMoves from './FundMoves.vue'
 import SampleFrequency from './SampleFrequency.vue'
 import type { Forecast } from '../lib/types'
 import { withGeneration } from '../lib/generation'
@@ -115,6 +116,33 @@ const filteredRows = computed(() => {
 const focusRows = computed(() => horizonMismatch.value ? [] : filteredRows.value
   .filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
 
+const sharedFocusName = computed(() => {
+  const [first, next] = focusRows.value
+  return !!next && first.name === next.name
+})
+
+const focusPreview = computed(() => {
+  const [first, next] = focusRows.value
+  if (!first) return ''
+  if (sharedFocusName.value) {
+    const full = [first, next].map(row => String(row.ts_code))
+    const short = full.map(code => code.split('.')[0])
+    const codes = short[0] === short[1] ? full : short
+    if (first.grade === next.grade) return first.grade + ' · ' + first.name + ' ' + codes.join(' / ')
+    return first.name + ' · ' + [first, next].map((row, i) => row.grade + ' ' + codes[i]).join(' / ')
+  }
+  return focusRows.value.slice(0, 2).map(row => row.grade + ' · ' + row.name).join('　')
+})
+
+// Repeat row context only when it differs within the visible table.
+const sharedCloseDate = computed(() => {
+  const dates = filteredRows.value.map(row => historicalClose(row).date)
+  return dates.length > 1 && dates[0] && dates.every(d => d === dates[0]) ? dates[0] : null
+})
+const allSectorsDeferred = computed(() => filteredRows.value.length > 1 && filteredRows.value.every(row => {
+  const sector = record(row.sector)
+  return sector.available === false && sector.reason_code === 'optional_not_refreshed'
+}))
 function sectorLabel(row: Record<string, unknown>) {
   const sector = record(row.sector)
   if (sector.available === false && sector.reason_code === 'optional_not_refreshed') return '板块未更新'
@@ -192,20 +220,20 @@ defineExpose({
   <div v-if="!showIframe && displayed && resultRows.length" class="result-intro" data-testid="result-counts">
     <p v-if="!batchInHeading" class="result-stamp">交易日 {{ resultTradeDate }} · {{ resultRows.length }} 只标的<span v-if="displayed.is_stale"> · 仅供回看</span></p>
     <p v-else-if="displayed.is_stale && batchInHeading !== 'historical'" class="result-stamp late-history" role="status">该批次已过期，仅供回看</p>
+    <FundMoves :rows="resultRows" :generated-at="displayed.generated_at"/>
     <div class="result-totals" role="group" aria-label="按研究结论筛选"
          :aria-describedby="batchInHeading ? 'overview-batch-summary' : undefined">
       <button v-for="{ grade, count } in resultCounts" :key="grade" :data-grade="grade" type="button"
         :aria-pressed="selectedOutcome === grade" :disabled="count === 0 && selectedOutcome !== grade"
         @click="selectOutcome(grade)">
         <span>{{ grade }} <strong>{{ count }}</strong></span>
-        <span aria-hidden="true" class="result-track"><i :style="{ width: (100 * count / resultRows.length) + '%' }"/></span>
       </button>
     </div>
   </div>
   <details v-if="!showIframe && focusRows.length" class="result-focus">
     <summary>
       <span class="focus-label"><ScanEye :size="16" aria-hidden="true"/>优先关注 {{ focusRows.length }}</span>
-      <span class="focus-preview">{{ focusRows.slice(0, 2).map(row => row.grade + ' · ' + row.name).join('　') }}</span>
+      <span class="focus-preview" :class="{ paired: sharedFocusName }" :title="focusPreview">{{ focusPreview }}</span>
       <ChevronDown :size="15" aria-hidden="true"/>
     </summary>
     <div class="result-focus-grid">
@@ -295,8 +323,8 @@ defineExpose({
         <thead>
           <tr>
             <th scope="col" class="fav-heading">自选</th>
-            <th scope="col">基金 / 代码</th>
-            <th scope="col" class="numeric">历史收盘</th>
+            <th scope="col">基金 / 代码<small v-if="allSectorsDeferred">板块未更新</small></th>
+            <th scope="col" class="numeric">历史收盘<small v-if="sharedCloseDate">{{ sharedCloseDate }}</small></th>
             <th scope="col" class="numeric">涨跌幅</th>
             <th scope="col">决策分级</th>
             <template v-if="detailed">
@@ -331,10 +359,10 @@ defineExpose({
             </td>
             <td class="name-cell">
               <strong>{{ row.name }}</strong>
-              <small class="mono">{{ row.ts_code }} · {{ sectorLabel(row) }}</small>
+              <small class="mono">{{ row.ts_code }}<template v-if="!allSectorsDeferred && sectorLabel(row)"> · {{ sectorLabel(row) }}</template></small>
             </td>
             <td class="numeric mono">
-              {{ num(historicalClose(row).price, 3) }}<small class="close-date">{{ historicalClose(row).date ?? '无日期' }}</small>
+              {{ num(historicalClose(row).price, 3) }}<small v-if="!sharedCloseDate" class="close-date">{{ historicalClose(row).date ?? '无日期' }}</small>
             </td>
             <td class="numeric mono" :class="direction(record(row.returns).today)">
               {{ pct(record(row.returns).today) }}
@@ -355,8 +383,8 @@ defineExpose({
               <td class="numeric mono">{{ num(record(row.rsi).value, 1) }}</td>
               </template>
               <td v-else class="zones">
-                <span>支撑 {{ zoneText(record(row.entry_exit_ref).support_zone) }}</span>
-                <span>压力 {{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</span>
+                <span><i>支撑</i> {{ zoneText(record(row.entry_exit_ref).support_zone) }}</span>
+                <span><i>压力</i> {{ zoneText(record(row.entry_exit_ref).resistance_zone) }}</span>
               </td>
               <td class="study-return numeric mono" :class="direction(sampleReturn(row))">
                 {{ pct(sampleReturn(row)) }}
@@ -399,15 +427,15 @@ defineExpose({
     style="width:100%;border:0;display:block" @load="ready=true;deliver()"/>
 </section></template>
 <style scoped>
-.original-board { margin-top:0; border-radius:12px }
+.original-board { margin-top:0; border-radius:16px }
 .result-stamp.late-history { color:var(--warn) }
 .result-stamp { padding:14px 18px 0; font-size:12px; margin:0; color:var(--muted) }
 .result-totals { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:8px; padding:14px var(--research-inset) }
 .result-totals button {
   --tone:var(--muted);
-  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:1fr auto;
-  min-width:0; padding:13px 14px 11px; border:1px solid transparent;
-  background:var(--raised); color:var(--text); font-size:13px; border-radius:7px;
+  display:grid; grid-template-columns:minmax(0,1fr); align-items:center;
+  min-width:0; padding:10px 14px; border:1px solid transparent;
+  background:var(--raised); color:var(--text); font-size:13px; border-radius:11px;
 }
 .result-totals [data-grade="可加仓"], .result-totals [data-grade="可入场"] { --tone:var(--bull) }
 .result-totals [data-grade="可试探"] { --tone:var(--accent) }
@@ -419,13 +447,12 @@ defineExpose({
 .result-totals button > span:first-child { display:flex; align-items:center; justify-content:space-between; gap:4px }
 .result-totals strong { font:600 24px/1.2 var(--stats-font,system-ui); font-variant-numeric:tabular-nums; color:var(--tone) }
 .result-totals :disabled strong { color:inherit }
-.result-track { display:block; height:3px; background:var(--border); border-radius:3px; margin-top:10px }
-.result-track i { display:block; height:100%; background:var(--tone); border-radius:inherit }
 .result-focus { border-block:1px solid var(--border); padding-inline:var(--research-inset); background:color-mix(in srgb, var(--accent) 4%, var(--card)) }
-.result-focus summary { display:flex; align-items:center; gap:18px; min-height:42px; cursor:pointer; list-style:none }
+.result-focus summary { display:flex; align-items:center; gap:18px; min-height:44px; cursor:pointer; list-style:none }
 .result-focus summary::-webkit-details-marker { display:none }
 .focus-preview { color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:1 }
 .focus-label { display:flex; align-items:center; gap:8px; white-space:nowrap; font-weight:600; font-size:13px; color:var(--accent) }
+.focus-preview.paired { white-space:normal; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 .result-focus[open] summary > svg { transform:rotate(180deg) }
 .result-focus-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; padding-bottom:14px }
 .result-focus-card { padding:14px 16px; min-width:0; border-radius:8px; border:1px solid var(--border); background:var(--card); overflow-wrap:anywhere }
@@ -434,9 +461,9 @@ defineExpose({
 .focus-heading small, .result-levels, .result-focus-card p { color:var(--muted); font-size:12px; font-weight:400 }
 .result-levels { margin-block:12px; font-variant-numeric:tabular-nums }
 .result-levels strong { display:block; color:var(--text); font-size:14px; margin-top:4px }
-.board-heading { align-items:center; flex-wrap:wrap; padding:12px var(--research-inset); gap:10px 20px; border-bottom:1px solid var(--border) }
+.board-heading { align-items:center; flex-wrap:wrap; padding:8px var(--research-inset); gap:10px 20px; border-bottom:1px solid var(--border) }
+.mode-button, .legacy-mode { min-height:44px }
 .board-heading h2 { font-size:16px; margin:0 }
-.mode-button { min-height:36px }
 .mode-button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent) }
 .legacy-mode { color:var(--muted); font-size:12px }
 .board-filter-controls { flex:1 1 530px; min-width:0 }
@@ -446,7 +473,7 @@ defineExpose({
 .clear-board { font-size:12px }
 .board-search { margin-left:auto; min-width:0 }
 .board-search:focus-within { outline:2px solid var(--accent); outline-offset:2px }
-.board-horizon select, .fav-toggle-btn, .board-search { min-height:36px; font-size:12px }
+.board-horizon select, .fav-toggle-btn, .board-search { min-height:44px; font-size:12px }
 .decision-table .fav-heading { width:50px; text-align:center }
 .decision-table { table-layout:fixed; min-width:1500px }
 .decision-table caption { caption-side:bottom; color:var(--muted); text-align:left; white-space:normal; font-size:12px; padding:10px 16px }
@@ -463,6 +490,8 @@ defineExpose({
 .decision-table.compact td { font-size:13px; line-height:1.45 }
 .compact .grade { font-size:12px; white-space:normal; display:table; padding:3px 7px; margin-bottom:3px }
 .compact td.name-cell strong { font-size:14px; line-height:1.5 }
+.zones i { color:var(--muted); font-size:11px; font-style:normal; margin-right:4px }
+.decision-table th small { display:block; font-size:11px; font-weight:400; margin-top:3px }
 .compact td.name-cell small, .close-date { color:var(--muted); font-size:11px; line-height:1.4 }
 .compact .zones span { display:block; font-size:12px; line-height:1.8 }
 .compact td.numeric { font-size:14px; font-weight:550 }
@@ -474,7 +503,25 @@ defineExpose({
 @media(max-width:680px) { .star-btn { min-width:38px; min-height:42px } }
 .decision-table-wrap:focus-visible { outline-offset:-3px }
 @media(min-width:681px) {
+  .result-intro:has(.moves) {
+    display:grid; grid-template-columns:minmax(259px,42%) minmax(0,1fr);
+    align-items:center; container:distribution / inline-size;
+  }
+  .result-stamp { grid-column:1 / -1 }
+  .moves + .result-totals { padding-block:12px }
+  .moves + .result-totals button { min-height:70px; padding:6px 3px }
+  .moves + .result-totals button > span:first-child { flex-direction:column; justify-content:center }
+  @container distribution (max-width:900px) {
+    .moves + .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+    .moves + .result-totals button { min-height:44px; padding:5px 6px }
+    .moves + .result-totals button > span:first-child { flex-direction:row; justify-content:space-between }
+  }
+}
+@media(min-width:681px) {
   .phone-summary { display:none }
+}
+@media(min-width:1141px) {
+  .decision-table.compact td { padding-block:7px }
 }
 @media(min-width:681px) and (max-width:1140px) {
   .result-totals button { font-size:12px; padding:10px 7px }
@@ -488,23 +535,35 @@ defineExpose({
 }
 @media(max-width:680px) {
   .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); padding-block:9px; gap:6px }
-  .result-totals button { font-size:12px; padding:8px; min-height:48px }
+  .result-totals button { font-size:12px; padding:6px 8px; min-height:44px }
   .result-totals strong { font-size:18px }
-  .result-track { margin-top:6px }
-  .result-focus summary { min-height:44px; gap:10px }
+  .result-focus summary { gap:10px }
+  .result-focus summary:has(.paired) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 5px; padding-block:3px; line-height:1.4;
+  }
+  .result-focus summary:has(.paired) > svg { grid-column:2; grid-row:1/3 }
   .result-focus-card { padding:12px }
   .result-levels { display:grid; grid-template-columns:1fr 1fr; gap:8px }
   .result-levels span:first-child { grid-column:1/-1 }
   .result-levels strong { font-size:13px }
+  .original-board:has(> .result-focus:not([open]) + .board-heading .board-filter-controls:not(.detailed)) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
+    > * { grid-column:1/-1; min-width:0 }
+    > .result-focus { grid-column:1 }
+    > .board-heading {
+      grid-column:2; padding:1px 5px;
+      .actions { align-self:stretch; align-items:stretch }
+      h2 { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+    }
+  }
   .board-heading { gap:6px; padding-block:6px; border-bottom:0 }
   .board-heading h2 { font-size:14px }
-  .mode-button { min-height:44px }
   .legacy-mode:not(.returning), .native-decision-wrapper:not(.detailed) { display:none }
   .board-filter-controls:not(.detailed) { display:none }
   .board-heading .actions { margin:0 0 0 auto }
   .board-search { margin-left:0; flex:1; min-width:100px }
   .board-search input { min-width:0; width:100% }
-  .board-horizon select, .board-search, .fav-toggle-btn, .grade-pill { min-height:44px }
+  .grade-pill { min-height:44px }
 }
 @media(max-width:360px) {
   .result-totals button { font-size:11px; padding:7px 5px }

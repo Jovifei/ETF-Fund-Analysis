@@ -40,16 +40,16 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
 <template>
   <section ref="root" class="mobile-decision-board" data-testid="mobile-decision-board" aria-label="ETF 决策快照窄屏摘要">
       <div class="mobile-decision-controls">
-    <label>筛选本页基金
+    <label>
       <input :value="filter" maxlength="128" aria-label="筛选决策标的" placeholder="代码、名称或分级" @input="filterInput"/>
     </label>
-    <label>研究期限
+    <label>
       <select :value="horizon" aria-label="研究期限" @change="horizonInput">
         <option v-for="h in [1,3,7,20,60]" :key="h" :value="h">{{ h === 60 ? '60 日 · 约三个月' : h + ' 个交易日' }}</option>
       </select>
     </label>
   </div>
-  <p v-if="board" class="small-note mobile-count" role="status">
+  <p v-if="board && (filter || outcome || favoritesOnly || board.is_stale)" class="small-note mobile-count" role="status">
     {{rows.length}} 只标的<span v-if="outcome"> · {{outcome}}</span>
     <span v-if="board.is_stale"> · 仅供回看</span>
     <button v-if="filter || outcome || favoritesOnly" type="button" class="text-button" @click="emit('reset')">清除筛选</button>
@@ -57,11 +57,11 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
   </p>
   <p v-if="!board" role="status">等待决策快照。</p><p v-else-if="!rows.length" role="status">没有匹配标的。</p>
     <section v-for="group in groups" :key="group.grade" class="mobile-decision-group">
-      <h3>{{ group.rows.every(row => row.grade_reason === 'selected_horizon_grade_not_published') ? '分级未发布' : group.grade }} <small>本页 {{group.rows.length}} 个</small></h3>
+      <h3>{{ group.rows.every(row => row.grade_reason === 'selected_horizon_grade_not_published') ? '分级未发布' : group.grade }} <small>本页 {{group.rows.length}}</small></h3>
       <DeferredContent as="article" v-for="row in group.rows" :key="String(row.ts_code)" :eager="eager" class="mobile-decision-row" data-testid="mobile-decision-row">
-        <template #preview><RouterLink :to="withGeneration(`/etf/${row.ts_code}`,board?.generation as string|number|undefined)" class="mobile-instrument"><strong>{{row.name}}</strong><span class="mono">{{row.ts_code}}</span><span class="mobile-link-hint">详情 →</span></RouterLink></template>
-        <p class="mobile-reason">{{ row.grade_reason === 'selected_horizon_grade_not_published' ? '所选期限的分级未发布' : row.grade_reason || '原因待核验' }}</p>
-        <p class="small-note">{{shortStatus(row)}}</p>
+        <template #preview><RouterLink :to="withGeneration(`/etf/${row.ts_code}`,board?.generation as string|number|undefined)" class="mobile-instrument"><strong>{{row.name}}</strong><span class="mono">{{row.ts_code}}</span><span class="mobile-link-hint" aria-hidden="true">›</span></RouterLink></template>
+        <div class="rationale"><p class="mobile-reason">{{ row.grade_reason === 'selected_horizon_grade_not_published' ? '所选期限的分级未发布' : row.grade_reason || '原因待核验' }}</p>
+        <p class="small-note row-health">{{shortStatus(row)}}</p></div>
         <div class="mobile-price-pair"><div><small>历史收盘 · {{historicalClose(row).date??'日期未知'}}</small><strong>{{num(historicalClose(row).price,3)}}</strong></div><div><small>涨跌幅 · {{record(row.returns).as_of_date??'日期待核验'}}</small><strong :class="direction(record(row.returns).today)">{{pct(record(row.returns).today)}}</strong></div></div>
         <p class="small-note">支撑带 {{num(record(record(row.entry_exit_ref).support_zone).low,3)}}–{{num(record(record(row.entry_exit_ref).support_zone).high,3)}} · 压力带 {{num(record(record(row.entry_exit_ref).resistance_zone).low,3)}}–{{num(record(record(row.entry_exit_ref).resistance_zone).high,3)}} · {{record(row.theme_relative_strength).label??'主题相对强弱不足'}}</p>
         <div class="mobile-study">
@@ -107,8 +107,14 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
 .mobile-instrument { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:3px 8px; min-height:44px }
 .mobile-instrument strong { font-size:16px; color:var(--text); overflow-wrap:anywhere }
 .mobile-instrument .mono { grid-column:1; font-size:12px; color:var(--muted) }
-.mobile-instrument .mobile-link-hint { grid-area:1 / 2 / 3; color:var(--accent) }
-.mobile-reason { margin:8px 0 4px; font-size:13px; color:var(--text); line-height:1.6 }
+.mobile-instrument .mobile-link-hint { grid-area:1 / 2 / 3; color:var(--muted); font:24px/1 system-ui }
+.rationale { display:flex; align-items:baseline; justify-content:space-between; gap:3px 10px; flex-wrap:wrap; margin-block:5px }
+.mobile-reason { margin:0; font-size:12px; color:var(--text); line-height:1.5 }
+.rationale .row-health { margin:0; font-size:11px }
+.mobile-decision-row > .mobile-price-pair { margin:8px 0 4px }
+.mobile-decision-row > .mobile-price-pair strong { font:600 23px/1.4 var(--stats-font, system-ui); font-variant-numeric:tabular-nums }
+.mobile-decision-board { padding-block:0 12px }
+.mobile-decision-controls input, .mobile-decision-controls select { height:auto; min-height:44px }
 .mobile-price-pair { gap:10px }
 .mobile-price-pair > div { display:flex; flex-direction:column; justify-content:space-between }
 @supports (grid-template-rows:subgrid) {

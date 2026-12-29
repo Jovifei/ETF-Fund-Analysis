@@ -107,6 +107,19 @@ describe('detail data refresh lifecycle', () => {
     expect(wrapper.get('[data-testid="chart-as-of"]').attributes('data-board') ?? null).toBe(expected)
   })
 
+  it.each([
+    [{}, true], [{ generation: 43 }, false], [{ series_id: 'other' }, false],
+    [{ ts_code: 'different-instrument' }, false], [{ as_of: '2026-09-23T10:01:00+08:00' }, false],
+    [{ source_as_of: '2026-09-22' }, false],
+  ] as const)('only plots closes from the same detail, read time and series %#', async (changes, shown) => {
+    const bars = [{ date: '2026-09-22', close: 1.11 }, { date: '2026-09-23', close: 1.12 }]
+    vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?')
+      ? { ...chart, bars, generation: 42, ...changes }
+      : { ...detail, daily_as_of: chart.source_as_of, chart_series_id: chart.series_id, generation: 42 })
+    const wrapper = await openDetail()
+    expect(wrapper.find('[data-testid="close-history"]').exists()).toBe(shown)
+  })
+
   it('presents price and key levels before detailed research explanations', async () => {
     const wrapper = await openDetail()
     const values = wrapper.get('[data-testid="detail-result-cards"]')
