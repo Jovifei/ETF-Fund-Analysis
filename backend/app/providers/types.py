@@ -6,7 +6,10 @@ from typing import Any
 
 from app.market_context.contracts import MarketContextItem, MarketContextObservation
 
+BREADTH_CONTRACT = "cn-a-breadth-v2"
+
 __all__ = [
+    "BREADTH_CONTRACT",
     "InstrumentRecord",
     "BarRecord",
     "QuoteRecord",
@@ -210,6 +213,13 @@ class SectorRecord:
     pct_change: float | None = None
     source: str = "akshare"
     board_type: str = "industry"
+    breadth_contract: str | None = None
+    breadth_source: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        result = asdict(self)
+        # 其他板块和旧记录不增空字段，避免改变无关摘要。
+        for key in ("breadth_contract", "breadth_source"):
+            if result[key] is None:
+                result.pop(key)
+        return result

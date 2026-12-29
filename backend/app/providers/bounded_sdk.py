@@ -155,17 +155,31 @@ def _csi_all_closes(client, start, end):
 
 
 def _tencent_quote_http(symbols, *, client=None):
-    import httpx
     if (not isinstance(symbols, list) or not 0 < len(symbols) <= 500
             or any(not isinstance(s, str) or not re.fullmatch(r'(?:sh|sz)[0-9]{6}', s) for s in symbols)):
         raise ProviderError('invalid_quote_scope')
+    return _tencent_snapshot_http(symbols, client=client, timeout=1.0)
+
+
+def _tencent_breadth_http(symbols, *, client):
+    # 股票宽度与基金结算的授权范围分开，对外不新增 SDK 操作。
+    if (not isinstance(symbols, list) or not 0 < len(symbols) <= 200
+            or any(not isinstance(s, str) or not re.fullmatch(
+                r'(?:sh6[0-9]{5}|sz[03][0-9]{5}|bj(?:920[0-9]{3}|[48][0-9]{5}))', s
+            ) for s in symbols)):
+        raise ProviderError('invalid_breadth_scope')
+    return _tencent_snapshot_http(symbols, client=client, timeout=3.0)
+
+
+def _tencent_snapshot_http(symbols, *, client, timeout):
+    import httpx
     deadline = monotonic() + 6.0
     owned = client is None
-    client = client or httpx.Client(timeout=1.0, follow_redirects=False)
+    client = client or httpx.Client(timeout=timeout, follow_redirects=False)
     try:
         with client.stream('GET', 'https://qt.gtimg.cn/q=' + ','.join(symbols),
                            headers={'Referer': 'https://gu.qq.com/', 'User-Agent': 'ETF-Research/1.0'},
-                           timeout=1.0, follow_redirects=False) as response:
+                           timeout=timeout, follow_redirects=False) as response:
             if response.status_code == 429:
                 raise ProviderError('rate_limited')
             if response.status_code != 200:

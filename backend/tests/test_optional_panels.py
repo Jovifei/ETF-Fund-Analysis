@@ -57,27 +57,25 @@ def _add_run(db, settings, task, status, start, finish, result):
 
 
 def _sector_window(db):
-    lo = db.scalar(select(func.min(SectorSnapshot.fetched_at)))
-    hi = db.scalar(select(func.max(SectorSnapshot.fetched_at)))
-    return lo, hi
-
-
-def _local_naive(settings, value):
-    return value.astimezone(settings.timezone).replace(tzinfo=None)
+    # Anchor both task times and the exporter to the fixture, even across local midnight.
+    column = SectorSnapshot.fetched_at
+    anchors = (SectorSnapshot.source == "mock-sector", SectorSnapshot.board_type == "industry")
+    hi = db.scalar(select(func.max(column)).where(*anchors))
+    assert hi is not None, "bootstrap must have stored industry snapshots"
+    start = datetime.combine(hi.date(), datetime.min.time())
+    lo = db.scalar(select(func.min(column)).where(*anchors, column.between(start, hi)))
+    local_now = min(hi + timedelta(seconds=2), datetime.combine(hi.date(), datetime.max.time()))
+    return lo, hi, local_now
 
 
 def test_fast_slot_carries_same_day_refresh_with_label(board, db_session):
     settings = board
-    lo, hi = _sector_window(db_session)
-    assert lo is not None, "bootstrap must have stored sector snapshots"
-    now = datetime.now(timezone.utc)
-    local_now = _local_naive(settings, now)
-    if lo.date() != local_now.date():
-        pytest.skip("bootstrap sector rows not from today (midnight boundary)")
+    lo, hi, local_now = _sector_window(db_session)
+    as_of = local_now.replace(tzinfo=settings.timezone)
     _add_run(db_session, settings, "refresh_sector_snapshots", "succeeded", lo, hi, {"status": "succeeded"})
-    _add_run(db_session, settings, "refresh_market_context", "partial", lo, local_now - timedelta(seconds=1),
+    _add_run(db_session, settings, "refresh_market_context", "partial", lo, hi,
              {"status": "partial", "observed": 3})
-    bundle = export_local_v2(settings, sequence=1, code_sha="b" * 40, universe=UNIVERSE,
+    bundle = export_local_v2(settings, sequence=1, code_sha="b" * 40, universe=UNIVERSE, now=as_of,
                              private_research=True, unavailable_parts=[], carry_optional=True)
     sectors = bundle["parts"]["sectors"]
     assert sectors["sectors"], "same-day stored sectors must be published"
@@ -106,10 +104,8 @@ def test_fast_slot_without_same_day_refresh_reports_reason(board, db_session):
 
 def test_failed_refresh_keeps_failure_reason_and_later_failed_rows_are_excluded(board, db_session):
     settings = board
-    lo, hi = _sector_window(db_session)
-    local_now = _local_naive(settings, datetime.now(timezone.utc))
-    if lo.date() != local_now.date():
-        pytest.skip("bootstrap sector rows not from today (midnight boundary)")
+    lo, hi, local_now = _sector_window(db_session)
+    as_of = local_now.replace(tzinfo=settings.timezone)
     _add_run(db_session, settings, "refresh_sector_snapshots", "succeeded", lo, hi, {"status": "succeeded"})
     late = hi + timedelta(milliseconds=5)
     db_session.add(SectorSnapshot(board_type="industry", sector_name="optpanel-late-failed-row",
@@ -117,16 +113,80 @@ def test_failed_refresh_keeps_failure_reason_and_later_failed_rows_are_excluded(
                                   quality_hash="optpanel"))
     db_session.commit()
     try:
-        bundle = export_local_v2(settings, sequence=3, code_sha="b" * 40, universe=UNIVERSE,
+        bundle = export_local_v2(settings, sequence=3, code_sha="b" * 40, universe=UNIVERSE, now=as_of,
                                  private_research=True, unavailable_parts=[], carry_optional=True)
         names = {row["sector_name"] for row in bundle["parts"]["sectors"]["sectors"]}
         assert names and "optpanel-late-failed-row" not in names
-        failed = export_local_v2(settings, sequence=4, code_sha="b" * 40, universe=UNIVERSE,
+        failed = export_local_v2(settings, sequence=4, code_sha="b" * 40, universe=UNIVERSE, now=as_of,
                                  private_research=True, unavailable_parts=["sectors"])
         assert failed["parts"]["sectors"]["reason"] == OPTIONAL_REASON_FAILED
     finally:
         db_session.execute(delete(SectorSnapshot).where(SectorSnapshot.sector_name == "optpanel-late-failed-row"))
         db_session.commit()
+
+
+@pytest.mark.parametrize(("case", "expected"), [
+    ("canonical", True), ("legacy", False), ("other_source", False), ("missing", False),
+    ("after_run", False), ("old_day", False), ("bad_total", False), ("bool_count", False),
+    ("wrong_hash", False), ("older_contract", False), ("invalid_boards", False),
+    ("overlap", False), ("missing_digest", False), ("day_rollover", False),
+])
+def test_market_carry_matches_current_contract_and_written_row(db_session, case, expected):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from app.providers.types import SectorRecord
+    from app.utils.hashing import stable_hash
+    from app.workspace.local_compute import _same_day_optional_refresh
+
+    settings = SimpleNamespace(market_provider="public_composite", timezone=get_settings().timezone)
+    finished = datetime(2025, 3, 12, 10, 5, 0)
+    as_of = finished.replace(tzinfo=settings.timezone) + timedelta(minutes=15)
+    if case == "day_rollover":
+        as_of += timedelta(days=1)
+    record = SectorRecord(
+        sector_name="全市场", trade_date=(finished - timedelta(days=int(case == "old_day"))).date(),
+        up_count=1, down_count=1, flat_count=1, total_count=3, pct_change=0.25,
+        source="akshare", board_type="market",
+        breadth_contract="cn-a-breadth-v2", breadth_source="tencent",
+    )
+    proof = {
+        "inserted": 1, "error": None, "total_count": 3, "breadth_contract": record.breadth_contract,
+        "breadth_source": record.breadth_source, "quality_hash": stable_hash(record.to_dict()),
+    }
+    if case == "missing_digest":
+        proof.pop("quality_hash")
+    if case == "overlap":
+        # A distinct refresh can overwrite the market row within this run's window.
+        record = replace(record, up_count=2, flat_count=0)
+    if case == "legacy":
+        proof = {"inserted": 1, "error": None}
+    if case == "older_contract":
+        proof["breadth_contract"] = "old"
+    if case == "other_source":
+        proof["breadth_source"] = "sina"
+    if case == "bad_total":
+        proof["total_count"] = 4
+    if case == "bool_count":
+        proof["inserted"] = True
+    output = {"status": "succeeded", "boards": [] if case == "invalid_boards" else {"market": proof}}
+    with db_session.begin_nested() as nested:
+        db_session.add(TaskRun(
+            run_id=f"optpanel-{uuid4().hex}", task_name="refresh_sector_snapshots", status="succeeded",
+            started_at=finished - timedelta(minutes=1), finished_at=finished, result_json=output,
+        ))
+        if case != "missing":
+            db_session.add(SectorSnapshot(
+                sector_name=record.sector_name, trade_date=record.trade_date, board_type=record.board_type,
+                source=record.source, up_count=record.up_count, down_count=record.down_count,
+                flat_count=record.flat_count, total_count=record.total_count, pct_change=record.pct_change,
+                fetched_at=finished + timedelta(seconds=int(case == "after_run")),
+                quality_hash="wrong" if case == "wrong_hash" else stable_hash(record.to_dict()),
+            ))
+        db_session.flush()
+        carried = _same_day_optional_refresh(db_session, settings, "refresh_sector_snapshots", as_of)
+        assert bool(carried) is expected
+        nested.rollback()
 
 
 def test_reader_passes_honest_status_through():
