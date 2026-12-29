@@ -87,6 +87,31 @@ for (const width of [320, 681, 1440, 1920]) {
 }
 
 
+test('mobile content uses the full width on the first frame after leaving desktop', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/analysis')
+  const shell = page.locator('.main-shell')
+  await expect(page.locator('form.toolbar input')).toBeVisible()
+  await expect.poll(() => shell.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThan(0)
+
+  // Measure during the resize. A later poll can miss a frame still reserving space for the sidebar.
+  const first = await shell.evaluateHandle(el => ({
+    edges: new Promise<number[]>(resolve => window.addEventListener('resize', () => {
+      const measure = () => {
+        const box = el.getBoundingClientRect()
+        return [box.left, document.documentElement.clientWidth - box.right]
+      }
+      const initial = measure()
+      requestAnimationFrame(() => resolve([...initial, ...measure()]))
+    }, { once: true }))
+  }))
+  await page.setViewportSize({ width: 320, height: 900 })
+  const edges = await first.evaluate(frame => frame.edges)
+  await first.dispose()
+  for (const offset of edges) expect(Math.abs(offset)).toBeLessThanOrEqual(1)
+  await noPageOverflow(page)
+})
+
 test('visual alignment keeps enlarged catalog controls readable at the wrap points', async ({ page }) => {
   await page.goto('/analysis')
   await expect(page.locator('tr.catalog-row').first()).toBeVisible()

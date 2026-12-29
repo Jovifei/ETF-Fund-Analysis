@@ -41,7 +41,8 @@
 }
 @media (max-width:680px) {
   body.mobile-navigation-open { overflow:hidden; }
-  .main-shell { width:100%; margin-left:0; }
+  /* The mobile drawer overlays content. Release the desktop inset on the first frame. */
+  .main-shell { width:100%; margin-left:0; transition:none; }
   .main-content { padding:16px 12px; min-height:calc(100vh - 60px); }
   .workspace { --research-inset:12px; --header-control:44px; }
   .workspace .topbar,.workspace .main-content,.workspace .workspace-footer {
