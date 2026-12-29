@@ -8,6 +8,118 @@ async function noPageOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() => Math.max(document.body.scrollWidth,
     document.documentElement.scrollWidth) - window.innerWidth)).toBeLessThanOrEqual(1)
 }
+async function aligned(page: Page, selectors: string, axis: 'left'|'top'|'height'|'center', count: number) {
+  await page.evaluate(() => document.fonts.ready.then(() => true))
+  const group = page.locator(selectors)
+  await expect(group).toHaveCount(count)
+  await expect.poll(() => group.evaluateAll((nodes, field) => {
+    const boxes = nodes.map(node => node.getBoundingClientRect())
+    if (!boxes.length || boxes.some(b => !b.width || !b.height)) return Infinity
+    const values = boxes.map(b => field === 'center' ? b.left + b.width / 2 : b[field])
+    return Math.max(...values) - Math.min(...values)
+  }, axis), { message: selectors + ' · ' + axis }).toBeLessThanOrEqual(1)
+}
+
+for (const width of [320, 681, 1440, 1920]) {
+  test(`visual alignment across the research workspace at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    await page.goto('/')
+    await expect(page.getByTestId('result-counts')).toBeVisible()
+    await aligned(page, '.topbar > button:visible, .overview-heading h1', 'left', 2)
+    await aligned(page, '.topbar > button:visible, .topbar .search-field', 'height', 2)
+    await aligned(page, '.result-totals button:first-child, #decision-heading', 'left', 2)
+    if (width <= 680) {
+      const first = page.getByTestId('mobile-decision-row').first()
+      await first.scrollIntoViewIfNeeded()
+      await expect(first).toHaveAttribute('aria-busy', 'false')
+      await aligned(page, '.mobile-decision-controls input, .mobile-decision-controls select', 'height', 2)
+      const prices = first.locator('.mobile-price-pair').filter({ hasText: '历史收盘' }).locator('strong')
+      await expect(prices).toHaveCount(2)
+      const tops = await prices.evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().top))
+      expect(Math.abs(tops[0] - tops[1])).toBeLessThanOrEqual(1)
+      await first.locator('.mobile-metrics summary').click()
+      const metrics = first.locator('.mobile-metrics .mobile-price-pair > div')
+      await expect(metrics).toHaveCount(4)
+      const boxes = await metrics.evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().toJSON()))
+      expect(boxes[2].top - boxes[0].bottom).toBeGreaterThan(0)
+      await expect(metrics.first()).toBeVisible()
+    } else {
+      await aligned(page, '.mode-button, .board-search, .board-horizon select, .fav-toggle-btn', 'height', 4)
+      await page.getByRole('region', { name: '完整指标表格' }).scrollIntoViewIfNeeded()
+      await aligned(page, '.compact .fav-heading, .compact tbody tr:first-child .star-btn', 'center', 2)
+    }
+    await noPageOverflow(page)
+    await page.goto('/analysis')
+    await expect(page.locator('tr.catalog-row').first()).toBeVisible()
+    await aligned(page, 'form.toolbar :is(input, button, select)', 'height', 4)
+    if (width <= 850) await aligned(page, 'form.toolbar input, form.toolbar > select', 'left', 2)
+    await noPageOverflow(page)
+    if (width === 1440) {
+      await page.goto('/holdings')
+      await aligned(page, '.cards .stat-card > small', 'top', 4)
+      await aligned(page, '.cards .stat-card > p', 'top', 4)
+      await aligned(page, '.cards .stat-card:last-child > :is(small, button, p)', 'left', 3)
+    }
+    await page.goto(pages[1])
+    await expect(page.getByTestId('quarter-evidence')).toBeVisible()
+    await aligned(page, '.detail-result-cards .stat-card:first-child .label, .quarter-panel h2', 'left', 2)
+    if (width === 320) {
+      // A second line for a long status must not move the adjacent label's first line.
+      const labels = page.locator('.detail-result-cards .stat-card:nth-child(-n+2) .label')
+      await expect(labels).toHaveCount(2)
+      await labels.first().locator('.badge').evaluate(el => { (el as HTMLElement).style.flexBasis = '100%' })
+      const textTops = await labels.evaluateAll(nodes => nodes.map(el => {
+        const first = document.createTreeWalker(el, NodeFilter.SHOW_TEXT).nextNode()!
+        const line = document.createRange()
+        line.setStart(first, 0)
+        line.setEnd(first, 1)
+        return line.getBoundingClientRect().top
+      }))
+      expect(Math.abs(textTops[0] - textTops[1])).toBeLessThanOrEqual(1)
+    }
+    for (const part of ['.value', 'small']) {
+      const items = '.detail-result-cards .stat-card'
+      await aligned(page, items + ':nth-child(-n+2) > ' + part, 'top', 2)
+      await aligned(page, items + ':nth-child(n+3) > ' + part, 'top', 2)
+    }
+    await noPageOverflow(page)
+  })
+}
+
+
+test('visual alignment keeps enlarged catalog controls readable at the wrap points', async ({ page }) => {
+  await page.goto('/analysis')
+  await expect(page.locator('tr.catalog-row').first()).toBeVisible()
+  const controls = 'form.toolbar :is(input, button, select)'
+  await expect(page.locator(controls)).toHaveCount(4)
+  await page.getByLabel('基金排序').selectOption('scale')
+  await page.getByLabel('市值筛选').selectOption('10')
+  for (const width of [320, 420, 421, 681, 851]) {
+    await page.setViewportSize({ width, height: 900 })
+    await page.locator('form.toolbar :is(input, button, select, label)').evaluateAll(nodes => {
+      const fields = nodes as HTMLElement[]
+      fields.forEach(n => n.style.removeProperty('font-size'))
+      const sizes = fields.map(el => parseFloat(getComputedStyle(el).fontSize))
+      fields.forEach((n, i) => n.style.fontSize = sizes[i] * 1.25 + 'px')
+    })
+    await aligned(page, controls, 'height', 4)
+    const clipped = await page.locator(controls).evaluateAll(nodes => {
+      const canvas = document.createElement('canvas').getContext('2d')!
+      return nodes.flatMap(node => {
+        const style = getComputedStyle(node)
+        canvas.font = [style.fontWeight, style.fontSize, style.fontFamily].join(' ')
+        const text = node instanceof HTMLSelectElement ? node.selectedOptions[0].text
+          : node instanceof HTMLInputElement ? node.placeholder : node.textContent || ''
+        const width = node.clientWidth - parseFloat(style.paddingInlineStart) - parseFloat(style.paddingInlineEnd)
+        const needed = canvas.measureText(text).width + (node instanceof HTMLSelectElement ? 18 : 0)
+        return needed <= width + 1 ? [] : [{ element: node.tagName, width, needed }]
+      })
+    })
+    expect.soft(clipped, 'catalog width ' + width).toEqual([])
+    await noPageOverflow(page)
+  }
+})
+
 for (const [width, height] of screens) {
   test(`reflow ${width}x${height}: overview, chart, holdings and settings`, async ({ page }, info) => {
     await page.setViewportSize({ width, height })

@@ -25,6 +25,8 @@ export const availabilityLabels: Record<string, string> = {
 }
 
 export const availabilityReasonLabels: Record<string, string> = {
+  sectors_optional_not_refreshed: '本批次未取得可展示的板块数据。',
+  market_context_optional_not_refreshed: '本批次未取得可展示的市场背景数据。',
   feature_or_sample_shortage: '预测特征或样本不足。',
   history_too_short: '预测历史样本不足。',
   forecast_values_unavailable: '预测快照没有可读数值。',

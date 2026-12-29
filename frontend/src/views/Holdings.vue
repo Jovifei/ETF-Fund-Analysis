@@ -38,3 +38,19 @@ async function inspectRisk() { await act(async () => { risk.value = await api<Re
 <div v-if="batch" class="card section" data-testid="import-preview"><div class="card-header"><h2>导入预览 <Badge :value="batch.status"/></h2><div class="actions"><small>{{ stamp(batch.expires_at) }} 到期</small><button class="button small" :disabled="busy" @click="newRevision">复制为新预览</button></div></div><div class="table-scroll"><table class="import-preview"><thead><tr><th>选择</th><th>基金代码</th><th>份额</th><th>每份成本</th><th>校验</th></tr></thead><tbody><tr v-for="row in batch.candidates" :key="row.row_index"><td><input v-model="row.selected" type="checkbox" :aria-label="`选择第${row.row_index}行`" :disabled="batch.status !== 'preview' || busy"></td><td><input v-model="row.ts_code" :aria-label="`第${row.row_index}行代码`" :disabled="batch.status !== 'preview' || busy"><small>{{ row.name }}</small></td><td><input v-model="row.shares" :aria-label="`第${row.row_index}行份额`" :disabled="batch.status !== 'preview' || busy"></td><td><input v-model="row.cost_price" :aria-label="`第${row.row_index}行每份成本`" :disabled="batch.status !== 'preview' || busy"></td><td><span v-if="!row.errors.length" class="muted">已校验</span><div v-for="e in row.errors" :key="e" class="error-text">{{ e }}</div></td></tr></tbody></table></div><div class="card-body"><p class="small-note">{{ batch.note }} 修改后请保存核验；重复基金与有错误的选中行不能确认。</p><div v-if="batch.status === 'preview'" class="actions"><button class="button" :disabled="busy" @click="act(saveCandidates)">保存候选并核验</button><button class="button primary" :disabled="busy || selected === 0" @click="confirm"><Check :size="15"/>确认导入 {{ selected }} 条</button><button class="button" :disabled="busy" @click="cancel">取消预览</button></div><button v-else-if="batch.status === 'confirmed'" class="button" :disabled="busy" @click="undo(batch.batch_id)"><Undo2 :size="14"/>撤销这次导入</button></div></div>
 <div class="card section"><div class="card-header"><h2><Upload :size="17"/>导入记录</h2></div><div class="card-body"><PageState :loading="history.loading.value" :error="history.error.value" :empty="!history.data.value?.items.length" title="还没有导入记录" description="每一次预览与确认都会留下当前账户的记录。" @retry="history.reload"><div v-for="item in history.data.value?.items" :key="item.batch_id" class="list-row"><button class="text-button" @click="loadBatch(item.batch_id)">{{ item.source_kind }} · {{ item.candidates.length }} 条</button><Badge :value="item.status"/></div></PageState></div></div>
 </template>
+
+<style scoped>
+.cards .stat-card {
+  display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(44px,auto) 1fr;
+  row-gap:8px; align-items:start;
+}
+.cards .stat-card > :is(.value,.button) { align-self:center; margin-block:0 }
+.cards .stat-card > .button { justify-self:start; max-width:100%; min-height:44px; padding-inline:8px }
+.cards .stat-card > p { margin:0 }
+@supports (grid-template-rows:subgrid) {
+  .cards .stat-card { grid-row:span 3; grid-template-rows:subgrid }
+}
+@media (min-width:360px) and (max-width:850px) {
+  .cards { grid-template-columns:repeat(2,minmax(0,1fr)) }
+}
+</style>

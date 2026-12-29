@@ -71,6 +71,23 @@ afterEach(() => {
 })
 
 describe('detail data refresh lifecycle', () => {
+  it('identifies each known evidence gap and keeps an unrecognized cause visible', async () => {
+    vi.mocked(api).mockImplementation(async (path: string) => {
+      const resource = '/api/workspace/instruments/' + detail.instrument.ts_code
+      if (path.startsWith(resource + '/chart?')) return chart
+      if (path.split('?')[0] !== resource) throw new Error('Unexpected detail route')
+      return { ...detail, decision_explanation: {
+        ...detail.decision_explanation,
+        evidence_caveats: ['price_basis_mismatch', 'sectors_optional_not_refreshed', 'market_context_optional_not_refreshed', 'new_code'],
+      } }
+    })
+    const wrapper = await openDetail()
+    expect(wrapper.get('p.warning-notice[role="status"]').text()).toBe(
+      '原始行情与调整研究口径不同，无法映射的叠加线已隐藏。本批次未取得可展示的板块数据。' +
+      '本批次未取得可展示的市场背景数据。当前研究受限，具体原因尚未识别。',
+    )
+  })
+
   it.each([
     ['完整同批次', {}, '减仓'],
     ['缺少详情批次', { generation: undefined }, null],
