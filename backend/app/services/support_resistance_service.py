@@ -181,14 +181,18 @@ class SupportResistanceService:
             previous_hash = stable_hash({"prior": previous_hash, "source": source_input,
                 "research": research_input, "price_basis_id": basis_id})
             prefix_hashes[research_row.trade_date.isoformat()] = previous_hash
-        frame.attrs["prefix_input_hashes"] = prefix_hashes
         frame.attrs["price_basis_id"] = basis_id
         frame.attrs["price_basis"] = basis
         frame.attrs["instrument"] = instrument.ts_code if instrument else str(instrument_id)
         frame.attrs["contains_mock"] = any("mock" in str(row.source).lower() for row in rows)
         frame.attrs["indicator_version"] = self.indicator_version
         frame.attrs["indicator_config_hash"] = self.indicator_config_hash
-        return _with_canonical_indicators(frame, self.indicator_config) if include_indicators else frame
+        # Pandas propagates attrs through indicator operations. Attach the
+        # per-date lineage only once the calculations are complete.
+        if include_indicators:
+            frame = _with_canonical_indicators(frame, self.indicator_config)
+        frame.attrs["prefix_input_hashes"] = prefix_hashes
+        return frame
 
     # -------------------------------------------------------------- 计算/落库
 
@@ -279,8 +283,12 @@ class SupportResistanceService:
         frame = self._sr_frame(db, instrument_id, as_of=as_of)
         bars = len(frame)
         issue = frame.attrs.get("history_issue")
+        # The price algorithms read columns only. Avoid deep-copying the
+        # entire lineage for each pivot. Keep the original frame intact.
+        prices = frame.copy(deep=False)
+        prices.attrs.clear()
         payload = ({**_EMPTY_PAYLOAD, "reason": issue} if issue
-                   else build_support_resistance(frame, self.config))
+                   else build_support_resistance(prices, self.config))
         structures = {"qualified": False, "reason": issue, "boxes": [], "actionable": False,
                       "algorithm_version": ALGORITHM_VERSION, "price_basis_id": frame.attrs.get("price_basis_id"),
                       "input_hash": frame.attrs.get("input_hash"), "interval": "1d"}
@@ -300,7 +308,7 @@ class SupportResistanceService:
                 structures["reason"] = "calendar_unavailable"
                 structures["calendar_detail"] = calendar_issue
             else:
-                structures = build_price_structures(frame, instrument=str(frame.attrs.get("instrument") or instrument_id),
+                structures = build_price_structures(prices, instrument=str(frame.attrs.get("instrument") or instrument_id),
                     price_basis_id=str(frame.attrs.get("price_basis_id") or "unknown"),
                     config=self.config.get("price_structure", {}), expected_dates=expected_dates,
                     input_hash=str(frame.attrs.get("input_hash") or ""),
