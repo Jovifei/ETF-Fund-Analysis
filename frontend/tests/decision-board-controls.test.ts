@@ -44,10 +44,11 @@ describe('decision board keyboard and grade controls', () => {
     const wrapper = openBoard()
     expect(queries).toHaveLength(1)
     expect(queries.every(path => typeof path === 'function')).toBe(true)
-    expect(wrapper.findAll('.decision-row').every(row => row.findAll('td')[8].text() === '—')).toBe(true)
+    expect(wrapper.findAll('.decision-row').every(row => row.get('.study-return').text() === '—')).toBe(true)
   })
   it('exposes five native filter buttons with exactly one pressed state and preserves filtering', async () => {
     const wrapper = openBoard()
+    await wrapper.get('[data-testid="indicator-mode"]').trigger('click')
     const group = wrapper.get('[role="group"][aria-label="分级筛选"]')
     const buttons = group.findAll('button')
     expect(buttons).toHaveLength(5)

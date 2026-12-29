@@ -49,7 +49,8 @@ describe('results-first presentation uses the existing captured board', () => {
     const wrapper = board()
     await wrapper.findAll('[data-testid="result-focus-link"]')[0].trigger('click')
     expect(navigate).toHaveBeenCalledWith('/etf/510001.SH?generation=7')
-    await wrapper.findAll('[aria-label="分级筛选"] button')[2].trigger('click')
+    await wrapper.get('[data-testid="indicator-mode"]').trigger('click')
+  await wrapper.findAll('[aria-label="分级筛选"] button')[2].trigger('click')
     expect(wrapper.findAll('.decision-row')).toHaveLength(2)
     expect(wrapper.text()).toContain('样本三')
     expect(wrapper.text()).toContain('样本四')
@@ -113,4 +114,52 @@ describe('results-first presentation uses the existing captured board', () => {
       fixture.decision_horizon = 1
     }
   })
+})
+
+it('keeps the focus strip consistent with text, precise grade and aggregate filters', async () => {
+  const wrapper = board()
+  const filter = wrapper.get('input[aria-label="搜索决策标的"]')
+  await filter.setValue('样本二')
+  expect(wrapper.findAll('[data-testid="result-focus-card"]')).toHaveLength(1)
+  expect(wrapper.get('[data-testid="result-focus-card"]').text()).toContain('样本二')
+  await filter.setValue('')
+  await wrapper.get('[aria-label="按研究结论筛选"]').findAll('button').find(b => b.text().startsWith('观望'))!.trigger('click')
+  expect(wrapper.find('[data-testid="result-focus-card"]').exists()).toBe(false)
+  await wrapper.get('[data-testid="indicator-mode"]').trigger('click')
+  await wrapper.get('[aria-label="分级筛选"]').findAll('button')[1].trigger('click')
+  expect(wrapper.findAll('[data-testid="result-focus-card"]')).toHaveLength(1)
+  expect(wrapper.get('[data-testid="result-focus-card"]').text()).toContain('样本一')
+})
+
+it('keeps the default list compact and exposes all technical columns on demand', async () => {
+  const wrapper = board()
+  const toggle = wrapper.get('button[data-testid="indicator-mode"]')
+  expect(toggle.attributes('aria-pressed')).toBe('false')
+  expect(wrapper.find('th.technical').exists()).toBe(false)
+  expect(wrapper.get('.decision-table').text()).toContain('历史上涨频率')
+  await toggle.trigger('click')
+  expect(toggle.attributes('aria-pressed')).toBe('true')
+  expect(wrapper.findAll('th.technical').map(t => t.text())).toEqual([
+    'MACD (DIF/DEA)', 'KDJ-J', 'RSI', '威科夫结构', '道氏趋势', 'ATR 波动',
+  ])
+  expect(wrapper.findAll('tr.decision-row')).toHaveLength(fixture.rows.length)
+  await toggle.trigger('click')
+  expect(wrapper.find('th.technical').exists()).toBe(false)
+})
+
+it('does not borrow a frequency from another horizon or display a rejected estimate', async () => {
+  const value = { sample_count: 80, effective_non_overlapping_neighbor_count: 7,
+    minimum_effective_windows: 10, unavailable_reason: 'insufficient_independent_windows', p_up: 0.9, expected_return: 0.05 }
+  fixture.rows[0].forecasts = { '1': {p_up: 0.6, expected_return: 0.01}, '60': value }
+  try {
+    const wrapper = board()
+    const cell = () => wrapper.get('.decision-row .study-frequency').text()
+    expect(cell()).toContain('60%')
+    await wrapper.get('select[aria-label="研究期限"]').setValue(60)
+    expect(cell()).not.toMatch(/60%|90%/)
+    expect(cell()).toContain('独立区间 7 个')
+    expect(cell()).toContain('至少需要 10 个')
+    expect(wrapper.get('.decision-row .study-return').text()).toBe('—')
+    expect(wrapper.find('[data-testid="result-counts"]').exists()).toBe(false)
+  } finally { delete fixture.rows[0].forecasts }
 })

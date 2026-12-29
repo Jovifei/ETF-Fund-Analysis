@@ -323,3 +323,48 @@ it('keeps a local forecast visible when an older record omits other availability
   expect(wrapper.findAll('.forecast-card')).toHaveLength(5)
   expect(wrapper.text()).toContain('独立区间不足')
 })
+
+it.each([
+  ['available', { p_up: 0, expected_return: 0, sample_count: 80, effective_non_overlapping_neighbor_count: 12 }, '0%', '独立区间 12 个'],
+  ['available', { p_up: 0.54, expected_return: 0.01, sample_count: 80, effective_non_overlapping_neighbor_count: 14 }, '54%', '独立区间 14 个'],
+  ['unavailable', { p_up: null, unavailable_reason: 'insufficient_independent_windows', minimum_effective_windows: 10,
+    effective_non_overlapping_neighbor_count: 7, sample_count: 80 }, '独立区间 7 个', '至少需要 10 个'],
+] as const)('shows the captured 60-day evidence on entry, including gaps (%s)', async (status, value, result, why) => {
+  vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?') ? chart : {
+    ...detail, forecasts: { '60': value, '20': {p_up: 0.99, expected_return: 0.1} },
+    availability: { ...detail.availability, forecasts: { status: 'available', by_horizon: { '60': {status} } } },
+  })
+  const wrapper = await openDetail()
+  const evidence = wrapper.get('[data-testid="quarter-evidence"]')
+  expect(evidence.text()).toContain('60 个交易日')
+  expect(evidence.text()).toContain(result)
+  expect(evidence.text()).toContain(why)
+  expect(evidence.text()).not.toContain('99%')
+})
+
+it('does not reuse a numeric estimate when availability prohibits the horizon', async () => {
+  vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?') ? chart : {
+    ...detail, forecasts: { '60': { p_up: 0.93, expected_return: 0.4 } },
+    availability: { ...detail.availability, forecasts: { status: 'available', by_horizon: { '60': {status: 'unavailable', reason_code: 'history_too_short'} } } },
+  })
+  const wrapper = await openDetail()
+  const evidence = wrapper.get('[data-testid="quarter-evidence"]')
+  expect(evidence.text()).not.toContain('93%')
+  expect(evidence.text()).toContain('可用日线历史不足')
+})
+
+it.each([
+  { generation: 8, instrument: detail.instrument },
+  { generation: undefined, instrument: detail.instrument },
+  { generation: 7, instrument: { ...detail.instrument, ts_code: 'other' } },
+])('does not display prices or sample frequencies for an unrelated pinned response', async (identity) => {
+  vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?') ? chart : {
+    ...detail, ...identity, forecasts: { '60': { p_up: 0.93, expected_return: 0.4 } },
+  })
+  const wrapper = await openDetail(false, '/etf/' + detail.instrument.ts_code + '?generation=7')
+  expect(wrapper.find('[data-testid="detail-result-cards"]').exists()).toBe(false)
+  expect(wrapper.find('[data-testid="quarter-evidence"]').exists()).toBe(false)
+  expect(wrapper.get('[role="alert"]').text()).toContain('不匹配')
+  expect(wrapper.find('[data-testid="read-latest-generation"]').exists()).toBe(true)
+  expect(vi.mocked(api).mock.calls.some(([url]) => String(url).includes('/chart?'))).toBe(false)
+})
