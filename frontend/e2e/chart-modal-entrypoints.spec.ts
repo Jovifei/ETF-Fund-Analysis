@@ -14,6 +14,8 @@ async function openFromCompactChart(page: Page, chart: Locator, label: string, i
   await expect(dialog).toBeVisible()
   await expect(dialog).toHaveAttribute('role', 'dialog')
   await expect(page.locator('body')).toHaveClass(/modal-scroll-lock/)
+  // The dialog is visible before ResizeObserver updates the canvas.
+  await expect.poll(() => paneHeight(chart)).toBeGreaterThan(Math.max(compact + 40, 360))
   const expanded = await paneHeight(chart)
   await info.attach(label + '-pane-heights', {
     body: JSON.stringify({ compact_main_pane_px: compact, expanded_main_pane_px: expanded }),
