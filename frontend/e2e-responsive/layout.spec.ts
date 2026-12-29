@@ -164,6 +164,97 @@ test('enlarged holdings file pickers fit their form at the rail transition', asy
   await expect(inputs.first()).toBeFocused()
 })
 
+test('watchlist actions, quotes and missing data fit before any horizontal scroll', async ({ page }) => {
+  const item = {
+    id: 1, ts_code: 'DEMO.A', name: '测试基金', kind: 'ETF', theme: '技术', enabled: true,
+    watched: true, held: false, quote: { price: 1.234, change_ratio: -0.012, status: 'stale', source_time: '2026-12-29T05:25:00Z' },
+  }
+  const other = {
+    ...item, id: 2, ts_code: 'DEMO.B', name: '示例长名称制造与半导体产业链指数联接基金（场内）',
+    theme: '新能源与新一代信息技术产业', unpriced_reason: 'not_published_in_bundle',
+    quote: { price: null, change_ratio: null, status: 'missing' },
+  }
+  const items = [item, other]
+  await page.route('**/api/workspace/watchlist', route => route.fulfill({ json: { items } }))
+  let resume!: () => void
+  const held = new Promise<void>(resolve => { resume = resolve })
+  let attempts = 0
+  await page.route('**/api/watchlist/entries/*', async route => {
+    attempts++
+    expect(route.request().method()).toBe('DELETE')
+    expect(new URL(route.request().url()).pathname).toBe('/api/watchlist/entries/' + items[0].id)
+    if (items.length === 2) await held
+    items.shift()
+    return route.fulfill({ json: { ok: true } })
+  })
+  await page.goto('/watchlist')
+  const table = page.getByRole('table')
+  const rows = table.locator('tbody tr')
+  await expect(rows).toHaveCount(2)
+  await expect(rows.first()).toContainText('1.234')
+  await expect(rows.first()).toContainText('历史数据')
+  await expect(rows.first()).toContainText('13:25')
+  await expect(rows.last()).toContainText('本批次未覆盖')
+  await expect(rows.last()).not.toContainText('尚无记录')
+  await expect(rows.last()).toContainText(other.name)
+  await expect(rows.first().getByRole('link', { name: '录入持仓' })).toHaveAttribute('href', '/holdings?code=DEMO.A')
+  for (const width of [320, 390, 680, 681, 984, 985, 1050, 1051, 1140, 1141, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await noPageOverflow(page)
+    await expect.poll(() => table.evaluate(el => {
+      const parent = el.parentElement!
+      const edge = parent.getBoundingClientRect()
+      const errors = [parent.scrollLeft, parent.scrollWidth - parent.clientWidth]
+      for (const row of el.querySelectorAll('tbody tr')) {
+        const [a, b] = Array.from(row.querySelectorAll('.button-row > *'), node => node.getBoundingClientRect())
+        errors.push(edge.left - a.left, b.right - edge.right, a.right - b.left,
+          Math.abs(a.top - b.top), Math.abs(a.height - b.height), 44 - a.height, 44 - b.height)
+      }
+      return Math.max(...errors)
+    }), { message: String(width) }).toBeLessThanOrEqual(1)
+  }
+  await expect(table.getByRole('columnheader')).toHaveCount(6)
+  await page.setViewportSize({ width: 320, height: 900 })
+  const entry = rows.first().getByRole('link', { name: '录入持仓' })
+  const cancel = rows.first().getByRole('button', { name: '取消自选' })
+  await entry.focus()
+  await page.keyboard.press('Tab')
+  await expect(cancel).toBeFocused()
+  const confirmation = page.waitForEvent('dialog').then(async dialog => {
+    const message = dialog.message()
+    await dialog.dismiss()
+    return message
+  })
+  await page.keyboard.press('Enter')
+  expect(await confirmation).toContain('不会删除持仓')
+  await expect(rows).toHaveCount(2)
+  expect(attempts).toBe(0)
+  await page.keyboard.press('Shift+Tab')
+  await expect(entry).toBeFocused()
+
+  // A confirmed removal can dispose both the trigger and the whole table.
+  for (const remaining of [1, 0]) {
+    await cancel.focus()
+    page.once('dialog', dialog => dialog.accept())
+    await page.keyboard.press('Enter')
+    if (remaining) {
+      try {
+        await expect.poll(() => attempts).toBe(1)
+        await expect(cancel).toBeDisabled()
+        await expect(rows.last().getByRole('button', { name: '取消自选' })).toBeDisabled()
+        await expect(entry).toBeEnabled()
+      } finally {
+        resume()
+      }
+    }
+    await expect(rows).toHaveCount(remaining)
+    const next = remaining ? page.getByRole('link', { name: other.name }) : page.getByRole('heading', { name: '我的自选', level: 1 })
+    await expect(next).toBeFocused()
+    expect(attempts).toBe(2 - remaining)
+    if (remaining) await expect(cancel).toBeEnabled()
+  }
+})
+
 test('mobile content uses the full width on the first frame after leaving desktop', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto('/analysis')
