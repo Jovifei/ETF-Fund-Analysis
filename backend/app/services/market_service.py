@@ -839,6 +839,12 @@ class MarketService:
                 "duplicate_records": board_duplicates,
                 "conflict_keys": board_conflicts,
             }
+            if board_type == "market" and len(records) == 1 and records[0].breadth_contract:
+                row = records[0]
+                per_board[board_type].update(
+                    breadth_contract=row.breadth_contract, breadth_source=row.breadth_source,
+                    total_count=row.total_count, quality_hash=stable_hash(row.to_dict()),
+                )
 
         db.flush()
         emit_event(

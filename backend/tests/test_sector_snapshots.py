@@ -577,14 +577,8 @@ def _fake_code_df():
     import pandas as pd
 
     return pd.DataFrame(
-        {"code": ["600000", "000001", "600519", "300750"], "name": ["a", "b", "c", "d"]}
+        {"code": ["600000", "000001", "920001", "300750"], "name": ["a", "b", "c", "d"]}
     )
-
-
-def _tencent_payload(pct: float) -> str:
-    """构造腾讯行情行 payload：第 33 个 ~ 分隔字段(索引 32)为涨跌幅%。"""
-    parts = ["x"] * 32 + [f"{pct}"] + ["y"] * 5
-    return "~".join(parts)
 
 
 def _provider_no_init(fake_ak):
@@ -598,49 +592,309 @@ def _provider_no_init(fake_ak):
     return prov
 
 
-def test_akshare_market_breadth_tencent_parses_quotes():
+# The fixtures are deliberately small. Coverage still has to be exact.
+_BREADTH_DAY = date(2026, 9, 1)
+
+
+def _breadth_provider(codes):
+    from unittest.mock import MagicMock
+
+    import pandas as pd
+
+    api = MagicMock()
+    api.stock_info_a_code_name.return_value = pd.DataFrame({"code": codes})
+    api.stock_zh_a_spot.side_effect = RuntimeError("primary unavailable")
+    return _provider_no_init(api)
+
+
+def _quote_line(symbol, change, *, day="20260901", code=None):
+    parts = ["x"] * 33
+    parts[2] = symbol[2:] if code is None else code
+    parts[30] = day + "144530"
+    parts[32] = str(change)
+    return 'v_' + symbol + '="' + "~".join(parts) + '";'
+
+
+def _install_breadth_transport(monkeypatch, responder):
+    from datetime import datetime
+    from unittest.mock import Mock
+
+    import httpx
+
+    class AsOf(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 9, 1, 14, 50, tzinfo=tz)
+
+    monkeypatch.setattr("app.providers.akshare.datetime", AsOf)
+    fetch = Mock(side_effect=responder)
+    real_client = httpx.Client
+    monkeypatch.setattr(httpx, "Client", lambda **kw: real_client(transport=httpx.MockTransport(fetch), **kw))
+    return fetch
+
+
+def _serve_breadth(monkeypatch, provider, lines, target=_BREADTH_DAY):
+    import httpx
+
+    def respond(request):
+        return httpx.Response(200, content="".join(lines).encode("gbk"))
+
+    fetch = _install_breadth_transport(monkeypatch, respond)
+    return provider.fetch_market_breadth(target), fetch
+
+
+def test_dated_market_scope_maps_beijing_and_excludes_depositary_receipts(monkeypatch):
+    provider = _breadth_provider(["600000", "000001", "920001", "689009"])
+    lines = [_quote_line("sz000001", 0), _quote_line("bj920001", 2), _quote_line("sh600000", -1)]
+    row, fetch = _serve_breadth(monkeypatch, provider, lines)
+    assert row is not None
+    assert fetch.call_count == 1
+    request = fetch.call_args.args[0]
+    assert set(str(request.url).partition("q=")[2].split(",")) == {"sh600000", "sz000001", "bj920001"}
+    assert (row.up_count, row.down_count, row.flat_count, row.total_count) == (1, 1, 1, 3)
+    assert row.pct_change == 0.33
+    assert row.source == "akshare" and row.trade_date == _BREADTH_DAY
+    assert row.breadth_contract == "cn-a-breadth-v2" and row.breadth_source == "tencent"
+
+
+@pytest.mark.parametrize("bad", [
+    "", _quote_line("sh600000", 1), _quote_line("sh920001", 1), _quote_line("sz000002", 1),
+    _quote_line("bj920001", 1, code="920002"), _quote_line("bj920001", 1, day="20260831"),
+    _quote_line("bj920001", 1, day="20260902"), _quote_line("bj920001", 1, day="invalid"),
+    _quote_line("bj920001", 1).replace("144530", "155959"),
+    _quote_line("bj920001", "nan"), _quote_line("bj920001", "Inf"),
+    _quote_line("bj920001", "--"), 'v_bj920001="broken";',
+    _quote_line("bj920001", 1) * 2,
+], ids=["missing", "duplicate", "wrong_market", "unrequested", "wrong_code", "previous_day",
+        "future_day", "bad_time", "later_today", "nan", "inf", "bad_percent", "broken", "repeated_payload"])
+def test_tencent_does_not_publish_unverified_or_incomplete_market(monkeypatch, bad):
+    provider = _breadth_provider(["600000", "000001", "920001"])
+    row, _ = _serve_breadth(monkeypatch, provider, [_quote_line("sh600000", 1), _quote_line("sz000001", -1), bad])
+    assert row is None
+
+
+def test_complete_first_chunk_does_not_hide_failed_last_chunk(monkeypatch):
+    import httpx
+
+    codes = [f"{600000 + i}" for i in range(199)] + ["000001", "920001"]
+
+    def first_then_timeout(request, **kwargs):
+        if request_symbols:
+            raise TimeoutError
+        request_symbols.extend(str(request.url).partition("q=")[2].split(","))
+        return httpx.Response(200, content="".join(_quote_line(sym, 1) for sym in request_symbols).encode("gbk"))
+
+    request_symbols = []
+    fetch = _install_breadth_transport(monkeypatch, first_then_timeout)
+    assert _breadth_provider(codes).fetch_market_breadth(_BREADTH_DAY) is None
+    assert len(request_symbols) == 200
+    assert fetch.call_count == 2
+
+
+@pytest.mark.parametrize("codes", [
+    ["600000", "000001", "920001", "920001"],
+    ["600000", "000001", "sh920001"],
+    ["600000", "000001", "920001", "bad,sz000002"],
+    ["600000", "000001"], [],
+])
+def test_invalid_or_truncated_directory_not_sent_to_quote_endpoint(monkeypatch, codes):
+    record, fetch = _serve_breadth(monkeypatch, _breadth_provider(codes), [_quote_line("sh600000", 1)])
+    assert record is None
+    fetch.assert_not_called()
+
+
+def test_sina_and_tencent_share_stock_scope(monkeypatch):
+    import pandas as pd
+
+    provider = _breadth_provider(["600000", "000001", "920001", "689009"])
+    provider.ak.stock_zh_a_spot.side_effect = None
+    provider.ak.stock_zh_a_spot.return_value = pd.DataFrame({
+        "代码": ["sh600000", "sz000001", "bj920001"], "涨跌幅": [0, 1, -2],
+    })
+    provider.ak.stock_zh_a_spot.return_value["时间戳"] = "2026-09-01 14:45:30"
+    record, fetch = _serve_breadth(monkeypatch, provider, [])
+    assert record is not None and record.total_count == 3 and record.pct_change == -0.33
+    assert (record.up_count, record.down_count, record.flat_count) == (1, 1, 1)
+    assert record.breadth_contract == "cn-a-breadth-v2" and record.breadth_source == "sina"
+    fetch.assert_called_once()
+    provider.ak.stock_zh_a_spot.assert_called_once()
+
+
+@pytest.mark.parametrize(("symbol", "change"), [
+    ("sh600000", 4), ("bj920004", 3), ("bj920001", float("nan")), ("bj920001", float("inf")),
+])
+def test_incomplete_dated_fallback_cannot_replace_failed_batch(monkeypatch, symbol, change):
+    import pandas as pd
+
+    provider = _breadth_provider(["600000", "000001", "920001"])
+    provider.ak.stock_zh_a_spot.side_effect = None
+    provider.ak.stock_zh_a_spot.return_value = pd.DataFrame({
+        "代码": ["sh600000", "sz000001", symbol], "涨跌幅": [-9, -9, change],
+    })
+    provider.ak.stock_zh_a_spot.return_value["时间戳"] = "2026-09-01 14:43:31"
+    record, fetch = _serve_breadth(monkeypatch, provider, [_quote_line("sh600000", 3)])
+    assert record is None
+    fetch.assert_called_once()
+    provider.ak.stock_info_a_code_name.assert_called_once()
+
+
+@pytest.mark.parametrize("stamp", ["14:39:00", "2026-08-31 15:00:00", "2026-09-01 24:00:00", None])
+def test_sina_needs_a_verifiable_day_for_every_row(monkeypatch, stamp):
+    import pandas as pd
+
+    provider = _breadth_provider(["600000", "000001", "920001"])
+    provider.ak.stock_zh_a_spot.side_effect = None
+    provider.ak.stock_zh_a_spot.return_value = pd.DataFrame({
+        "代码": ["sh600000", "sz000001", "bj920001"],
+        "涨跌幅": [1, 2, -1],
+        "时间戳": ["2026-09-01 14:39:00", "2026-09-01 14:39:00", stamp],
+    })
+    record, _ = _serve_breadth(monkeypatch, provider, [])
+    assert record is None
+
+
+@pytest.mark.parametrize("value", ["1_2.3", "123 ", "0x20", "−0.1"])
+def test_non_decimal_percent_is_not_counted_as_an_equity(monkeypatch, value):
+    prov = _breadth_provider(["600000", "000001", "920001"])
+    lines = [_quote_line("sh600000", 1), _quote_line("sz000001", -1), _quote_line("bj920001", value)]
+    record, _ = _serve_breadth(monkeypatch, prov, lines)
+    assert record is None
+
+
+def test_fallback_uses_no_rows_from_a_previously_completed_batch(monkeypatch):
+    import httpx
+    import pandas as pd
+
+    codes = [str(600000 + i) for i in range(199)] + ["000001", "920001"]
+    prov = _breadth_provider(codes)
+    prov.ak.stock_zh_a_spot.side_effect = None
+    prov.ak.stock_zh_a_spot.return_value = pd.DataFrame({
+        "代码": codes, "涨跌幅": -1.0, "时间戳": "2026-09-01 14:40:00",
+    })
+
+    def respond(request):
+        batch = str(request.url).partition("q=")[2].split(",")
+        if len(batch) < 200:
+            return httpx.Response(503)
+        return httpx.Response(200, content="".join(_quote_line(sym, 7) for sym in batch).encode("gbk"))
+
+    fetch = _install_breadth_transport(monkeypatch, respond)
+    result = prov.fetch_market_breadth(_BREADTH_DAY)
+    assert fetch.call_count == 2 and result.breadth_source == "sina"
+    assert result.up_count == 0 and result.down_count == result.total_count == 201
+    assert result.pct_change == -1.0
+
+
+def test_directory_failure_logged_without_upstream_text(monkeypatch, caplog):
+    prov = _breadth_provider([])
+    prov.ak.stock_info_a_code_name.side_effect = OSError("raw-response-marker")
+    result, fetch = _serve_breadth(monkeypatch, prov, [])
+    assert result is None
+    fetch.assert_not_called()
+    assert "raw-response-marker" not in caplog.text
+    for field in ("directory", "OSError", "rows=0", "latency_ms="):
+        assert field in caplog.text
+
+
+def test_zero_market_average_has_a_stable_database_digest(monkeypatch):
+    from dataclasses import replace
+
+    from app.utils.hashing import stable_hash
+
+    prov = _breadth_provider(["600000", "000001", "920001"])
+    row, _ = _serve_breadth(monkeypatch, prov, [
+        _quote_line("sh600000", 0), _quote_line("sz000001", -0.01), _quote_line("bj920001", 0),
+    ])
+    assert row.down_count == 1 and row.pct_change == 0
+    # SQLite returns 0.0 for a stored negative zero.
+    assert stable_hash(row.to_dict()) == stable_hash(replace(row, pct_change=0.0).to_dict())
+
+
+def test_unversioned_board_serialization_unchanged():
+    from dataclasses import asdict
+
+    item = _FakeAllBoardsProvider().fetch_sector_snapshots()[0]
+    original_fields = asdict(item)
+    original_fields.pop("breadth_contract", None)
+    original_fields.pop("breadth_source", None)
+    assert item.to_dict() == original_fields
+
+
+def test_market_refresh_keeps_one_row_and_reports_verified_source(bootstrapped, db_session):
+    from dataclasses import replace
+
+    class Boards(_FakeAllBoardsProvider):
+        upstream = "tencent"
+
+        def fetch_market_breadth(self, trade_date=None):
+            base = super().fetch_market_breadth(trade_date)
+            return replace(base, breadth_contract="cn-a-breadth-v2", breadth_source=self.upstream)
+
+    provider = Boards()
+    service = MarketService(provider, persist_provider_audits=False)
+    query = db_session.query(SectorSnapshot).filter_by(
+        trade_date=date(2026, 8, 31), source="akshare", board_type="market",
+    )
+    hashes = []
+    for source in ("tencent", "sina", "sina"):
+        provider.upstream = source
+        result = service.refresh_sector_snapshots(db_session)
+        assert result["status"] == "succeeded"
+        market = result["boards"]["market"]
+        assert market["total_count"] == 5100
+        assert market["breadth_contract"] == "cn-a-breadth-v2"
+        assert market["breadth_source"] == source
+        assert "breadth_source" not in result["boards"]["industry"]
+        hashes.append(query.one().quality_hash)
+        assert market["quality_hash"] == hashes[-1]
+    assert hashes[0] != hashes[1] == hashes[2]
+
+
+def test_akshare_market_breadth_tencent_parses_quotes(monkeypatch):
     """腾讯回退：批量报价按字段 32(涨跌幅%) 统计 涨/跌/平。"""
-    import io
-    from unittest.mock import MagicMock, patch
+    from unittest.mock import MagicMock
 
     fake_ak = MagicMock()
     fake_ak.stock_info_a_code_name.return_value = _fake_code_df()
     prov = _provider_no_init(fake_ak)
-    body = ";".join(
-        [
-            'v_sh600000="' + _tencent_payload(1.71) + '"',
-            'v_sz000001="' + _tencent_payload(0.00) + '"',
-            'v_sh600519="' + _tencent_payload(-0.50) + '"',
-            'v_sz300750="' + _tencent_payload(3.20) + '"',
-        ]
-    )
-    with patch("urllib.request.urlopen", return_value=io.BytesIO(body.encode("gbk"))):
-        rec = prov._fetch_market_breadth_tencent(date(2026, 9, 1))
+    body = "".join([
+        _quote_line("sh600000", 1.71), _quote_line("sz000001", 0),
+        _quote_line("bj920001", -0.50), _quote_line("sz300750", 3.20),
+    ])
+    rec, _ = _serve_breadth(monkeypatch, prov, [body])
     assert rec is not None
     assert rec.board_type == "market"
     assert rec.sector_name == "全市场"
     assert rec.up_count == 2  # 600000(+1.71), 300750(+3.20)
-    assert rec.down_count == 1  # 600519(-0.50)
+    assert rec.down_count == 1  # 920001(-0.50)
     assert rec.flat_count == 1  # 000001(0.00)
     assert rec.total_count == 4
     assert rec.pct_change is not None
 
 
-def test_akshare_market_breadth_falls_back_to_tencent_when_sina_fails():
-    """sina 主源失败时应回退到腾讯并成功返回真实结构。"""
-    import io
-    from unittest.mock import MagicMock, patch
-
-    fake_ak = MagicMock()
-    fake_ak.stock_zh_a_spot.side_effect = RuntimeError("sina-down")
-    fake_ak.stock_info_a_code_name.return_value = _fake_code_df()
-    prov = _provider_no_init(fake_ak)
-    body = 'v_sh600000="' + _tencent_payload(2.0) + '"'
-    with patch("urllib.request.urlopen", return_value=io.BytesIO(body.encode("gbk"))):
-        rec = prov.fetch_market_breadth(date(2026, 9, 1))
-    assert rec is not None
-    assert rec.up_count == 1
+def test_akshare_market_breadth_prefers_dated_endpoint_and_no_mixing(monkeypatch):
+    prov = _breadth_provider(_fake_code_df()["code"].tolist())
+    symbols = ["sh600000", "sz000001", "bj920001", "sz300750"]
+    rec, _ = _serve_breadth(monkeypatch, prov, [_quote_line(symbol, 2.0) for symbol in symbols])
+    assert rec is not None and rec.up_count == rec.total_count == 4
     assert rec.down_count == 0
+    prov.ak.stock_zh_a_spot.assert_not_called()
+
+
+def test_one_row_out_of_four_must_not_pass(monkeypatch):
+    prov = _breadth_provider(_fake_code_df()["code"].tolist())
+    rec, _ = _serve_breadth(monkeypatch, prov, [_quote_line("sh600000", 2.0)])
+    assert rec is None
+
+
+def test_breadth_scope_does_not_expand_fund_quote_scope():
+    from app.providers.bounded_sdk import _tencent_breadth_http, _tencent_quote_http
+
+    with pytest.raises(ProviderError, match="invalid_quote_scope"):
+        _tencent_quote_http(["bj920001"])
+    for illegal in (["bj920001"] * 201, ["bj600001"], ["sz300001/extra"], ["sh920001"]):
+        with pytest.raises(ProviderError, match="invalid_breadth_scope"):
+            _tencent_breadth_http(illegal, client=None)
 
 
 def test_akshare_market_breadth_returns_none_when_both_fail():

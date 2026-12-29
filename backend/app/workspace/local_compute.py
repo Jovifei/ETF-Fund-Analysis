@@ -55,6 +55,34 @@ def optional_result_available(result: dict) -> bool:
             and type(observed) is int and observed > 0)
 
 
+def _verified_breadth_run(db, task, result: dict, day: date) -> bool:
+    """A pre-contract success (or a row overwritten later) cannot vouch for today's breadth."""
+    from app.providers.types import BREADTH_CONTRACT, SectorRecord
+
+    boards = result.get("boards")
+    proof = boards.get("market") if isinstance(boards, dict) else None
+    if (not isinstance(proof, dict) or proof.get("breadth_contract") != BREADTH_CONTRACT
+            or proof.get("breadth_source") not in ("tencent", "sina")
+            or type(proof.get("inserted")) is not int or proof["inserted"] != 1 or proof.get("error")
+            or type(proof.get("total_count")) is not int or proof["total_count"] <= 0):
+        return False
+    row = db.scalar(select(SectorSnapshot).where(
+        SectorSnapshot.board_type == "market", SectorSnapshot.sector_name == "全市场",
+        SectorSnapshot.trade_date == day, SectorSnapshot.source == "akshare",
+        SectorSnapshot.fetched_at.between(task.started_at, task.finished_at),
+    ))
+    if (row is None or row.total_count != proof["total_count"]
+            or row.quality_hash != proof.get("quality_hash")):
+        return False
+    record = SectorRecord(
+        sector_name=row.sector_name, trade_date=row.trade_date, source=row.source, board_type=row.board_type,
+        up_count=row.up_count, down_count=row.down_count, flat_count=row.flat_count,
+        total_count=row.total_count, pct_change=row.pct_change,
+        breadth_source=proof["breadth_source"], breadth_contract=BREADTH_CONTRACT,
+    )
+    return row.quality_hash == stable_hash(record.to_dict())
+
+
 def _same_day_optional_refresh(db, settings, task_name: str, now: datetime) -> dict | None:
     """Latest accepted optional refresh finished on the current Shanghai date.
 
@@ -79,6 +107,11 @@ def _same_day_optional_refresh(db, settings, task_name: str, now: datetime) -> d
         try:
             result = _json.loads(row.result_json) if isinstance(row.result_json, str) else dict(row.result_json or {})
         except (TypeError, ValueError):
+            continue
+        if not isinstance(result, dict):
+            continue
+        if (task_name == "refresh_sector_snapshots" and settings.market_provider != "mock"
+                and not _verified_breadth_run(db, row, result, local_now.date())):
             continue
         if not optional_result_available({**result, "task_name": task_name, "status": row.status}):
             continue

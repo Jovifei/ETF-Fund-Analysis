@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import urllib.request
+import re
 from datetime import date, datetime, timedelta
+from time import monotonic
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -16,8 +17,8 @@ from app.market_context.contracts import (
     VerificationStatus,
 )
 from app.providers.base import MarketProvider, ProviderError
-from app.providers.bounded_sdk import BoundedSDK, first
-from app.providers.types import BarRecord, InstrumentRecord, NewsRecord, QuoteRecord, SectorRecord
+from app.providers.bounded_sdk import BoundedSDK, _tencent_breadth_http, first
+from app.providers.types import BREADTH_CONTRACT, BarRecord, InstrumentRecord, NewsRecord, QuoteRecord, SectorRecord
 from app.utils.numbers import finite_or_none
 
 SPOT_FLOW_CONTRACT = "etf-spot-flow-v1"
@@ -676,136 +677,148 @@ class AKShareProvider(MarketProvider):
             is_mock=False,
         )
 
-    def fetch_market_breadth(self, trade_date: date | None = None) -> SectorRecord | None:
-        """获取全市场涨跌家数（宽度），作为指数 ETF 的广度参考。
-
-        主源：AKShare 新浪全A行情（stock_zh_a_spot），按涨跌幅符号统计 涨/跌/平 家数。
-        新浪分页拉取在受限网络下偶发中断，故失败时回退到腾讯 qt.gtimg.cn 批量行情
-        （全A代码表 + 批量报价，逐只解析涨跌幅字段）。两者都不可达时返回 None（优雅降级）。
-
-        Returns:
-            单条 board_type="market" 的 SectorRecord；无数据返回 None。
-        """
-        rec = self._fetch_market_breadth_sina(trade_date)
-        if rec is not None:
-            return rec
-        logger.warning("market breadth: sina source failed, falling back to tencent")
-        return self._fetch_market_breadth_tencent(trade_date)
-
-    def _fetch_market_breadth_sina(self, trade_date: date | None) -> SectorRecord | None:
-        function = getattr(self.ak, "stock_zh_a_spot", None)
-        if function is None:
-            logger.info("market breadth source (stock_zh_a_spot) unavailable")
-            return None
-        try:
-            frame = function()
-        except Exception as exc:
-            logger.warning("market breadth (sina) fetch failed: %s", type(exc).__name__)
-            return None
-        if frame is None or len(frame) == 0:
-            logger.warning("market breadth (sina) returned empty")
-            return None
-        up = int((frame["涨跌幅"] > 0).sum())
-        down = int((frame["涨跌幅"] < 0).sum())
-        flat = int((frame["涨跌幅"] == 0).sum())
-        total = up + down + flat
-        avg_pct = float(frame["涨跌幅"].mean()) if total else None
-        target = trade_date or date.today()
-        logger.info("market breadth (sina): 涨%d 跌%d 平%d", up, down, flat)
-        return SectorRecord(
-            sector_name="全市场",
-            trade_date=target,
-            up_count=up,
-            down_count=down,
-            flat_count=flat,
-            total_count=total,
-            pct_change=round(avg_pct, 2) if avg_pct is not None else None,
-            source=self.name,
-            board_type="market",
-        )
-
     @staticmethod
     def _tencent_symbol(code: str) -> str:
-        """把 A 股代码规范成腾讯行情符号（sh/sz/bj 前缀）。"""
-        code = code.strip()
-        if code.startswith(("sh", "sz", "bj")):
-            return code
-        if code.startswith(("6", "9")):
-            return "sh" + code
-        if code.startswith(("0", "3", "2")):
-            return "sz" + code
-        if code.startswith(("8", "4")):
-            return "bj" + code
-        return code
+        """仅接受 A 股目录的代码，已有市场前缀也必须与代码一致。"""
+        match = re.fullmatch(r"(sh|sz|bj)?([0-9]{6})", code.strip()) if isinstance(code, str) else None
+        if match is None:
+            raise ValueError("invalid_code")
+        prefix, number = match.groups()
+        if number.startswith(("920", "4", "8")):
+            exchange = "bj"
+        elif number.startswith("6"):
+            exchange = "sh"
+        elif number.startswith(("0", "3")):
+            exchange = "sz"
+        else:
+            raise ValueError("unsupported_market")
+        if prefix and prefix != exchange:
+            raise ValueError("wrong_market")
+        return exchange + number
 
-    def _fetch_market_breadth_tencent(self, trade_date: date | None) -> SectorRecord | None:
-        """回退源：腾讯 qt.gtimg.cn 批量行情。
+    @staticmethod
+    def _breadth_change(value: Any) -> float | None:
+        # float() 还接受下划线、前后空格和布尔值，均不是这里的报价格式。
+        if isinstance(value, bool) or (
+            isinstance(value, str) and not re.fullmatch(r"[+-]?[0-9]+(?:[.][0-9]+)?", value)
+        ):
+            return None
+        return finite_or_none(value)
 
-        先取全A代码表（stock_info_a_code_name），再分块批量拉取实时报价，逐只解析
-        涨跌幅字段（腾讯格式第 33 个 ~ 分隔字段，索引 32）统计 涨/跌/平 家数。
-        """
-        try:
-            df = self.ak.stock_info_a_code_name()
-        except Exception as exc:
-            logger.warning("market breadth (tencent) code list failed: %s", type(exc).__name__)
-            return None
-        if df is None or len(df) == 0:
-            logger.warning("market breadth (tencent) code list empty")
-            return None
-        codes = [str(c) for c in df["code"].tolist()]
-        up = down = flat = 0
-        sum_pct = 0.0
-        chunk = 200
-        for i in range(0, len(codes), chunk):
-            syms = [self._tencent_symbol(c) for c in codes[i : i + chunk]]
-            url = "https://qt.gtimg.cn/q=" + ",".join(syms)
-            req = urllib.request.Request(
-                url,
-                headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"},
-            )
-            try:
-                raw = urllib.request.urlopen(req, timeout=15).read().decode("gbk", "ignore")
-            except Exception as exc:
-                logger.warning("market breadth (tencent) batch failed: %s", type(exc).__name__)
-                continue
-            for line in raw.split(";"):
-                line = line.strip()
-                if not line.startswith("v_"):
-                    continue
-                payload = line.split("=", 1)[1].strip().strip('"')
-                if not payload:
-                    continue
-                parts = payload.split("~")
-                if len(parts) <= 32:
-                    continue
-                try:
-                    pct = float(parts[32])
-                except ValueError:
-                    continue
-                if pct > 0:
-                    up += 1
-                elif pct < 0:
-                    down += 1
-                else:
-                    flat += 1
-                sum_pct += pct
-        if up + down + flat == 0:
-            logger.warning("market breadth (tencent) yielded no quotes")
-            return None
-        total = up + down + flat
-        target = trade_date or date.today()
-        logger.info("market breadth (tencent): 涨%d 跌%d 平%d", up, down, flat)
-        return SectorRecord(
-            sector_name="全市场",
-            trade_date=target,
-            up_count=up,
-            down_count=down,
-            flat_count=flat,
-            total_count=total,
-            pct_change=round(sum_pct / total, 2),
-            source=self.name,
-            board_type="market",
+    @staticmethod
+    def _breadth_failure(step: str, started: float, error: Exception) -> None:
+        logger.warning(
+            "market breadth (akshare/%s) failed: %s rows=0 latency_ms=%d",
+            step, type(error).__name__, (monotonic() - started) * 1000,
         )
+
+    def _breadth_universe(self) -> list[str]:
+        frame = self.ak.stock_info_a_code_name()
+        symbols = [self._tencent_symbol(code) for code in frame["code"].tolist()]
+        # 689 是存托凭证，沪深京股票家数不含此类证券。
+        members = [symbol for symbol in symbols if not symbol.startswith("sh689")]
+        if len(symbols) != len(set(symbols)) or {s[:2] for s in members} != {"sh", "sz", "bj"}:
+            raise ValueError("ambiguous_stock_universe")
+        return members
+
+    def _breadth_record(self, day: date, source: str, changes: list[float]) -> SectorRecord:
+        up = sum(value > 0 for value in changes)
+        down = sum(value < 0 for value in changes)
+        total = len(changes)
+        average = finite_or_none(sum(changes) / total)
+        if average is None:
+            raise ValueError("invalid_average")
+        return SectorRecord(
+            sector_name="全市场", trade_date=day, up_count=up, down_count=down, flat_count=total - up - down,
+            total_count=total, pct_change=round(average, 2) or 0.0, source=self.name, board_type="market",
+            breadth_contract=BREADTH_CONTRACT, breadth_source=source,
+        )
+
+    def fetch_market_breadth(self, trade_date: date | None = None) -> SectorRecord | None:
+        """同一份沪深京目录，只使用单一上游的完整报价，无法确认时留空。"""
+        day = trade_date or datetime.now(self.tz).date()
+        started = monotonic()
+        try:
+            members = self._breadth_universe()
+        except Exception as exc:
+            self._breadth_failure("directory", started, exc)
+            return None
+        record = self._fetch_market_breadth_tencent(day, members)
+        if record is not None:
+            return record
+        started = monotonic()
+        try:
+            return self._fetch_market_breadth_sina(day, members)
+        except Exception as exc:
+            self._breadth_failure("sina", started, exc)
+            return None
+
+    def _fetch_market_breadth_sina(self, day: date, members: list[str]) -> SectorRecord:
+        # 时分秒不能证明交易日，尤其不能给昨天的整表补上今天的日期。
+        frame = self.ak.stock_zh_a_spot()
+        changes = {}
+        observed = datetime.now(self.tz)
+        for code, value, stamp in zip(frame["代码"], frame["涨跌幅"], frame["时间戳"], strict=True):
+            symbol = self._tencent_symbol(code)
+            if symbol.startswith("sh689"):
+                continue
+            pct = self._breadth_change(value)
+            asof = datetime.strptime(str(stamp), "%Y-%m-%d %H:%M:%S").replace(tzinfo=self.tz)
+            if symbol in changes or pct is None or asof.date() != day or asof > observed:
+                raise ValueError("invalid_market_row")
+            changes[symbol] = pct
+        if changes.keys() != set(members):
+            raise ValueError("incomplete_sina_market")
+        return self._breadth_record(day, "sina", list(changes.values()))
+
+    def _breadth_batch(self, raw: str, requested: list[str], day: date) -> list[float]:
+        missing = set(requested)
+        changes = []
+        observed = datetime.now(self.tz)
+        for row in raw.split(";"):
+            if not row.strip():
+                continue
+            match = re.fullmatch(r'v_((?:sh|sz|bj)[0-9]{6})="([^"]+)"', row.strip())
+            if match is None or match[1] not in missing:
+                raise ValueError("unexpected_market_row")
+            symbol = match[1]
+            missing.remove(symbol)
+            fields = match[2].split("~")
+            if len(fields) < 33 or fields[2] != symbol[2:] or not re.fullmatch("[0-9]{14}", fields[30]):
+                raise ValueError("invalid_market_row")
+            asof = datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(tzinfo=self.tz)
+            pct = self._breadth_change(fields[32])
+            if pct is None or asof.date() != day or asof > observed:
+                raise ValueError("unverified_market_quote")
+            changes.append(pct)
+        if missing:
+            raise ValueError("incomplete_market_batch")
+        return changes
+
+    def _fetch_market_breadth_tencent(
+        self, trade_date: date | None, members: list[str] | None = None,
+    ) -> SectorRecord | None:
+        """腾讯批量行情，核对每批的代码、内码、日期、涨跌幅，不拼接残批。"""
+        import httpx
+
+        day = trade_date or datetime.now(self.tz).date()
+        started = monotonic()
+        try:
+            if members is None:
+                members = self._breadth_universe()
+            deadline = monotonic() + 60.0
+            changes = []
+            with httpx.Client(follow_redirects=False) as client:
+                for start in range(0, len(members), 200):
+                    batch = members[start : start + 200]
+                    raw = _tencent_breadth_http(batch, client=client)
+                    if monotonic() >= deadline:
+                        raise TimeoutError
+                    changes.extend(self._breadth_batch(raw, batch, day))
+            return self._breadth_record(day, "tencent", changes)
+        except Exception as exc:
+            self._breadth_failure("tencent", started, exc)
+            return None
 
     def fetch_news(self, since_hours: int = 24) -> list[NewsRecord]:
         now = datetime.now(self.tz)
