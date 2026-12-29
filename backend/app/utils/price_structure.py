@@ -1,8 +1,10 @@
 """Deterministic, price-only daily pivots and box research."""
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 from datetime import date, datetime
 from math import isfinite
+from operator import itemgetter
 from statistics import median
 from typing import Any
 
@@ -111,6 +113,14 @@ def _pivots(rows: list[dict[str, Any]], instrument: str, basis_id: str, window: 
     return sorted(output, key=lambda item: (item["confirmed_index"], item["side"], item["origin_at"]))
 
 
+def _known_pivots(pivots: list[dict[str, Any]], minimum: int, end: int) -> list[dict[str, Any]]:
+    # _pivots sorts by confirmation. Every origin has the same confirmation
+    # lag, so origins are sorted too. Both boundaries are inclusive.
+    left = bisect_left(pivots, minimum, key=itemgetter("index"))
+    right = bisect_right(pivots, end, key=itemgetter("confirmed_index"))
+    return pivots[left:right]
+
+
 def _clusters(events: list[dict[str, Any]], tolerance: float) -> list[list[dict[str, Any]]]:
     # _normalize guarantees finite positive Python floats. Scalar medians keep
     # the same arithmetic without allocating a NumPy array at every cutoff.
@@ -124,6 +134,8 @@ def _clusters(events: list[dict[str, Any]], tolerance: float) -> list[list[dict[
 
 
 def _separated(events: list[dict[str, Any]], minimum_gap: int) -> list[dict[str, Any]]:
+    if len(events) < 2:
+        return events.copy()
     chosen: list[dict[str, Any]] = []
     for event in sorted(events, key=lambda item: (item["index"], item["touch_id"])):
         if not chosen or event["index"] - chosen[-1]["index"] >= minimum_gap:
@@ -247,7 +259,7 @@ def _first_confirmed_box(rows: list[dict[str, Any]], pivots: list[dict[str, Any]
             continue
         tolerance = atr * float(settings["atr_tolerance_multiple"])
         minimum = max(start_window, cursor, end - int(settings["candidate_window"]) + 1)
-        known = [p for p in pivots if p["confirmed_index"] <= end and p["index"] >= minimum]
+        known = _known_pivots(pivots, minimum, end)
         # At a fixed end, a moving window can retain the exact same confirmed pivots.
         previous = misses.get(end)
         if previous is not None and previous[0] == known:
@@ -407,7 +419,7 @@ def build_price_structures(
         end = len(rows) - 1
         tolerance = float(atrs[end] or 0) * float(settings["atr_tolerance_multiple"])
         minimum = max(start_window, cursor, end - int(settings["candidate_window"]) + 1)
-        known = [p for p in pivots if p["confirmed_index"] <= end and p["index"] >= minimum]
+        known = _known_pivots(pivots, minimum, end)
         highs = [_separated(group, int(settings["minimum_touch_gap"])) for group in _clusters([p for p in known if p["side"] == "high"], tolerance)]
         lows = [_separated(group, int(settings["minimum_touch_gap"])) for group in _clusters([p for p in known if p["side"] == "low"], tolerance)]
         pairs = [(upper, lower) for upper in highs for lower in lows if len(upper) >= 2 and len(lower) >= 2]

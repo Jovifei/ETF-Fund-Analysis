@@ -361,3 +361,35 @@ def test_moving_window_reuses_unchanged_unconfirmed_pivots(monkeypatch):
     assert build_price_structures(frame, instrument="test", price_basis_id="none") == expected
     # An end without new confirmed pivots must not redo both sides at every later cutoff.
     assert len(calls) <= 4 * len(frame)
+
+
+def test_confirmed_window_matches_full_filter_including_ties_and_empty_ranges():
+    from app.utils import price_structure as structure
+
+    # A high and a low can share a confirmation date. Both must survive a cut.
+    for lag in (1, 2, 5):
+        pivots = [{"index": i, "confirmed_index": i + lag, "side": side}
+                  for i in (1, 3, 6, 9, 12) for side in ("high", "low")]
+        for count in range(len(pivots) + 1):
+            prefix = pivots[:count]
+            for minimum in range(15):
+                for end in range(19):
+                    expected = [p for p in prefix if p["confirmed_index"] <= end and p["index"] >= minimum]
+                    found = structure._known_pivots(prefix, minimum, end)
+                    assert found == expected
+                    assert all(a is b for a, b in zip(found, expected, strict=True))
+
+
+def test_pivot_origins_and_confirmations_stay_sorted_after_plateaus():
+    from app.utils import price_structure as structure
+
+    frame = _box_bars()
+    rows, error = structure._normalize(frame)
+    assert not error
+    hashes = structure._prefix_hashes(rows, None)
+    for lag in (1, 2, 3, 5):
+        pivots = structure._pivots(rows, "sample", "none", lag, hashes)
+        assert pivots
+        for key in ("index", "confirmed_index"):
+            assert [v[key] for v in pivots] == sorted(v[key] for v in pivots)
+        assert all(v["index"] + lag == v["confirmed_index"] for v in pivots)
