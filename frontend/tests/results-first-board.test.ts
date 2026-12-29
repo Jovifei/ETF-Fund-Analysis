@@ -53,6 +53,35 @@ describe('results-first presentation uses the existing captured board', () => {
     }
   })
 
+  it('identifies funds sharing a display name without duplicating the warning', () => {
+    const original = fixture.rows
+    try {
+      const pair = original.slice(0, 2).map((row, i) => ({
+        ...row, name: '同名基金', grade: '减仓',
+        returns: { today: i ? -0.02 : 0.03, unit: 'decimal_ratio', basis: 'confirmed_daily_close',
+          as_of_date: '2026-11-27', target_trade_date: '2026-11-27' },
+      }))
+      fixture.rows = pair
+      const item = board()
+      const preview = item.get('.focus-preview').text()
+      expect(preview.match(/同名基金/g)).toHaveLength(1)
+      expect(preview.match(/减仓/g)).toHaveLength(1)
+      const bars = item.findAll('[data-move] title')
+      expect(bars).toHaveLength(2)
+      for (const [i, bar] of bars.entries()) {
+        const code = String(original[i].ts_code)
+        expect(preview).toContain(code.split('.')[0])
+        expect(bar.text()).toContain(code)
+      }
+      const stem = String(original[0].ts_code).split('.')[0]
+      fixture.rows = pair.map((row, i) => ({ ...row, ts_code: stem + (i ? '.SZ' : '.SH') }))
+      const sameDigits = board().get('.focus-preview').text()
+      expect(sameDigits).toContain(stem + '.SH / ' + stem + '.SZ')
+    } finally {
+      fixture.rows = original
+    }
+  })
+
   it('prints the common close date and unavailable sector once and restores per-row dates on change', () => {
     const before = fixture.rows
     try {

@@ -116,6 +116,24 @@ const filteredRows = computed(() => {
 const focusRows = computed(() => horizonMismatch.value ? [] : filteredRows.value
   .filter(row => ['可加仓', '减仓'].includes(String(row.grade))))
 
+const sharedFocusName = computed(() => {
+  const [first, next] = focusRows.value
+  return !!next && first.name === next.name
+})
+
+const focusPreview = computed(() => {
+  const [first, next] = focusRows.value
+  if (!first) return ''
+  if (sharedFocusName.value) {
+    const full = [first, next].map(row => String(row.ts_code))
+    const short = full.map(code => code.split('.')[0])
+    const codes = short[0] === short[1] ? full : short
+    if (first.grade === next.grade) return first.grade + ' · ' + first.name + ' ' + codes.join(' / ')
+    return first.name + ' · ' + [first, next].map((row, i) => row.grade + ' ' + codes[i]).join(' / ')
+  }
+  return focusRows.value.slice(0, 2).map(row => row.grade + ' · ' + row.name).join('　')
+})
+
 // Repeat row context only when it differs within the visible table.
 const sharedCloseDate = computed(() => {
   const dates = filteredRows.value.map(row => historicalClose(row).date)
@@ -215,7 +233,7 @@ defineExpose({
   <details v-if="!showIframe && focusRows.length" class="result-focus">
     <summary>
       <span class="focus-label"><ScanEye :size="16" aria-hidden="true"/>优先关注 {{ focusRows.length }}</span>
-      <span class="focus-preview">{{ focusRows.slice(0, 2).map(row => row.grade + ' · ' + row.name).join('　') }}</span>
+      <span class="focus-preview" :class="{ paired: sharedFocusName }" :title="focusPreview">{{ focusPreview }}</span>
       <ChevronDown :size="15" aria-hidden="true"/>
     </summary>
     <div class="result-focus-grid">
@@ -430,10 +448,11 @@ defineExpose({
 .result-totals strong { font:600 24px/1.2 var(--stats-font,system-ui); font-variant-numeric:tabular-nums; color:var(--tone) }
 .result-totals :disabled strong { color:inherit }
 .result-focus { border-block:1px solid var(--border); padding-inline:var(--research-inset); background:color-mix(in srgb, var(--accent) 4%, var(--card)) }
-.result-focus summary { display:flex; align-items:center; gap:18px; min-height:42px; cursor:pointer; list-style:none }
+.result-focus summary { display:flex; align-items:center; gap:18px; min-height:44px; cursor:pointer; list-style:none }
 .result-focus summary::-webkit-details-marker { display:none }
 .focus-preview { color:var(--muted); font-size:12px; white-space:nowrap; text-overflow:ellipsis; overflow:hidden; flex:1 }
 .focus-label { display:flex; align-items:center; gap:8px; white-space:nowrap; font-weight:600; font-size:13px; color:var(--accent) }
+.focus-preview.paired { white-space:normal; overflow-wrap:anywhere; font-variant-numeric:tabular-nums }
 .result-focus[open] summary > svg { transform:rotate(180deg) }
 .result-focus-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(410px,100%),1fr)); gap:10px; padding-bottom:14px }
 .result-focus-card { padding:14px 16px; min-width:0; border-radius:8px; border:1px solid var(--border); background:var(--card); overflow-wrap:anywhere }
@@ -442,9 +461,9 @@ defineExpose({
 .focus-heading small, .result-levels, .result-focus-card p { color:var(--muted); font-size:12px; font-weight:400 }
 .result-levels { margin-block:12px; font-variant-numeric:tabular-nums }
 .result-levels strong { display:block; color:var(--text); font-size:14px; margin-top:4px }
-.board-heading { align-items:center; flex-wrap:wrap; padding:12px var(--research-inset); gap:10px 20px; border-bottom:1px solid var(--border) }
+.board-heading { align-items:center; flex-wrap:wrap; padding:8px var(--research-inset); gap:10px 20px; border-bottom:1px solid var(--border) }
+.mode-button, .legacy-mode { min-height:44px }
 .board-heading h2 { font-size:16px; margin:0 }
-.mode-button { min-height:36px }
 .mode-button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent) }
 .legacy-mode { color:var(--muted); font-size:12px }
 .board-filter-controls { flex:1 1 530px; min-width:0 }
@@ -454,7 +473,7 @@ defineExpose({
 .clear-board { font-size:12px }
 .board-search { margin-left:auto; min-width:0 }
 .board-search:focus-within { outline:2px solid var(--accent); outline-offset:2px }
-.board-horizon select, .fav-toggle-btn, .board-search { min-height:36px; font-size:12px }
+.board-horizon select, .fav-toggle-btn, .board-search { min-height:44px; font-size:12px }
 .decision-table .fav-heading { width:50px; text-align:center }
 .decision-table { table-layout:fixed; min-width:1500px }
 .decision-table caption { caption-side:bottom; color:var(--muted); text-align:left; white-space:normal; font-size:12px; padding:10px 16px }
@@ -484,7 +503,25 @@ defineExpose({
 @media(max-width:680px) { .star-btn { min-width:38px; min-height:42px } }
 .decision-table-wrap:focus-visible { outline-offset:-3px }
 @media(min-width:681px) {
+  .result-intro:has(.moves) {
+    display:grid; grid-template-columns:minmax(259px,42%) minmax(0,1fr);
+    align-items:center; container:distribution / inline-size;
+  }
+  .result-stamp { grid-column:1 / -1 }
+  .moves + .result-totals { padding-block:12px }
+  .moves + .result-totals button { min-height:70px; padding:6px 3px }
+  .moves + .result-totals button > span:first-child { flex-direction:column; justify-content:center }
+  @container distribution (max-width:900px) {
+    .moves + .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px }
+    .moves + .result-totals button { min-height:44px; padding:5px 6px }
+    .moves + .result-totals button > span:first-child { flex-direction:row; justify-content:space-between }
+  }
+}
+@media(min-width:681px) {
   .phone-summary { display:none }
+}
+@media(min-width:1141px) {
+  .decision-table.compact td { padding-block:7px }
 }
 @media(min-width:681px) and (max-width:1140px) {
   .result-totals button { font-size:12px; padding:10px 7px }
@@ -500,20 +537,33 @@ defineExpose({
   .result-totals { grid-template-columns:repeat(3,minmax(0,1fr)); padding-block:9px; gap:6px }
   .result-totals button { font-size:12px; padding:6px 8px; min-height:44px }
   .result-totals strong { font-size:18px }
-  .result-focus summary { min-height:44px; gap:10px }
+  .result-focus summary { gap:10px }
+  .result-focus summary:has(.paired) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto; gap:0 5px; padding-block:3px; line-height:1.4;
+  }
+  .result-focus summary:has(.paired) > svg { grid-column:2; grid-row:1/3 }
   .result-focus-card { padding:12px }
   .result-levels { display:grid; grid-template-columns:1fr 1fr; gap:8px }
   .result-levels span:first-child { grid-column:1/-1 }
   .result-levels strong { font-size:13px }
+  .original-board:has(> .result-focus:not([open]) + .board-heading .board-filter-controls:not(.detailed)) {
+    display:grid; grid-template-columns:minmax(0,1fr) auto;
+    > * { grid-column:1/-1; min-width:0 }
+    > .result-focus { grid-column:1 }
+    > .board-heading {
+      grid-column:2; padding:1px 5px;
+      .actions { align-self:stretch; align-items:stretch }
+      h2 { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
+    }
+  }
   .board-heading { gap:6px; padding-block:6px; border-bottom:0 }
   .board-heading h2 { font-size:14px }
-  .mode-button { min-height:44px }
   .legacy-mode:not(.returning), .native-decision-wrapper:not(.detailed) { display:none }
   .board-filter-controls:not(.detailed) { display:none }
   .board-heading .actions { margin:0 0 0 auto }
   .board-search { margin-left:0; flex:1; min-width:100px }
   .board-search input { min-width:0; width:100% }
-  .board-horizon select, .board-search, .fav-toggle-btn, .grade-pill { min-height:44px }
+  .grade-pill { min-height:44px }
 }
 @media(max-width:360px) {
   .result-totals button { font-size:11px; padding:7px 5px }

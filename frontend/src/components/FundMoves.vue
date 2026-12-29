@@ -21,7 +21,9 @@ const snapshot = computed(() => {
     if ((date && date !== day) || (basis && basis !== data.basis)) return null
     date = day
     basis = data.basis
-    values.push({ name: typeof row.name === 'string' ? row.name : row.ts_code, change })
+    const name = typeof row.name === 'string' && row.name.trim() ? row.name : row.ts_code
+    const duplicate = props.rows.some(other => other !== row && other.name === name)
+    values.push({ name: duplicate ? name + ' ' + row.ts_code : name, change })
   }
   if (!values.length) return null
   values.sort((a, b) => b.change - a.change)
@@ -98,18 +100,18 @@ function inspect(event: PointerEvent) {
 
 <style scoped>
 .moves {
-  display:grid; grid-template-columns:minmax(228px, 31%) minmax(0, 1fr); gap:10px 6%;
-  padding:22px var(--research-inset) 16px; align-items:center;
+  display:grid; grid-template-columns:minmax(128px, 40%) minmax(0, 1fr); gap:5px 12px;
+  padding:12px 0 12px var(--research-inset); align-items:center;
   font-variant-numeric:tabular-nums; color:var(--muted); font-size:12px;
 }
-.move-heading { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline }
+.move-heading { grid-column:1 / -1; display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline }
 .move-heading strong { color:var(--text); font-size:14px; font-weight:600 }
 .missing { color:var(--warn) }
 .tally { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px }
-.tally b { display:block; color:var(--text); font:600 clamp(26px, 2.5vw, 36px)/1.12 var(--stats-font, system-ui); margin-top:3px; letter-spacing:-.03em }
+.tally b { display:block; color:var(--text); font:600 26px/1.12 var(--stats-font, system-ui); margin-top:3px; letter-spacing:-.03em }
 .tally .bull, rect.bull { color:var(--bull) }
 .tally .bear, rect.bear { color:var(--bear) }
-.strip { grid-column:2; grid-row:1 / 3; display:grid; grid-template-columns:1fr auto; gap:12px; align-items:stretch; min-width:0 }
+.strip { grid-column:2; grid-row:2; display:grid; grid-template-columns:1fr auto; gap:8px; align-items:stretch; min-width:0 }
 .bars { position:relative; min-width:0 }
 .bars:focus-within { outline:2px solid var(--accent); outline-offset:3px; border-radius:4px }
 input, .probe { position:absolute; inset:0; width:100%; height:100%; padding:0; margin:0 }
@@ -122,15 +124,20 @@ input::-moz-range-thumb { width:var(--step); height:100%; border:0 }
 .probe span { position:absolute; right:0; top:0; max-width:100%; line-height:1.4; background:var(--bg);
   color:var(--text); padding:3px 6px; border-radius:6px; overflow-wrap:anywhere; font-weight:600 }
 .probe .opposite { inset:auto auto 0 0 }
-svg { display:block; width:100%; height:90px; min-width:0 }
-.extrema { display:flex; flex-direction:column; justify-content:space-between; text-align:right; font-weight:600 }
+svg { display:block; width:100%; height:48px; min-width:0 }
+@container distribution (max-width:900px) {
+  .strip { display:block }
+  .strip .extrema { display:none }
+  .tally { gap:5px }
+  .tally b { font-size:23px }
+}
+.extrema { display:flex; font-size:11px; flex-direction:column; justify-content:space-between; text-align:right; font-weight:600 }
 @media (max-width: 680px) {
-  .moves { grid-template-columns:minmax(0, 44%) minmax(0,1fr); gap:8px 14px; padding-block:14px 9px }
-  .move-heading { grid-column:1 / -1; gap:5px 9px }
+  .moves { grid-template-columns:minmax(0, 44%) minmax(0,1fr); padding:11px var(--research-inset) 4px }
+  .move-heading { gap:5px 9px }
   .tally { gap:4px }
   .tally b { font-size:24px }
-  .strip { grid-row:2; display:block }
-  svg { height:48px }
+  .strip { display:block }
   .extrema { display:none }
 }
 </style>
