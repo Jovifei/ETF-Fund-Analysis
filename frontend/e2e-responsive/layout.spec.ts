@@ -84,8 +84,85 @@ for (const width of [320, 681, 1440, 1920]) {
     }
     await noPageOverflow(page)
   })
+
+  test(`personal center follows the settings header and return link alignment at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 })
+    // Compare the same shell state on both routes. The mock banner loads asynchronously.
+    const openPage = async (path: string) => {
+      await page.goto(path)
+      await expect(page.locator('main > .warning-notice')).toBeVisible()
+      await expect(page.locator('.page-heading .eyebrow')).toHaveCount(0)
+      await page.locator('.workspace').evaluate(async shell => {
+        await Promise.allSettled(shell.getAnimations()
+          .filter(animation => animation.effect?.getComputedTiming().endTime !== Infinity)
+          .map(animation => animation.finished))
+      })
+    }
+    await openPage('/settings')
+    const settings = page.getByRole('heading', { level: 1, name: '设置与连接' })
+    await expect(settings).toBeVisible()
+    await page.evaluate(() => document.fonts.ready.then(() => true))
+    const reference = await settings.boundingBox()
+    if (!reference) throw new Error('settings heading is missing')
+    await openPage('/profile')
+    const title = page.getByRole('heading', { level: 1, name: '个人中心' })
+    await expect(title).toBeVisible()
+    await aligned(page, '.topbar > button:visible, .personal-center, #personal-title, .personal-center > :is(.notice, .personal-layout)', 'left', 4)
+    const back = page.getByRole('link', { name: '返回市场', exact: true })
+    await expect(back).toHaveAttribute('href', '/')
+    const heading = await title.boundingBox()
+    const action = await back.boundingBox()
+    const bounds = await page.locator('.personal-center').boundingBox()
+    if (!heading || !action || !bounds) throw new Error('profile header is missing')
+    for (const key of ['x', 'y', 'height'] as const) {
+      expect(Math.abs(heading[key] - reference[key]), key).toBeLessThanOrEqual(1)
+    }
+    const wrapped = action.y >= heading.y + heading.height
+    const gap = wrapped ? action.x - bounds.x : action.x + action.width - bounds.x - bounds.width
+    expect(Math.abs(gap)).toBeLessThanOrEqual(1)
+    await noPageOverflow(page)
+    await back.focus()
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('result-counts')).toBeVisible()
+  })
 }
 
+
+test('enlarged holdings file pickers fit their form at the rail transition', async ({ page }) => {
+  await page.goto('/holdings')
+  const inputs = page.locator('main input.file-input')
+  await expect(inputs).toHaveCount(2)
+  await inputs.evaluateAll(fields => {
+    for (const input of fields) {
+      if (!(input instanceof HTMLInputElement)) throw new Error('missing file input')
+      input.style.fontSize = parseFloat(getComputedStyle(input).fontSize) * 1.25 + 'px'
+    }
+  })
+  for (const input of await inputs.all()) await expect(input).toBeVisible()
+  for (const width of [320, 680, 681, 850, 851, 1440]) {
+    await page.setViewportSize({ width, height: 900 })
+    await noPageOverflow(page)
+    await expect.poll(() => inputs.evaluateAll(fields => {
+      const form = fields[0].closest('.form-grid')!
+      const grid = form.getBoundingClientRect()
+      const note = form.querySelector('.small-note')!.getBoundingClientRect()
+      const [left, right] = fields.map(field => field.getBoundingClientRect())
+      const errors = fields.flatMap(field => {
+        const box = field.getBoundingClientRect()
+        const cell = field.closest('label')!.getBoundingClientRect()
+        return [Math.abs(box.left - cell.left), Math.abs(box.right - cell.right), box.bottom - note.top]
+      })
+      return Math.max(...errors, Math.abs(grid.left - note.left), Math.abs(grid.right - note.right),
+        Math.abs(left.width - right.width), innerWidth <= 680 ? left.bottom - right.top :
+          Math.max(left.right - right.left, Math.abs(left.top - right.top)))
+    }), { message: String(width) }).toBeLessThanOrEqual(1)
+  }
+  await inputs.first().focus()
+  await page.keyboard.press('Tab')
+  await expect(inputs.last()).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(inputs.first()).toBeFocused()
+})
 
 test('mobile content uses the full width on the first frame after leaving desktop', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })

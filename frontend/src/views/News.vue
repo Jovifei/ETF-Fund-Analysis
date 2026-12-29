@@ -24,7 +24,6 @@ function safeUrl(value: unknown) { try { const u = new URL(String(value)); retur
 <template>
   <div class="page-heading">
     <div>
-      <span class="eyebrow">NEWS & CATALYSTS</span>
       <h1>新闻线索</h1>
       <p>新闻事实、规则分类与模型推断分开保留；抓取时间不能代替首次公开时间。</p>
     </div>
