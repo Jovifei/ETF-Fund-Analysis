@@ -16,7 +16,7 @@ from app.utils.hashing import stable_hash
 
 logger = logging.getLogger(__name__)
 T = TypeVar("T")
-QUOTE_ROUTE_VERSION = "quote-route-v4-scoped-intraday-timeout"
+QUOTE_ROUTE_VERSION = "quote-route-v5-scoped-session-timeout"
 _SAFE_FAILURE_CLASSES = frozenset(
     {
         "CapabilityUnavailable",

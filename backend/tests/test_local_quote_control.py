@@ -209,6 +209,10 @@ def test_closed_partial_proof_and_raw_quality_remain_unchanged(closing_batch):
     ('partial', 1), ('closed', 1), ('unverified', 1), ('wrong_slot', 1), ('elapsed', 1),
     ('full_slot', 2), ('lunch', 1), ('rollover', 1), ('missed_slot', 1), ('auction', 1),
     ('no_backup', 2), ('rollback', 1), ('wrong_date', 1), ('backup_first', 0), ('denied', 0),
+    ('evening', 2), ('settlement', 2), ('evening_denied', 1), ('day_change', 1),
+    ('settlement_late', 1), ('settlement_cutoff', 1), ('evening_repeat', 2),
+    ('evening_other_scope', 1), ('evening_wrong_slot', 1), ('evening_early', 1),
+    ('evening_delayed', 1), ('evening_midnight', 1), ('settlement_near', 2),
 ])
 def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatch, mode, attempts):
     import httpx
@@ -235,6 +239,17 @@ def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatc
         'full_slot': at.replace(hour=13, minute=56), 'lunch': at.replace(hour=11, minute=30),
         'rollover': at.replace(hour=11, minute=30),
     }.get(mode, at)
+    evening = mode.startswith('evening') or mode == 'day_change'
+    if evening:
+        start = at.replace(hour=20, minute=0)
+    if mode.startswith('settlement'):
+        start = at.replace(hour=17, minute=40)
+    if mode in ('settlement_cutoff', 'settlement_late', 'settlement_near'):
+        start = at.replace(hour=17, minute=49, second=46)
+    if mode == 'evening_midnight':
+        start = at.replace(hour=23, minute=59, second=55)
+    quote_stamp = (start.replace(hour=15, minute=0, second=0) if evening or mode.startswith('settlement')
+                   else start - timedelta(minutes=1))
     wall = [start]
 
     class LocalClock(local_compute.datetime):
@@ -252,7 +267,7 @@ def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatc
         codes = CODES
         if mode == 'partial':
             codes = CODES[:1]
-        if mode == 'other_error':
+        if mode in ('other_error', 'evening_denied'):
             return httpx.Response(403)
         if mode == 'late':
             wall[0] = at + timedelta(seconds=120)
@@ -262,9 +277,21 @@ def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatc
             wall[0] = at
         if mode == 'rollback':
             wall[0] = start - timedelta(seconds=1)
-        if mode in ('repeated', 'no_backup') or (len(calls) == 1 and mode != 'partial'):
+        if mode == 'day_change':
+            wall[0] = start + timedelta(days=1)
+        if mode == 'evening_early':
+            wall[0] = start - timedelta(seconds=1)
+        if mode == 'settlement_late':
+            wall[0] = start + timedelta(seconds=14)
+        if mode == 'settlement_cutoff':
+            wall[0] = start + timedelta(seconds=8)
+        if mode == 'settlement_near':
+            wall[0] = start + timedelta(seconds=7)
+        if mode == 'evening_delayed':
+            wall[0] = start + timedelta(seconds=31)
+        if mode in ('repeated', 'no_backup', 'evening_repeat') or (len(calls) == 1 and mode != 'partial'):
             raise httpx.ReadTimeout('synthetic')
-        source_time = start - timedelta(minutes=30 if mode == 'stale' else 1)
+        source_time = start - timedelta(minutes=30) if mode == 'stale' else quote_stamp
         body = '\n'.join(_quote_payload(code, source_time=source_time.strftime('%Y-%m-%d,%H:%M:%S'))
                          for code in codes)
         return httpx.Response(200, content=body.encode('gb18030'))
@@ -283,17 +310,34 @@ def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatc
     slot = {'manual': None, 'wrong_slot': '2026-10-16 17:40', 'elapsed': '2026-10-16 14:20',
             'full_slot': '2026-10-16 13:55', 'missed_slot': '2026-10-16 14:45', 'wrong_date': '2026-10-15 14:30',
             'closed': None, 'lunch': None, 'rollover': None, 'auction': None}.get(mode, '2026-10-16 14:30')
-    codes = CODES[:1] if mode == 'other_scope' else CODES
+    if evening and mode != 'evening_wrong_slot':
+        slot = None
+    if mode.startswith('settlement'):
+        slot = '2026-10-16 17:40'
+    codes = CODES[:1] if mode in ('other_scope', 'evening_other_scope') else CODES
 
     def run():
         return local_compute.compute_local(settings, codes, private_research=True, settlement_slot_id=slot,
-                                           closed_session_research=slot is not None)
+                                           closed_session_research=evening or slot is not None)
 
     with client:
         if mode == 'denied':
             with pytest.raises(ValueError, match='provider acquisition'):
                 local_compute.compute_local(settings, codes, private_research=True, admission={'status': 'DENIED'})
             assert not calls
+            return
+        if mode in ('settlement_late', 'settlement_cutoff'):
+            # The fallback fixture predates the close and is ineligible.
+            with pytest.raises(task_service.TaskExecutionError):
+                run()
+            assert len(calls) == 1
+            with Session(engine) as db:
+                assert not db.scalar(select(QuoteSnapshot.id))
+                failed = db.scalars(select(TaskRun)).one()
+                assert failed.status == 'failed'
+                rows = db.scalars(select(ProviderAudit).where(ProviderAudit.run_id == failed.run_id,
+                                   ProviderAudit.provider == 'sina')).all()
+                assert [r.reason for r in rows] == ['SINA_QUOTE_TIMEOUT']
             return
         if mode == 'no_backup':
             with pytest.raises(task_service.TaskExecutionError):
@@ -319,13 +363,18 @@ def test_private_full_quote_retry_is_scoped_to_one_batch(real_quotes, monkeypatc
         assert all(a.latency_ms >= 0 for a in audits)
         if attempts == 2:
             assert audits[0].reason == 'SINA_QUOTE_TIMEOUT' and audits[0].record_count == 0
-            assert audits[1].status == ('failed' if mode == 'repeated' else 'ok')
+            expected = 'partial' if mode.startswith('settlement') else 'ok'
+            assert audits[1].status == ('failed' if mode in ('repeated', 'evening_repeat') else expected)
         snapshots = db.scalars(select(QuoteSnapshot)).all()
         if mode in ('recovered', 'manual', 'full_slot'):
             assert len(snapshots) == len(CODES) and all(row.price == 2.10 for row in snapshots)
             assert all(row.quote_time == (start - timedelta(minutes=1)).replace(tzinfo=None) for row in snapshots)
             assert local_compute.quote_control_coverage(result, scope_hash=digest(sorted(CODES)),
                                                         run_id=result['run_id'])['coverage_complete']
+        if mode in ('evening', 'settlement', 'settlement_near'):
+            assert len(snapshots) == len(CODES)
+            assert all(row.quote_time == quote_stamp.replace(tzinfo=None) for row in snapshots)
+            assert not any(row.is_realtime for row in snapshots)
         if mode == 'stale':
             assert not any(row.is_realtime for row in snapshots)
             assert not any(r['task_name'] == 'refresh_signals' for r in results)
