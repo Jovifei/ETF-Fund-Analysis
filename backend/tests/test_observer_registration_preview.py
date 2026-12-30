@@ -31,7 +31,7 @@ def shell(request):
     return executable, native
 
 
-def invoke(root, shell, project="etf-v1-0-16-eeeeeeee"):
+def invoke(root, shell, project="etf-v1-0-16-eeeeeeee", *, api_only=False):
     (root / ".local-live").touch()
     executable, native = shell
     args = [str(SCRIPT), "-Python", sys.executable, "-LocalRoot", str(root), "-ExpectedSourceSha", "a" * 40,
@@ -40,12 +40,16 @@ def invoke(root, shell, project="etf-v1-0-16-eeeeeeee"):
         "-ExpectedObserverSha", "f" * 40, "-RuntimeProject", project]
     if native:
         command = [executable, "-NoProfile", "-NonInteractive", "-File", *args]
+        if api_only:
+            command.append("-ApiOnly")
     else:
         # Linux reports IANA zone names; simulate the Windows timezone object
         # while exercising the real script, argument validation and preview.
         quote = lambda value: "'" + str(value).replace("'", "''") + "'"
         invocation = quote(args[0]) + " " + " ".join(
             args[index] + " " + quote(args[index + 1]) for index in range(1, len(args), 2))
+        if api_only:
+            invocation += " -ApiOnly"
         script = ("function Get-TimeZone { [pscustomobject]@{Id='China Standard Time'; "
                   "BaseUtcOffset=[TimeSpan]::FromHours(8); SupportsDaylightSavingTime=$false} }; & "
                   + invocation)
@@ -69,3 +73,14 @@ def test_preview_rejects_injected_runtime_project(tmp_path, shell):
     result = invoke(tmp_path, shell, "etf-v1-0-16-eeeeeeee;whoami")
     assert result.returncode != 0
     assert "Invalid fixed identity" in result.stderr
+
+
+def test_single_api_observers_require_explicit_preview(tmp_path, shell):
+    for single in (False, True):
+        result = invoke(tmp_path, shell, api_only=single)
+        assert result.returncode == 0
+        preview = json.loads(result.stdout)
+        assert preview["mode"] == "PREVIEW" and len(preview["tasks"]) == 2
+        for task in preview["tasks"]:
+            assert task["enabled"] is False
+            assert ("--api-only" in task["arguments"].split()) == single

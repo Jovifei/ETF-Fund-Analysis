@@ -31,12 +31,21 @@ def inspect(name, projection):
     return result.stdout.decode().strip().split("|")
 
 
-def display_ok(project):
-    for role in ("api", "worker", "scheduler"):
-        fields = inspect(f"{project}-{role}-1", DISPLAY)
+def display_ok(project, *, api_only=False):
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project):
+        return False
+    roles = ("api",) if api_only else ROLES
+    if api_only:
+        initial = running_roles(project)
+        if [role for role, _ in initial] != ["api"]:
+            return False
+    for role in roles:
+        fields = inspect(f"{project}-{role}-1", DISPLAY + ("|{{.Id}}" if api_only else ""))
+        if api_only and (not fields or fields.pop() != initial[0][1]):
+            return False
         if fields[:3] != [role, project, "true"] or sorted(fields[3:]) != ["disabled", "display"]:
             return False
-    return True
+    return not api_only or running_roles(project) == initial
 
 
 def postgres_ok(project, volume):
@@ -115,7 +124,7 @@ def registry_hash(container):
     return fields[0] if len(fields) == 2 and fields[1] == REGISTRY else None
 
 
-def producers_ok(project, phase, plan):
+def producers_ok(project, phase, plan, *, api_only=False):
     """Compare a reviewed plan with all running roles, without exposing their environment."""
     if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", project) or phase not in ("before", "after")
             or not isinstance(plan, dict) or plan.get("status") != "registry_matched"
@@ -133,7 +142,7 @@ def producers_ok(project, phase, plan):
     expected = ["code", "config", "disabled", "display", "enabled", "readonly"]
     initial = running_roles(project)
     checked = {}
-    for role in ROLES:
+    for role in (("api",) if api_only else ROLES):
         name = f"{project}-{role}-1"
         fields = inspect(name, projection)
         if (len(fields) != 10 or fields[:3] != [role, project, "true"]
@@ -160,14 +169,18 @@ def main():
     parser.add_argument("--phase", choices=("before", "after"))
     parser.add_argument("--plan-sha256")
     parser.add_argument("--registry")
+    parser.add_argument("--api-only", action="store_true", help="Require exactly one display API and no background roles")
     args = parser.parse_args()
+    if args.api_only and args.mode == "postgres":
+        parser.error("API topology does not configure PostgreSQL")
     try:
         if args.mode == "producers":
             raw = sys.stdin.buffer.read(4097)
             plan = checked_plan(raw, args.plan_sha256, args.registry)
-            ok = producers_ok(args.project, args.phase, plan)
+            ok = producers_ok(args.project, args.phase, plan, api_only=args.api_only)
         else:
-            ok = display_ok(args.project) if args.mode == "display" else postgres_ok(args.project, args.volume)
+            ok = (display_ok(args.project, api_only=args.api_only) if args.mode == "display"
+                  else postgres_ok(args.project, args.volume))
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, RecursionError, ImportError):
         ok = False
     if not ok:
