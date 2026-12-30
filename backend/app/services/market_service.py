@@ -406,6 +406,7 @@ class MarketService:
                 # Exact duplicates are idempotent; conflicting duplicates are
                 # not silently selected by whichever record happens to be last.
                 batch = self._validated_bar_batch(records, instrument.ts_code, start_date, end_date)
+                first_day = min(day for day, _ in batch)
                 counts = {"inserted": 0, "updated": 0, "unchanged": 0}
                 with db.begin_nested():
                     existing = {
@@ -421,7 +422,10 @@ class MarketService:
                             raise HistoryContractError("legacy_refetch_incomplete_no_partial_unit_upgrade")
                     for key, (item, content_hash) in batch.items():
                         row = existing.get(key)
-                        if row is not None and row.quality_hash == content_hash:
+                        if row is not None and (
+                            row.quality_hash == content_hash
+                            or (item.trade_date == first_day and self._window_lost_previous_close(row, item))
+                        ):
                             counts["unchanged"] += 1
                             continue
                         # A lower-quality Sina fallback may fill a new date, but
@@ -483,9 +487,26 @@ class MarketService:
         from app.services.task_outcome import coverage_outcome
         outcome = coverage_outcome(len(instruments), sum(item["complete"] for item in coverage),
             target_trade_date=end_date.isoformat(), coverage=coverage, **totals)
-        policy = "daily-batch-v1.0.5-audited-target-retry" if retry_history_once is True else "daily-batch-v1.0.3-audit"
+        policy = ("daily-batch-v1.0.6-window-target-retry" if retry_history_once is True
+                  else "daily-batch-v1.0.6-window")
         return {"run_id": run_id, "ingestion_policy": policy, "data_contract": VERSION, **outcome,
                 **_daily_coverage_diagnostics(db, instruments, coverage, end_date)}
+
+    @staticmethod
+    def _window_lost_previous_close(row, item) -> bool:
+        # Tencent derives pre_close from the preceding bar *within* a response.
+        # A shorter window can drop that bar. Keep the entire verified record
+        # only if the missing value alone explains the original source digest.
+        from app.providers.tencent import TencentProvider
+
+        if (item.source != TencentProvider.source or row.source != item.source
+                or item.adjust != "none" or item.pre_close is not None
+                or row.pre_close is None or not math.isfinite(row.pre_close) or row.pre_close <= 0):
+            return False
+        if any(getattr(row, key) != getattr(item, key)
+               for key in ("open", "high", "low", "close", "volume", "amount", "pct_change")):
+            return False
+        return stable_hash({**item.to_dict(), "pre_close": row.pre_close}) == row.quality_hash
 
     @staticmethod
     def _validated_bar_batch(records, ts_code: str, start_date: date, end_date: date) -> dict:

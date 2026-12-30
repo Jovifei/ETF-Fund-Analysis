@@ -137,7 +137,7 @@ def test_one_retry_recovers_missing_target_date_and_keeps_original_partial_audit
     result, _ = run(history_db, fallback)
 
     assert result["status"] == "succeeded" and result["coverage_complete"] is True
-    assert result["ingestion_policy"] == "daily-batch-v1.0.5-audited-target-retry"
+    assert result["ingestion_policy"] == "daily-batch-v1.0.6-window-target-retry"
     assert len(fallback.calls) == 2 and fallback.calls[0] == fallback.calls[1]
     assert result["coverage"][0]["received_through"] == "2026-10-15"
     assert result["coverage"][0]["attempts"] == 2
@@ -519,3 +519,91 @@ def test_parallel_eligibility_exception_is_contained_and_workers_close(history_d
     assert result["completed"] == 1
     assert db.scalar(select(Instrument.ts_code).join(DailyBar)) == "510500.SH"
     assert created and closed == created
+
+
+def _window_day(day, previous):
+    from app.providers.tencent import TencentProvider
+    return BarRecord(ts_code="510300.SH", trade_date=day, open=1.2, high=1.3, low=1.1, close=1.2,
+                     pre_close=previous, source=TencentProvider.source, volume=1000.0, amount=1200.0,
+                     raw_volume=1000.0, raw_amount=1200.0, volume_raw_unit="shares", amount_raw_unit="cny",
+                     source_upstream="tencent", endpoint_version="stock_zh_a_hist_tx:v101")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_shorter_tencent_window_keeps_complete_first_row(history_db, enabled):
+    db = history_db
+    end = date(2026, 10, 15)
+    first = end - timedelta(days=1)
+    adapter = PublicAdapter("tencent")
+    batch = [_window_day(first, 1.19), _window_day(end, 1.2)]
+    adapter.fetch_daily_bars = lambda *args, **kwargs: list(batch)
+    run(db, adapter, enabled=enabled, primary=False)
+    row = db.scalar(select(DailyBar).where(DailyBar.trade_date == first))
+    before = row.quality_hash, row.fetched_at
+    batch[:] = [_window_day(end, 1.2), _window_day(first, None)]
+    result, _ = run(db, adapter, enabled=enabled, primary=False)
+    assert row.pre_close == 1.19
+    assert (row.quality_hash, row.fetched_at) == before
+    assert result["unchanged"] == 2 and not result["updated"] and result["completed"] == 1
+    assert result["ingestion_policy"].startswith("daily-batch-v1.0.6-")
+
+
+@pytest.mark.parametrize("case", [
+    "different_source", "revised_close", "revised_pre_close", "revised_amount", "revised_unit",
+    "bad_digest", "stored_field_changed", "not_first", "no_previous",
+    "adjusted", "bad_previous",
+])
+def test_window_guard_never_splices_or_masks_corrections(history_db, case):
+    db = history_db
+    day = date(2026, 10, 15)
+    adapter = PublicAdapter("tencent")
+    batch = [_window_day(day, 1.19)]
+    if case == "adjusted":
+        batch[0].adjust = "qfq"
+    elif case == "bad_previous":
+        batch[0].pre_close = 0.0
+    adapter.fetch_daily_bars = lambda *args, **kwargs: list(batch)
+    if case != "no_previous":
+        run(db, adapter, primary=False)
+    row = db.scalar(select(DailyBar).where(DailyBar.trade_date == day))
+    current = _window_day(day, None)
+    batch[:] = [current]
+    if case == "adjusted":
+        current.adjust = "qfq"
+    elif case == "different_source":
+        current.source = "akshare:em:v101"
+    elif case == "revised_close":
+        current.close = 1.21
+    elif case == "revised_pre_close":
+        current.pre_close = 1.18
+    elif case == "revised_amount":
+        current.amount = current.raw_amount = 1210.0
+    elif case == "revised_unit":
+        current.volume_raw_unit = "lots"
+    elif case == "bad_digest":
+        row.quality_hash = "b" * 64
+    elif case == "stored_field_changed":
+        row.close = 1.21
+    elif case == "not_first":
+        batch.append(_window_day(day - timedelta(days=1), None))
+    result, _ = run(db, adapter, primary=False)
+    assert not result["failures"]
+    row = db.scalar(select(DailyBar).where(DailyBar.trade_date == day))
+    assert (row.source, row.pre_close, row.close, row.amount) == (
+        current.source, current.pre_close, current.close, current.amount)
+    from app.utils.hashing import stable_hash
+    assert row.quality_hash == stable_hash(current.to_dict())
+
+
+def test_longer_window_can_restore_missing_previous_close(history_db):
+    end = date(2026, 10, 15)
+    adapter = PublicAdapter("tencent")
+    batch = [_window_day(end, None)]
+    adapter.fetch_daily_bars = lambda *args, **kwargs: list(batch)
+    run(history_db, adapter, primary=False)
+    row = history_db.scalar(select(DailyBar).where(DailyBar.trade_date == end))
+    assert row.pre_close is None
+    batch[:] = [_window_day(end - timedelta(days=1), None), _window_day(end, 1.2)]
+    result, _ = run(history_db, adapter, primary=False)
+    assert row.pre_close == 1.2
+    assert (result["inserted"], result["updated"]) == (1, 1)
