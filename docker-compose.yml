@@ -62,7 +62,6 @@ services:
       - ./config:/app/config:ro
       - ./backend:/app/backend:ro
       - ./reports:/app/reports
-      - ./backups:/app/backups
     networks: [backend]
     logging:
       driver: json-file
@@ -104,7 +103,6 @@ services:
       - ./config:/app/config:ro
       - ./backend:/app/backend:ro
       - ./reports:/app/reports
-      - ./backups:/app/backups
     networks: [backend]
     logging:
       driver: json-file

@@ -1,17 +1,6 @@
-# 阿里云 ECS 部署指南
+# 阿里云 ECS 展示端部署指南
 
-## 建议资源
-
-个人使用、30～100 只 ETF/LOF、只存日线和行情快照时：
-
-- 2 vCPU；
-- 4 GiB 内存起步；
-- 40～80 GiB ESSD；
-- Alibaba Cloud Linux 3/4 或 Ubuntu LTS；
-- 固定公网 IP 或域名；
-- 定期快照不是数据库逻辑备份的替代品。
-
-若后续存储全市场分钟线或运行 ML 训练，单独扩容，不要在生产 API 容器里训练。
+正式采用按 [运维清单](../../OPERATIONS.md) 检查同一提交、镜像摘要、主机容量、时钟、身份登记与回退窗口。行情、日线、研究计算及备份仅在本机处理。共享主机只保留当前运行和展示所需状态，不安装备份任务、不创建副本或备用服务。
 
 ## 安全组
 
@@ -49,16 +38,9 @@ sudo bash deploy/aliyun/bootstrap_host.sh
 
 https://www.alibabacloud.com/help/en/ecs/user-guide/install-and-use-docker
 
-## 2. 上传源码
+## 2. 准备制品
 
-```bash
-sudo mkdir -p /opt/china-fund-decision
-sudo chown "$USER":"$USER" /opt/china-fund-decision
-cd /opt/china-fund-decision
-# git clone 私有仓库，或上传解压本交付包
-```
-
-不要把第三方完整 Git 历史放到生产 ECS；`vendor/src` 默认忽略。
+在本机核对已审源码、制品与生产编排。只传输验过的应用镜像及运行必需的非敏感配置，复用现有保密配置。禁止在展示机上构建、补行情或初始化研究库。旧版一键部署和更新脚本已停止执行。
 
 ## 3. 配置
 
@@ -81,28 +63,11 @@ SCHEDULER_ENABLED=false
 会话只存在 Secure HttpOnly SameSite cookie。不要保存或回显明文密码。
 生产环境不得配置 `AUTH_USERNAME`、`AUTH_EMAIL`、`AUTH_PASSWORD_HASH`、`AUTH_SESSION_SECRET` 或旧 Bearer 凭据。
 
-说明：scheduler 进程同时受 Compose 是否启动和 `SCHEDULER_ENABLED` 控制。首次冒烟建议保持 `false`，完成数据核验后改为 `true` 并启动 scheduler service。
+保留既有受监控的服务、调度策略和只读挂载，不随展示端更新切换生产者。
 
-## 4. 构建
+## 4. 验收
 
-```bash
-set -a; source .env; set +a
-POSTGRES_PASSWORD="$POSTGRES_PASSWORD" docker compose config
-sudo bash deploy/aliyun/deploy.sh
-```
-
-部署脚本会：
-
-1. 检查 `.env`；
-2. 调整 reports/backups 的容器写权限；
-3. 构建镜像；
-4. 启动 PostgreSQL/API；
-5. 等待健康检查；
-6. 同步标的和执行 Provider smoke；
-7. 拉取历史数据并初始化；
-8. 启动 scheduler。
-
-若希望先人工审查 Provider，请手动分步执行而不是直接运行完整脚本。
+在本机 Docker 中以独立项目、隔离网络和副本库验证健康、未登录拒绝、登录后的展示范围、重复接收和上一版回退。不得向正式任务或线上站点发送演练数据。
 
 ## 5. 临时私有访问
 
@@ -132,21 +97,9 @@ sudo systemctl reload caddy
 
 使用 Nginx 时必须关闭 `/api/events` 的代理缓冲并把 read timeout 调长，示例已包含。反代必须覆盖客户端传来的 `X-Forwarded-For`，而 Compose/Dockerfile 已禁用 Uvicorn proxy-header trust，登录限流不会接受任意转发链。
 
-## 7. 云盘和备份
+## 7. 备份与恢复
 
-每日：
-
-```bash
-./scripts/backup_postgres.sh
-```
-
-建议：
-
-- 本地保留 30 天；
-- 另传 OSS 私有 Bucket；
-- OSS 使用 RAM 最小权限和服务端加密；
-- 定期在临时 PostgreSQL 恢复；
-- 不把 `.env` 包进备份。
+由本机发起，通过加密连接将数据库导出流直接写入本机受限目录，远端不创建归档、临时导出或校验文件。核对导出退出码、完整性、清单和实际恢复。镜像及回退材料也只保留在本机。核查既有定时器及备份目录，变更示例不会自动停用已安装任务。任何存量处置必须先核实引用及本机可恢复性，单列审批。
 
 ## 8. 日志和监控
 
@@ -155,29 +108,13 @@ Compose 将每个容器日志限制为 20 MiB × 5。至少监控：
 - API health；
 - 容器重启次数；
 - 磁盘空间；
-- PostgreSQL 连接和备份失败；
+- PostgreSQL 连接和本机备份结果；
 - Provider 连续失败；
 - 盘中实时行情数量；
 - scheduler 最近成功任务时间。
 
 可先使用阿里云云监控和简单 HTTP 探针，不必第一天就引入完整 Prometheus/Grafana。
 
-## 9. 更新和回滚
+## 9. 更新和回退
 
-更新：
-
-```bash
-sudo bash deploy/aliyun/update.sh
-```
-
-脚本先备份，再 `git pull --ff-only`、构建并重启。正式更新前还应记录旧 commit 和数据库迁移版本。
-
-回滚代码：
-
-```bash
-git checkout <previous-good-commit>
-docker compose build
-docker compose up -d --remove-orphans
-```
-
-数据库迁移回滚需逐版本审查，不应盲目 `alembic downgrade -1`。
+只在原发布门槛通过且获准的窗口内原位替换目标应用。保留当前数据库卷、认证与用户状态、幂等回执、当前展示及原子切换必需内容。复核健康、认证、同批展示与资源峰值，核查没有新增备份或备用栈。失败时从本机流式送回已验证的旧镜像，按已演练配置恢复并复验。数据库变更单独评审，不自动覆盖、降级或清理。
