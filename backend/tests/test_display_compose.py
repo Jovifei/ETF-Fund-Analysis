@@ -32,7 +32,7 @@ def test_display_overlay_only_tunes_api_and_retains_all_observed_roles(tmp_path)
     for role in services.values():
         role["environment"] = {
             "KEEP_EXISTING": "ok", "SCHEDULER_ENABLED": "false",
-            "WORKSPACE_RESEARCH_SOURCE": "local_bundle", "LOCAL_DISPLAY_V2_CACHE_ENTRIES": "1",
+            "WORKSPACE_RESEARCH_SOURCE": "local_bundle", "LOCAL_DISPLAY_V2_CACHE_ENTRIES": "2",
         }
     services["worker"]["healthcheck"] = {"test": ["CMD", "python", "scripts/workspace_worker_health.py"]}
     rendered = render("compose.display-only.yml", services, tmp_path)
@@ -40,7 +40,8 @@ def test_display_overlay_only_tunes_api_and_retains_all_observed_roles(tmp_path)
     for name, role in rendered.items():
         expected = dict(services[name]["environment"])
         if name == "api":
-            expected.update(MALLOC_TRIM_THRESHOLD_="131072", MALLOC_ARENA_MAX="2")
+            expected.update(MALLOC_TRIM_THRESHOLD_="131072", MALLOC_ARENA_MAX="2",
+                            LOCAL_DISPLAY_V2_CACHE_ENTRIES="1")
         assert role["environment"] == expected
     assert rendered["worker"]["healthcheck"]["test"] == services["worker"]["healthcheck"]["test"]
 
