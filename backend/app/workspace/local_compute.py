@@ -853,8 +853,8 @@ def doctor_check(root: Path | str, database: Path | str, profile: str = "live") 
     }
 
 
-def _intraday_retry_open(settings: Settings, started: datetime, slot_id: str | None,
-                         universe: list[str] | None, requested: list[str]) -> bool:
+def _quote_retry_open(settings: Settings, started: datetime, slot_id: str | None,
+                      universe: list[str] | None, closed_research: bool, requested: list[str]) -> bool:
     """Recheck the actual batch and remaining window after a typed timeout."""
     from app.services.trading_calendar_service import TradingCalendarService
     from app.workspace.local_stability import DEFAULT_DEADLINES
@@ -867,8 +867,21 @@ def _intraday_retry_open(settings: Settings, started: datetime, slot_id: str | N
     if not TradingCalendarService(settings).actionable_day(started.date()):
         return False
     now = datetime.now(settings.timezone)
-    if (now < started or now.date() != started.date()
-            or started.hour < 12 <= now.hour
+    if now < started or now.date() != started.date():
+        return False
+    if closed_research is True and started.hour >= 16:
+        # Keep the same verified session and reserve one full Sina request budget.
+        if (_closed_research_session(started, settings) != started.date()
+                or _closed_research_session(now, settings) != started.date()):
+            return False
+        if now - started > timedelta(seconds=30):
+            return False
+        latest = now + timedelta(seconds=6)
+        if slot_id is None:
+            return latest.date() == started.date()
+        return (_settlement_slot_eligible(slot_id, started, settings)
+                and _settlement_slot_eligible(slot_id, latest, settings))
+    if (started.hour < 12 <= now.hour
             or not session_quote_window_open(started, is_trade_day=True)
             or not session_quote_window_open(now, is_trade_day=True)):
         return False
@@ -1200,7 +1213,7 @@ def compute_local(settings: Settings, universe: list[str] | None = None, *, admi
                     if (task == "refresh_quotes" and private_research is True
                             and settings.market_provider == "public_composite"):
                         kwargs["quote_retry_guard"] = partial(
-                            _intraday_retry_open, settings, started, settlement_slot_id, universe)
+                            _quote_retry_open, settings, started, settlement_slot_id, universe, closed_session_research)
                     if (task == "refresh_quotes" and private_research and closed_session_research
                             and _settlement_slot_eligible(settlement_slot_id, started, settings)
                             and _closed_research_session(started, settings) is not None):
