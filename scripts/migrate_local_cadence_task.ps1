@@ -9,6 +9,12 @@ param(
     [Parameter(Mandatory = $true)][string]$Config,
     [Parameter(Mandatory = $true)][string]$BackupDirectory,
     [string]$BackupReceipt,
+    [switch]$PreserveCadence,
+    [string]$PreviousPython,
+    [string]$PreviousWorkspace,
+    [string]$ReviewedPlan,
+    [string]$PlanSha256,
+    [string]$Registry,
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -42,6 +48,86 @@ function New-CadenceTrigger {
     return $trigger
 }
 
+function Assert-CurrentCadence($Task) {
+    $s = $Task.Settings
+    if ($Task.State -ne 'Ready' -or @($Task.Actions).Count -ne 1 -or @($Task.Triggers).Count -ne 2 -or
+        $Task.Actions[0].CimClass.CimClassName -cne 'MSFT_TaskExecAction' -or
+        $s.Enabled -ne $true -or $s.StartWhenAvailable -ne $true -or $s.Priority -ne 7 -or
+        [string]$s.MultipleInstances -notin @('IgnoreNew', '2') -or $s.ExecutionTimeLimit -cne 'PT20M') {
+        throw 'Expected one idle bounded dual-window controller'
+    }
+    $kinds = @($Task.Triggers | ForEach-Object { $_.CimClass.CimClassName })
+    if ($kinds -cnotcontains 'MSFT_TaskDailyTrigger' -or $kinds -cnotcontains 'MSFT_TaskWeeklyTrigger') {
+        throw 'Expected one daily and one weekly trigger'
+    }
+    foreach ($t in $Task.Triggers) {
+        $daily = $t.CimClass.CimClassName -ceq 'MSFT_TaskDailyTrigger'
+        if ($t.Enabled -ne $true -or $t.EndBoundary -or $t.RandomDelay -or
+            $t.Repetition.Interval -cne 'PT1M' -or $t.Repetition.StopAtDurationEnd -ne $false) {
+            throw 'Trigger repetition or validity changed'
+        }
+        if ($t.StartBoundary -cnotmatch '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00$') {
+            throw 'Expected an explicit Shanghai trigger boundary'
+        }
+        $boundary = [datetime]::ParseExact($t.StartBoundary.Substring(0, 19), 'yyyy-MM-ddTHH:mm:ss', [cultureinfo]::InvariantCulture)
+        if ($boundary.Date -gt (Get-Date).Date) { throw 'Trigger is not active yet' }
+        $start = $boundary.ToString('HH:mm:ss', [cultureinfo]::InvariantCulture)
+        if ($daily) {
+            if ($start -cne '13:50:00' -or $t.DaysInterval -ne 1 -or $t.Repetition.Duration -cne 'PT4H30M') {
+                throw 'Afternoon trigger changed'
+            }
+        } elseif ($start -cne '11:38:00' -or $t.WeeksInterval -ne 1 -or $t.DaysOfWeek -ne 62 -or
+                  $t.Repetition.Duration -cne 'PT20M') { throw 'Midday trigger changed' }
+    }
+}
+
+function Assert-ReviewedCutover {
+    Assert-CleanSource $resolvedTree $ExpectedSha
+    Assert-CleanSource $previousTree $ExpectedPreviousSha
+    if ((Get-FileHash -LiteralPath $resolvedConfig -Algorithm SHA256).Hash -cne $originalConfigHash) {
+        throw 'Live configuration changed'
+    }
+    & $resolvedPython -I -B $checker $planPath $PlanSha256 $registryPath $resolvedRoot $ExpectedSha $ExpectedPreviousSha $previousExe $previousTree
+    if ($LASTEXITCODE -ne 0) { throw 'Reviewed plan, registry or producer pair mismatch' }
+}
+
+function Get-OnlyController {
+    $tasks = @(Get-ScheduledTask -TaskName $TaskName)
+    if ($tasks.Count -ne 1 -or $tasks[0].TaskPath -cne '\' -or $tasks[0].TaskName -cne $TaskName) {
+        throw 'Expected the unique root controller'
+    }
+    Assert-CurrentCadence $tasks[0]
+    return $tasks[0]
+}
+
+function Set-PreservedAction {
+    Assert-ReviewedCutover
+    $before = Get-OnlyController
+    if ((Export-ScheduledTask -TaskName $TaskName -TaskPath '\') -cne $originalXml) {
+        throw 'Controller changed after backup'
+    }
+    Assert-TaskDefinition $before $originalXml $originalXml $previousArguments -Restored
+    try {
+        Set-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $action | Out-Null
+        $candidate = Get-OnlyController
+        Assert-TaskDefinition $candidate (Export-ScheduledTask -TaskName $TaskName -TaskPath '\') $originalXml $arguments
+        Assert-ReviewedCutover
+    } catch {
+        try {
+            $current = Get-OnlyController
+            $xml = Export-ScheduledTask -TaskName $TaskName -TaskPath '\'
+            if ($xml -cne $originalXml) {
+                # Never undo an unrelated edit or change scheduling on recovery.
+                Assert-TaskDefinition $current $xml $originalXml $arguments
+                Set-ScheduledTask -TaskName $TaskName -TaskPath '\' -Action $originalAction | Out-Null
+            }
+            $restored = Get-OnlyController
+            Assert-TaskDefinition $restored (Export-ScheduledTask -TaskName $TaskName -TaskPath '\') $originalXml $previousArguments -Restored
+        } catch { throw 'Rollback unsafe or unverified; retain backup and inspect owned task' }
+        throw 'Cutover rejected; original action verified'
+    }
+}
+
 function Assert-OriginalTriggers($Triggers) {
     $expectedSlots = @('14:20:00', '14:30:00', '14:45:00', '14:50:00', '14:55:00', '15:00:00', '15:15:00', '16:10:00')
     $existingSlots = @($Triggers | ForEach-Object {
@@ -70,14 +156,15 @@ function Settings-WithoutCatchup([string]$XmlText) {
 
 function Assert-TaskDefinition($Candidate, [string]$XmlText, [string]$OriginalXml,
                                [string]$ExpectedArguments, [switch]$Restored) {
-    if (@($Candidate.Actions).Count -ne 1 -or $Candidate.Actions[0].Execute -ne $resolvedPython -or
+    $expectedExe = if ($Restored -and $PreserveCadence) { $previousExe } else { $resolvedPython }
+    if (@($Candidate.Actions).Count -ne 1 -or $Candidate.Actions[0].Execute -ne $expectedExe -or
         $Candidate.Actions[0].Arguments -cne $ExpectedArguments) { throw 'Task action verification failed' }
     $expectedDirectory = if ($Restored) { $originalAction.WorkingDirectory } else { $resolvedTree }
     if ($Candidate.Actions[0].WorkingDirectory -ne $expectedDirectory) { throw 'Task working directory changed' }
     if ((Get-TaskSection $XmlText 'Principals').OuterXml -cne (Get-TaskSection $OriginalXml 'Principals').OuterXml) {
         throw 'Principal preservation verification failed'
     }
-    if ($Restored) {
+    if ($Restored -or $PreserveCadence) {
         foreach ($section in @('Triggers', 'Settings')) {
             if ((Get-TaskSection $XmlText $section).OuterXml -cne (Get-TaskSection $OriginalXml $section).OuterXml) {
                 throw 'Rollback scheduling verification failed'
@@ -120,33 +207,60 @@ $null = Assert-SafePath (Join-Path $resolvedRoot '.local-live')
 $auth = Join-Path $resolvedRoot 'config\producer_auth.json'
 $null = Assert-SafePath $auth
 Assert-CleanSource $resolvedTree $ExpectedSha
-$pythonVersion = (& $resolvedPython -c 'import sys;print("%s.%s" % sys.version_info[:2])').Trim()
+$pythonVersion = (& $resolvedPython -I -B -c 'import sys;print(sys.version_info.major,sys.version_info.minor,sep=chr(46))').Trim()
 if ($LASTEXITCODE -ne 0 -or $pythonVersion -ne '3.12') { throw 'Approved Python 3.12 required' }
 
-$task = Get-ScheduledTask -TaskName $TaskName -TaskPath '\'
-if ($task.State -ne 'Ready' -or @($task.Actions).Count -ne 1 -or @($task.Triggers).Count -ne 8) {
-    throw 'Original owned task must be Ready, idle, with one action and eight triggers'
+if ($PreserveCadence) {
+    if ($PlanSha256 -cnotmatch '^[a-f0-9]{64}$') { throw 'Reviewed plan digest required' }
+    $previousExe = Assert-SafePath $PreviousPython
+    $approvedTree = Assert-SafePath $PreviousWorkspace -Directory
+    $planPath = Assert-SafePath $ReviewedPlan
+    $registryPath = Assert-SafePath $Registry
+    $checker = Assert-SafePath (Join-Path $resolvedTree 'scripts\check_cadence_cutover.py')
+    $originalConfigHash = (Get-FileHash -LiteralPath $resolvedConfig -Algorithm SHA256).Hash
+    $originalXml = Export-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    $task = Get-OnlyController
+} else {
+    if ($PreviousPython -or $PreviousWorkspace -or $ReviewedPlan -or $PlanSha256 -or $Registry) {
+        throw 'Cutover inputs require explicit PreserveCadence'
+    }
+    $previousExe = $resolvedPython
+    $task = Get-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    if ($task.State -ne 'Ready' -or @($task.Actions).Count -ne 1 -or @($task.Triggers).Count -ne 8) {
+        throw 'Original owned task must be Ready, idle, with one action and eight triggers'
+    }
+    if ([string]$task.Settings.MultipleInstances -notin @('IgnoreNew', '2') -or
+        [string]$task.Settings.ExecutionTimeLimit -ne 'PT20M') { throw 'Original bounded scheduling semantics changed' }
+    Assert-OriginalTriggers $task.Triggers
 }
-if ([string]$task.Settings.MultipleInstances -notin @('IgnoreNew', '2') -or
-    [string]$task.Settings.ExecutionTimeLimit -ne 'PT20M') { throw 'Original bounded scheduling semantics changed' }
-Assert-OriginalTriggers $task.Triggers
 $originalAction = $task.Actions[0]
 $previousTree = Assert-SafePath $originalAction.WorkingDirectory -Directory
+if ($PreserveCadence -and $previousTree -ne $approvedTree) { throw 'Unexpected rollback tree' }
 Assert-CleanSource $previousTree $ExpectedPreviousSha
 $previousScript = Assert-SafePath (Join-Path $previousTree 'scripts\run_local_compute.py')
-$previousArguments = '"{0}" run --root "{1}" --profile live --provider public_composite --config "{2}" --expected-sha {3} --private-research --closed-session-research' -f $previousScript, $resolvedRoot, $resolvedConfig, $ExpectedPreviousSha
-if ($originalAction.Execute -ne $resolvedPython -or $originalAction.Arguments -cne $previousArguments) {
+$previousCommand = if ($PreserveCadence) { 'dispatch' } else { 'run' }
+$previousArguments = '"{0}" {4} --root "{1}" --profile live --provider public_composite --config "{2}" --expected-sha {3} --private-research --closed-session-research' -f $previousScript, $resolvedRoot, $resolvedConfig, $ExpectedPreviousSha, $previousCommand
+if ($originalAction.Execute -ne $previousExe -or $originalAction.Arguments -cne $previousArguments) {
     throw 'Original owned action/arguments mismatch; refusing overwrite'
 }
 $arguments = '"{0}" dispatch --root "{1}" --profile live --provider public_composite --config "{2}" --expected-sha {3} --private-research --closed-session-research' -f $script, $resolvedRoot, $resolvedConfig, $ExpectedSha
-$originalXml = Export-ScheduledTask -TaskName $TaskName -TaskPath '\'
-$originalTriggers = $task.Triggers
-$originalSettings = [Microsoft.Management.Infrastructure.CimInstance]::new($task.Settings)
-$settings = [Microsoft.Management.Infrastructure.CimInstance]::new($task.Settings)
-$settings.StartWhenAvailable = $true
 $action = New-ScheduledTaskAction -Execute $resolvedPython -Argument $arguments -WorkingDirectory $resolvedTree
-$trigger = New-CadenceTrigger
+if ($PreserveCadence) {
+    Assert-ReviewedCutover
+    if ((Export-ScheduledTask -TaskName $TaskName -TaskPath '\') -cne $originalXml) { throw 'Preview changed' }
+} else {
+    $originalXml = Export-ScheduledTask -TaskName $TaskName -TaskPath '\'
+    $originalTriggers = $task.Triggers
+    $originalSettings = [Microsoft.Management.Infrastructure.CimInstance]::new($task.Settings)
+    $settings = [Microsoft.Management.Infrastructure.CimInstance]::new($task.Settings)
+    $settings.StartWhenAvailable = $true
+    $trigger = New-CadenceTrigger
+}
 if (-not $Apply) {
+    if ($PreserveCadence) {
+        Write-Output "PREVIEW ONLY: $TaskName; source=$ExpectedSha; both triggers preserved; action only; not started"
+        return
+    }
     Write-Output "PREVIEW ONLY: $TaskName; source=$ExpectedSha; daily13:50 every1min for3h; same principal/canonical data; not started"
     return
 }
@@ -183,6 +297,12 @@ try {
     $hashBytes = [Text.Encoding]::ASCII.GetBytes($xmlHash + "`n")
     $hashStream.Write($hashBytes, 0, $hashBytes.Length); $hashStream.Flush($true)
 } finally { $hashStream.Dispose() }
+
+if ($PreserveCadence) {
+    Set-PreservedAction
+    Write-Output "Updated action only: $TaskName; source=$ExpectedSha; task backup SHA256=$xmlHash; not started manually"
+    return
+}
 
 # Recheck before mutation: a run or another owner's edit invalidates this plan.
 $recheck = Get-ScheduledTask -TaskName $TaskName -TaskPath '\'

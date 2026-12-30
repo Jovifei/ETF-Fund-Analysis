@@ -72,6 +72,20 @@ triggers, preserves its principal and unrelated settings, and restores its
 definition if validation fails. Do not run the legacy and minute controllers
 in parallel. Do not restart/log out the computer or change credentials.
 
+For a controller already using dispatch, require explicit `-PreserveCadence`.
+The old eight-trigger conversion is a separate path. Require one root task,
+one action, Ready, IgnoreNew, start-when-available, priority 7 and a 20-minute
+limit. Verify the Shanghai offset, the weekday 11:38 window (20 minutes)
+and the daily 13:50 window (270 minutes), both repeating every minute.
+Reject duplicate paths, drift, missing review evidence and unregistered
+target or rollback identities. Run each pinned source's strategy digest in
+its own interpreter. Keep all backup and recovery material on the owner's
+local machine. Confirm the plan and the task again after the immutable local
+backup. Update the action only and verify the action, principal, triggers and
+settings. Never overwrite an intervening edit to attempt recovery. See the
+[producer runbook](../BUNDLE_IDENTITY_AND_WEEKEND_RUNBOOK.md) for approval,
+local Docker recovery and deployment gates.
+
 `observe_local_cadence.py before` from 13:50 to 13:55 captures a read-only
 baseline. `after` from 17:50 to 18:30 compares all 14 research tables' exact
 counts, INSERT, UPDATE, DELETE and bytes, database/statistics identity and
