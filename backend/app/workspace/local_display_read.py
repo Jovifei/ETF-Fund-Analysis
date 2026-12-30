@@ -255,7 +255,8 @@ class LocalDisplayStore:
         value = self._load_file(path, expected_id=expected_id, force_disk=True)
         return value["manifest"] if value is not None else None
 
-    def _load_pointer(self, path: Path, *, for_budget: bool = False) -> dict[str, Any] | None:
+    def _load_pointer(self, path: Path, *, for_budget: bool = False,
+                      expected_id: str | None = None) -> dict[str, Any] | None:
         try:
             if path.is_symlink() or path.stat().st_size > 65536:
                 return None
@@ -267,6 +268,10 @@ class LocalDisplayStore:
             if not isinstance(name, str) or not self.FILE_RE.fullmatch(name):
                 return None
             if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{64}", identity):
+                return None
+            # A different ID is enough to rule out the current generation. A match
+            # still needs the complete pointer, content and history checks below.
+            if expected_id is not None and identity != expected_id:
                 return None
             if for_budget:
                 manifest = self._budget_manifest(self.store_dir / name, identity)
@@ -475,14 +480,15 @@ class LocalDisplayStore:
                 return {**bundle, "historical_identity": True}
         return None
 
+    def load_current(self, *, expected_id: str | None = None) -> dict[str, Any] | None:
+        pointer = self._load_pointer(self.latest_link, expected_id=expected_id)
+        if pointer is None:
+            return None
+        return self._load_file(self.store_dir / pointer["bundle_file"], expected_id=pointer["bundle_id"])
+
     def load_bundle(self, generation: str | int | None = None) -> dict[str, Any] | None:
         if generation is None:
-            pointer = self._load_pointer(self.latest_link)
-            if pointer:
-                bundle = self._load_file(self.store_dir / pointer["bundle_file"], expected_id=pointer["bundle_id"])
-                if bundle:
-                    return bundle
-            return None
+            return self.load_current()
         text = str(generation).strip()
         sequence_alias = bool(GEN_SEQ_RE.fullmatch(text))
         hash_alias = type(generation) is not int and bool(GEN_HASH_RE.fullmatch(text))
@@ -521,15 +527,21 @@ class LocalDisplayReader:
         self.store = store
         self.code_sha, self.config_hash = code_sha, config_hash
 
+    def _is_current(self, manifest: dict[str, Any]) -> bool:
+        identity = digest(manifest)
+        if isinstance(self.store, LocalDisplayStore):
+            current = self.store.load_current(expected_id=identity)
+        else:
+            current = self.store.load_bundle(None)
+        return (current is not None and not current.get("historical_identity")
+                and digest(current["manifest"]) == identity)
+
     def load_bundle(self, generation, *, recover: bool = True):
         bundle = self.store.load_bundle(generation)
         if bundle is None and generation is None and recover:
             bundle = self.store.load_previous_bundle()
-        if bundle is not None and generation is not None:
-            current = self.store.load_bundle(None)
-            if (current is None or current.get("historical_identity")
-                    or digest(current["manifest"]) != digest(bundle["manifest"])):
-                bundle = {**bundle, "historical_identity": True}
+        if bundle is not None and generation is not None and not self._is_current(bundle["manifest"]):
+            bundle = {**bundle, "historical_identity": True}
         if bundle is not None and self.code_sha is not None:
             manifest = bundle.get("manifest", {})
             matched = (manifest.get("code_sha") == self.code_sha and manifest.get("config_hash") == self.config_hash
