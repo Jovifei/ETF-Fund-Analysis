@@ -38,7 +38,6 @@ x-app: &app
     OCR_MODE: ${OCR_MODE:-disabled}
     OCR_TRANSIENT_ROOT: /var/lib/china-fund-decision/ocr-transient
     REPORTS_DIR: /app/reports
-    BACKUP_DIR: /app/backups
     WORKSPACE_UI_ENABLED: "true"
     SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
     BALANCED_REFRESH_ENABLED: ${BALANCED_REFRESH_ENABLED:-false}
@@ -53,7 +52,6 @@ x-app: &app
     TZ: Asia/Shanghai
   volumes:
     - reports:/app/reports
-    - backups:/app/backups
   networks: [workspace]
   logging:
     driver: json-file
@@ -118,4 +116,3 @@ networks:
 volumes:
   database:
   reports:
-  backups:

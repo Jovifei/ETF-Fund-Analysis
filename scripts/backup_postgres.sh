@@ -2,16 +2,26 @@
 # Atomic local backup; no retention deletion and no production reconfiguration.
 set -euo pipefail
 umask 077
-ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
 compose=(docker compose)
-backup_dir="${BACKUP_DIR:-$ROOT/backups}"
+# Old cron entries must stop before resolving configuration or creating files.
+if [[ ${1:-} != --local-only || -n "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}${DOCKER_HOST:-}" ]]; then
+  echo "Local Docker only: --local-only --backup-dir /absolute/private/directory required" >&2
+  exit 2
+fi
+shift
+case "${DOCKER_CONTEXT:-}" in
+  ""|default) export DOCKER_CONTEXT=default ;;
+  *) echo "Use the local default Docker context" >&2; exit 2 ;;
+esac
+backup_dir=""
 project_directory=""
 while (($#)); do
   case "$1" in
     --compose-file|--env-file)
       (($# >= 2)) || { echo "missing path argument" >&2; exit 2; }
       [[ -f "$2" ]] || { echo "configuration file missing" >&2; exit 2; }
-      resolved="$(realpath -- "$2")"
+      resolved="$(realpath "$2")"
       if [[ "$1" == --compose-file ]]; then
         compose+=(-f "$resolved")
         [[ -n "$project_directory" ]] || project_directory="$(dirname "$resolved")"
@@ -25,19 +35,28 @@ while (($#)); do
       fi
       compose+=(-p "$2"); shift 2 ;;
     --backup-dir)
-      if (($# < 2)) || [[ -z "$2" ]]; then
+      if (($# < 2)) || [[ -n "$backup_dir" || "$2" != /* ]]; then
         echo "missing backup directory" >&2; exit 2
       fi
-      backup_dir="$(realpath -m -- "$2")"; shift 2 ;;
-    *) echo "usage: backup_postgres.sh [--compose-file FILE] [--project-name NAME] [--env-file FILE] [--backup-dir DIR]" >&2; exit 2 ;;
+      backup_dir="$2"; shift 2 ;;
+    *) echo "usage: backup_postgres.sh --local-only --backup-dir /absolute/private/directory [--compose-file FILE] [--project-name NAME] [--env-file FILE]" >&2; exit 2 ;;
   esac
 done
 [[ -z "$project_directory" ]] || compose+=(--project-directory "$project_directory")
 cd "$ROOT"
-[[ ! -L "$backup_dir" ]] || { echo "symlink backup directory rejected" >&2; exit 2; }
-mkdir -p -- "$backup_dir"
-chmod 700 "$backup_dir"
-backup_dir="$(realpath -- "$backup_dir")"
+# Never chmod a pre-existing shared directory. Reject symlinked parents too.
+parent="${backup_dir%/*}"
+if [[ -z "$backup_dir" || "$backup_dir" == */ || "$backup_dir" == "$ROOT" || "$backup_dir" == "$ROOT/"* ||
+      -L "$backup_dir" || "${parent:-/}" != "$(cd -P -- "${parent:-/}" 2>/dev/null && pwd -P)" ]]; then
+  echo "Private absolute backup directory outside the checkout required" >&2; exit 2
+fi
+if [[ ! -e "$backup_dir" ]]; then
+  mkdir -m 700 -- "$backup_dir"
+fi
+if [[ ! -d "$backup_dir" || ! -O "$backup_dir" || "$(stat -c %a "$backup_dir")" != 700 ||
+      "$(cd -P -- "$backup_dir" && pwd -P)" != "$backup_dir" ]]; then
+  echo "Use an owned private directory (0700) without symlinks" >&2; exit 2
+fi
 stamp="$(date +%Y%m%d_%H%M%S)"
 pending="$(mktemp -d "$backup_dir/.pending-${stamp}-XXXXXX")"
 nonce="${pending##*-}"

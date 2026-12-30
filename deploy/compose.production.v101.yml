@@ -39,7 +39,6 @@ services:
       OCR_MODE: disabled
       OCR_TRANSIENT_ROOT: /var/lib/china-fund-decision/ocr-transient
       REPORTS_DIR: /app/reports
-      BACKUP_DIR: /app/backups
       WORKSPACE_UI_ENABLED: "true"
       WORKSPACE_BRIDGE_ENABLED: "false"
       WORKSPACE_DAILY_REVIEW_ENABLED: "false"
@@ -48,7 +47,6 @@ services:
     ports: ["127.0.0.1:8080:8000"]
     volumes:
       - /opt/china-fund-decision/reports:/app/reports
-      - /opt/china-fund-decision/backups:/app/backups
     networks: [backend]
     healthcheck:
       test: [CMD, curl, -fsS, http://127.0.0.1:8000/api/health]
@@ -93,7 +91,6 @@ services:
       OCR_MODE: disabled
       OCR_TRANSIENT_ROOT: /var/lib/china-fund-decision/ocr-transient
       REPORTS_DIR: /app/reports
-      BACKUP_DIR: /app/backups
       WORKSPACE_UI_ENABLED: "true"
       WORKSPACE_BRIDGE_ENABLED: "false"
       WORKSPACE_DAILY_REVIEW_ENABLED: "false"
@@ -101,7 +98,6 @@ services:
     command: [python, -m, app.workspace.worker]
     volumes:
       - /opt/china-fund-decision/reports:/app/reports
-      - /opt/china-fund-decision/backups:/app/backups
     networks: [backend]
     depends_on:
       api: {condition: service_healthy}
