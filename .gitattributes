@@ -2,3 +2,5 @@ THIRD_PARTY_LICENSES/** -whitespace
 evidence/frontend-release.txt -whitespace
 # Shell entrypoints execute under Linux; keep LF even when editing on Windows.
 *.sh text eol=lf
+# Bind the producer registry to identical bytes on Windows and in the image.
+/config/bundle_identity_registry.json text eol=lf
