@@ -688,3 +688,69 @@ def test_fast_still_blocks_between_stage_input_changes(baseline, monkeypatch, st
         local.compute_local_fast(settings, codes, base_manifest=base, code_sha=SHA,
                                  now=now, private_research=True, on_task=mutate)
     assert calls[-1][0] == stage
+
+
+def test_fast_recheck_avoids_rebuilding_daily_objects_and_still_reads_all_inputs(baseline, monkeypatch):
+    import types
+    from sqlalchemy import event
+
+    settings, codes, now, engine = baseline
+    cache = {}
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now, _history_cache=cache)
+    reads = []
+    rebuilt = []
+    original = types.SimpleNamespace
+
+    def observe(**kwargs):
+        if 'trade_date' in kwargs and 'quality_hash' in kwargs:
+            rebuilt.append(kwargs['id'])
+        return original(**kwargs)
+
+    def trace(conn, cursor, statement, params, context, many):
+        if ' from daily_bars ' in ' '.join(statement.lower().split()):
+            reads.append(statement)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(types, 'SimpleNamespace', observe)
+        event.listen(engine.__class__, 'before_cursor_execute', trace)
+        try:
+            local.validate_base_manifest(settings, codes, base, code_sha=SHA, now=now, _history_cache=cache)
+        finally:
+            event.remove(engine.__class__, 'before_cursor_execute', trace)
+    assert len(reads) == 1
+    assert not rebuilt
+    with Session(engine) as db, db.begin():
+        db.scalar(select(DailyBar).where(DailyBar.instrument_id == 3)).quality_hash = 'c' * 64
+    with pytest.raises(ValueError, match='base input identity changed'):
+        local.validate_base_manifest(settings, codes, base, code_sha=SHA, now=now, _history_cache=cache)
+
+
+@pytest.mark.parametrize(('changed', 'reason'), [
+    ('units', 'base input identity changed'),
+    ('task', 'base successful scoped stages required'),
+    ('snapshot', 'base input identity changed'),
+    ('last_day', 'base target history session incomplete'),
+])
+def test_cached_history_does_not_authorize_changed_inputs(baseline, changed, reason):
+    from app.models import UnitCertificationEvidence
+
+    settings, codes, now, engine = baseline
+    cache = {}
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now, _history_cache=cache)
+    assert cache
+    with Session(engine) as db, db.begin():
+        if changed == 'units':
+            db.add(UnitCertificationEvidence(
+                instrument_id=1, trade_date=DAY, adjust='none', daily_bar_quality_hash='d' * 64,
+                primary_source='a', independent_source='b', primary_upstream='a', independent_upstream='b',
+                primary_endpoint_version='v1', independent_endpoint_version='v1', primary_close=1,
+                independent_close=1, primary_input_hash='a' * 64, independent_input_hash='b' * 64,
+            ))
+        elif changed == 'task':
+            db.scalar(select(TaskRun).where(TaskRun.task_name == 'refresh_bars')).status = 'failed'
+        elif changed == 'snapshot':
+            db.scalar(select(IndicatorSnapshot)).technical_score = 99
+        else:
+            db.delete(db.scalar(select(DailyBar).where(DailyBar.instrument_id == 1, DailyBar.trade_date == DAY)))
+    with pytest.raises(ValueError, match=reason):
+        local.validate_base_manifest(settings, codes, base, code_sha=SHA, now=now, _history_cache=cache)

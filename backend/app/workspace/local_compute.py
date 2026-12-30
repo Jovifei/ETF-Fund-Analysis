@@ -1364,42 +1364,44 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
             query = select(DailyBar).where(DailyBar.instrument_id.in_(ids)).order_by(
                 DailyBar.instrument_id, DailyBar.trade_date, DailyBar.id)
             if _db is None:
-                # Owned read-only transaction: keep every column and its SQL type
-                # conversion, without materializing a second ORM identity map.
-                from types import SimpleNamespace
+                # Read and hash every column on each check, even on a cache hit.
                 fields = tuple(DailyBar.__table__.columns)
                 names = tuple(c.name for c in fields)
-                bars = [SimpleNamespace(**dict(zip(names, row, strict=True)))
-                        for row in db.execute(query.with_only_columns(*fields))]
+                rows = db.connection().execute(query.with_only_columns(*fields))
+                records = [dict(zip(names, row, strict=True)) for row in rows]
             else:
                 # A shared transaction may already own pending or loaded rows.
                 bars = db.scalars(query).all()
-            if any(row.trade_date > target for row in bars):
+                records = [columns(row) for row in bars]
+            if any(row["trade_date"] > target for row in records):
                 raise ValueError("base contains unsettled history")
-            inputs["daily_bars"] = stable_hash([vars(row) if _db is None else columns(row) for row in bars])
-            bars_by_instrument = {item.id: [] for item in instruments}
-            for row in bars:
-                bars_by_instrument[row.instrument_id].append(row)
+            inputs["daily_bars"] = stable_hash(records)
             strategy = settings.load_strategy()
-            # Only the derived daily history can be reused. Every check reads all
-            # columns again, including background instruments and old corrections.
+            settled_ids = {row["instrument_id"] for row in records if row["trade_date"] == target}
+            # Share derived history only between independent reads of identical inputs.
+            key = None
             if _history_cache is not None and _db is None:
                 key = (identity, settings.market_provider, target, tuple(target_ids),
                        stable_hash(inputs), stable_hash(strategy))
-                if key not in _history_cache:
-                    _history_cache.clear()
-                    _history_cache[key] = _analyze_base_history(
-                        settings, instruments, target_ids, bars_by_instrument, strategy)
-                inputs["quality"], history_hashes, panel_hashes = _history_cache[key]
-            else:
-                inputs["quality"], history_hashes, panel_hashes = _analyze_base_history(
+            analysis = _history_cache.get(key) if key is not None else None
+            if analysis is None:
+                if _db is None:
+                    from types import SimpleNamespace
+                    bars = (SimpleNamespace(**record) for record in records)
+                bars_by_instrument = {item.id: [] for item in instruments}
+                for row in bars:
+                    bars_by_instrument[row.instrument_id].append(row)
+                analysis = _analyze_base_history(
                     settings, instruments, target_ids, bars_by_instrument, strategy)
+            del records
+            if not settled_ids.issuperset(target_ids):
+                raise ValueError("base target history session incomplete")
+            if key is not None and key not in _history_cache:
+                _history_cache.clear()
+                _history_cache[key] = analysis
+            inputs["quality"], history_hashes, panel_hashes = analysis
             inputs["unit_evidence"] = stable_hash([columns(row) for row in db.scalars(
                 select(UnitCertificationEvidence).order_by(UnitCertificationEvidence.id))])
-            for item in targets:
-                own_bars = bars_by_instrument[item.id]
-                if not own_bars or own_bars[-1].trade_date != target:
-                    raise ValueError("base target history session incomplete")
             tasks = []
             accepted_coverage = None
             for name in (("refresh_bars",) if _bars_only else ("refresh_bars", "refresh_indicators", "refresh_forecasts")):
@@ -1440,9 +1442,6 @@ def _base_state(settings, universe, code_sha, now, *, _bars_only=False, _db=None
                 snapshots = []
                 horizons = formal_forecast_horizons(settings.load_strategy())
                 for item in targets:
-                    own_bars = bars_by_instrument[item.id]
-                    if not own_bars or own_bars[-1].trade_date != target:
-                        raise ValueError("base target history session incomplete")
                     indicator = db.scalar(select(IndicatorSnapshot).where(IndicatorSnapshot.instrument_id == item.id)
                         .order_by(IndicatorSnapshot.as_of_date.desc(), IndicatorSnapshot.generated_at.desc(), IndicatorSnapshot.id.desc()).limit(1))
                     selected = [(indicator, "indicator")]

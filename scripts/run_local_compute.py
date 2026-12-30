@@ -553,6 +553,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         return load_pending_bundle(root, attempt, {**identity, **current_execution}, now=datetime.now(timezone.utc))
 
     def replay(*, attempt, on_receipt, on_diagnostic=None):
+        nonlocal started_slot
         replay_args = copy(args)
         replay_args._on_diagnostic = on_diagnostic
         with phase_diagnostic(replay_args, 'pre_upload_validation'):
@@ -567,6 +568,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         with phase_diagnostic(replay_args, 'transport_receipt'):
             receipt = replay_receipt(args.sync_url, bundle, bundle_path.with_suffix('.receipt.json'))
             on_receipt(manifest, receipt)
+            # A replay can also finish after the next minute wake was discarded.
+            started_slot = attempt['slot_id']
 
     def run_once(**kwargs):
         return dispatch_once(root, identity, calendar=TradingCalendarService(settings),
