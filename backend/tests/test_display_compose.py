@@ -57,3 +57,18 @@ def test_postgres_overlay_retains_data_mount_and_image(tmp_path):
         "postgres", "-c", "shared_buffers=32MB", "-c", "work_mem=2MB",
         "-c", "maintenance_work_mem=32MB", "-c", "autovacuum_work_mem=16MB",
     ]
+
+
+def test_explicit_api_only_removes_background_even_with_scheduled_profile(tmp_path):
+    base = {r: {"image": "fixture:local"} for r in ("api", "db", "worker", "scheduler")}
+    base["scheduler"]["profiles"] = ["scheduled"]
+    base["api"]["environment"] = {"KEEP": "yes"}
+    for profile in ("", "scheduled", "*"):
+        view = render("compose.api-only.yml", base, tmp_path, profile=profile)
+        assert set(view) == {"api", "db"}
+        assert view["api"]["environment"]["KEEP"] == "yes"
+        assert view["api"]["environment"]["SCHEDULER_ENABLED"] == "false"
+        assert view["api"]["environment"]["WORKSPACE_RESEARCH_SOURCE"] == "local_bundle"
+        assert view["db"]["image"] == "fixture:local"
+        assert not any("backup" in key.lower() for key in view["api"]["environment"])
+        assert not view["api"].get("volumes")

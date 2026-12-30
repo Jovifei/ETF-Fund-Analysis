@@ -274,20 +274,27 @@ RUNTIME_SHA = "d" * 40
 RUNTIME_PROJECT = "etf-v1-0-16-dddddddd"
 
 
-def test_runtime_source_and_producer_are_separately_bound(owned, monkeypatch):
+@pytest.mark.parametrize("single", [False, True])
+def test_runtime_source_and_producer_are_separately_bound(owned, monkeypatch, single):
     when = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
     class ModernRunner(Runner):
         def __call__(self, command, **kwargs):
             if command[0] == observer.GIT_SSH and "docker" in command:
                 return SimpleNamespace(returncode=0, stdout=json.dumps(cloud(self.when)), stderr="")
             if command[0] == observer.GIT_SSH:
-                assert command[-2:] == ["-", RUNTIME_PROJECT]
+                expected = ["-", RUNTIME_PROJECT] + (["--api-only"] if single else [])
+                assert command[-len(expected):] == expected
                 assert "org.opencontainers.image.revision" in kwargs["input"]
-                return SimpleNamespace(returncode=0, stdout=json.dumps({**runtime(when), "source_sha": RUNTIME_SHA, "producer_source_sha": SHA, "producer_config_hash": CONFIG}), stderr="")
+                sample = runtime(when)
+                if single:
+                    sample.update(api_only=True, services=sample["services"][:1])
+                return SimpleNamespace(returncode=0, stdout=json.dumps({**sample, "source_sha": RUNTIME_SHA,
+                    "producer_source_sha": SHA, "producer_config_hash": CONFIG}), stderr="")
             return super().__call__(command, **kwargs)
-    result = invoke(owned, when=when, runner=ModernRunner(when),
+    result = invoke(owned, when=when, runner=ModernRunner(when), api_only=single,
                     expected_runtime_source_sha=RUNTIME_SHA, runtime_project=RUNTIME_PROJECT)
     assert result["state"] == "CAPTURED"
+    assert result["identity"].get("api_only", False) is single
     assert result["identity"]["source_sha"] == SHA
     assert result["identity"]["runtime_source_sha"] == RUNTIME_SHA
     assert result["identity"]["runtime_project"] == RUNTIME_PROJECT
@@ -327,7 +334,8 @@ def test_runtime_capture_must_be_after_settlement_deadline(owned, monkeypatch):
     assert invoke(owned, "after", when)["state"] != "PASS"
 
 
-def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monkeypatch, capsys):
+@pytest.mark.parametrize("topology", ["legacy", "single", "residual", "swapped"])
+def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monkeypatch, capsys, topology):
     import subprocess
     calls = []
     def inspect(command, **kwargs):
@@ -335,8 +343,16 @@ def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monke
         if command[1:3] == ["image", "inspect"]:
             assert command[-1] == IMAGE
             return SimpleNamespace(returncode=0, stdout=(RUNTIME_SHA + "\n").encode(), stderr=b"")
+        if command[1] == "ps":
+            assert "label=com.docker.compose.project=" + RUNTIME_PROJECT in command
+            cid = "b" * 64 if topology == "swapped" and len(calls) > 1 else "a" * 64
+            rows = "api|" + RUNTIME_PROJECT + "-api-1|" + cid
+            if topology == "residual":
+                rows += "\nworker|residual|" + "c" * 64
+            return SimpleNamespace(returncode=0, stdout=rows.encode(), stderr=b"")
         name = command[-1]
-        role = next(role for role in ("api", "worker", "scheduler") if name.endswith("-" + role + "-1"))
+        role = "api" if name == "a" * 64 else next(
+            role for role in ("api", "worker", "scheduler") if name.endswith("-" + role + "-1"))
         state = {"state": "running", "started_at": "2026-10-16T00:00:00Z",
                  "restart_count": 0, "oom_killed": False, "image_id": IMAGE,
                  "health": None if role == "scheduler" else "healthy",
@@ -347,11 +363,21 @@ def test_modern_runtime_program_reads_fixed_roles_and_separate_image_label(monke
         return SimpleNamespace(returncode=0, stdout="\n".join(lines).encode(), stderr=b"")
     monkeypatch.setattr(subprocess, "run", inspect)
     import sys
-    monkeypatch.setattr(sys, "argv", ["runtime-modern", RUNTIME_PROJECT])
+    options = [] if topology == "legacy" else ["--api-only"]
+    monkeypatch.setattr(sys, "argv", ["runtime-modern", RUNTIME_PROJECT, *options])
+    if topology in ("residual", "swapped"):
+        with pytest.raises(RuntimeError):
+            exec(compile(observer.RUNTIME_PROGRAM, "runtime-modern", "exec"), {})
+        return
     exec(compile(observer.RUNTIME_PROGRAM, "runtime-modern", "exec"), {})
     value = json.loads(capsys.readouterr().out)
     assert value["source_sha"] == RUNTIME_SHA and value["producer_source_sha"] == SHA
     assert value["producer_config_hash"] == CONFIG
+    if topology == "single":
+        assert value["api_only"] is True
+        assert [r["role"] for r in value["services"]] == ["api"]
+        assert [c[-1] for c in calls if c[1] == "inspect"] == ["a" * 64]
+        return
     assert value["services"][-1]["health"] == "disabled"
     assert [call[-1] for call in calls if call[1] == "inspect"] == [
         RUNTIME_PROJECT + "-" + role + "-1" for role in ("api", "worker", "scheduler")]
@@ -523,3 +549,16 @@ def test_health_reports_all_failures_without_runtime_values(owned):
     assert invoke(owned, runner=runner)["runtime_failures"] == {
         "api": ["restart_count", "oom_killed"], "worker": ["state"],
     }
+
+
+def test_single_api_runtime_is_explicit_and_requires_both_endpoints():
+    from app.workspace.local_stability import _runtime
+    start = datetime(2026, 10, 16, 13, 50, tzinfo=ZONE)
+    a, b = runtime(start), runtime(start.replace(hour=18))
+    for row in (a, b):
+        row.update(producer_source_sha=SHA, producer_config_hash=CONFIG, api_only=True)
+        row["services"] = row["services"][:1]
+    assert _runtime(a, b, SHA, IMAGE, SHA, CONFIG)["state"] != "PASS"
+    assert _runtime(a, b, SHA, IMAGE, SHA, CONFIG, api_only=True)["state"] == "PASS"
+    b.pop("api_only")
+    assert _runtime(a, b, SHA, IMAGE, SHA, CONFIG, api_only=True)["state"] != "PASS"

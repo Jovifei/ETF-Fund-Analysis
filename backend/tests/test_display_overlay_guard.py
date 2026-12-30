@@ -152,3 +152,32 @@ def test_every_monitored_environment_key_emits_unexpected_value_marker():
                 "SCHEDULER_ENABLED", "WORKSPACE_RESEARCH_SOURCE"):
         assert f'upper (index (split . "=") 0)) "{key}"' in projection
     assert "|conflict" in projection
+
+
+@pytest.mark.parametrize("defect", ["", "worker", "scheduler", "replica", "changed", "conflict", "writable"])
+def test_explicit_api_topology_rejects_residual_or_changed_roles(monkeypatch, defect):
+    data = _plan()
+    cid = "a" * 64
+    fields = ["api", "demo", "true", cid, "code", "config", "disabled", "display", "enabled", "readonly"]
+    if defect == "conflict":
+        fields.append("conflict")
+    if defect == "writable":
+        fields.remove("readonly")
+    members = [("api", cid)]
+    if defect in ("worker", "scheduler", "replica"):
+        members.append(("api" if defect == "replica" else defect, "b" * 64))
+    monkeypatch.setattr(guard, "running_roles", lambda project: members)
+    monkeypatch.setattr(guard, "inspect", lambda *args: fields)
+    values = iter([data["registry_sha256"], "c"*64 if defect == "changed" else data["registry_sha256"]])
+    monkeypatch.setattr(guard, "registry_hash", lambda c: next(values))
+    assert guard.producers_ok("demo", "after", data, api_only=True) is (not defect)
+
+
+@pytest.mark.parametrize("residual", [False, True])
+def test_display_single_api_rechecks_project(monkeypatch, residual):
+    cid = "a" * 64
+    initial = [("api", cid)]
+    captures = iter([initial, initial + ([("worker", "b" * 64)] if residual else [])])
+    monkeypatch.setattr(guard, "running_roles", lambda project: next(captures))
+    monkeypatch.setattr(guard, "inspect", lambda *args: ["api", "demo", "true", "disabled", "display", cid])
+    assert guard.display_ok("demo", api_only=True) is not residual

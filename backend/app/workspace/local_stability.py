@@ -171,17 +171,23 @@ def runtime_health_failures(services: list[dict], image_id: str) -> dict[str, li
 
 
 def _runtime(before: dict, after: dict, source_sha: str, image_id: str,
-             producer_source_sha: str | None = None, producer_config_hash: str | None = None) -> dict:
+             producer_source_sha: str | None = None, producer_config_hash: str | None = None, *,
+             api_only: bool = False) -> dict:
     try:
         if _time(after["captured_at"]) <= _time(before["captured_at"]):
             raise ValueError("non_monotonic_runtime_capture")
         pairs = []
         for endpoint, capture in (("before", before), ("after", after)):
             services = capture.get("services")
-            if not isinstance(services, list) or len(services) != 3:
-                raise ValueError("three_runtime_roles_required")
+            if capture.get("api_only", False) is not api_only:
+                raise ValueError("runtime_topology_mismatch")
+            if api_only and (not producer_source_sha or not producer_config_hash):
+                raise ValueError("missing_producer_identity")
+            roles = {"api"} if api_only else {"api", "worker", "scheduler"}
+            if not isinstance(services, list) or len(services) != len(roles):
+                raise ValueError("single_api_required" if api_only else "three_runtime_roles_required")
             by_role = {item["role"]: item for item in services}
-            if set(by_role) != {"api", "worker", "scheduler"}:
+            if set(by_role) != roles:
                 raise ValueError("missing_runtime_role")
             if capture.get("source_sha") != source_sha:
                 return {"state": "FAIL", "reason": "runtime_source_mismatch"}
@@ -587,7 +593,7 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
                    expected_config_hash: str, expected_image_id: str, expected_scope_hash: str | None = None,
                    calendar=None, deadlines: dict[str, int] | None = None,
                    as_of: datetime | None = None, expected_runtime_source_sha: str | None = None,
-                   expected_runtime_project: str | None = None,
+                   expected_runtime_project: str | None = None, api_only: bool = False,
                    expected_observation_end: datetime | None = None) -> dict:
     if (re.fullmatch(r"[0-9a-f]{40}", expected_source_sha) is None
             or re.fullmatch(r"[0-9a-f]{64}", expected_config_hash) is None
@@ -595,6 +601,8 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
             or (expected_scope_hash is not None and re.fullmatch(r"[0-9a-f]{64}", expected_scope_hash) is None)
             or (expected_runtime_source_sha is not None and re.fullmatch(r"[0-9a-f]{40}", expected_runtime_source_sha) is None)):
         raise ValueError("exact source/config/image/scope identities required")
+    if type(api_only) is not bool or (api_only and not expected_runtime_project):
+        raise ValueError("single API requires a pinned runtime project")
     runtime_source = expected_runtime_source_sha or expected_source_sha
     if expected_runtime_project is not None and (re.fullmatch(r"etf-v1-0-[0-9]+-[0-9a-f]{8}", expected_runtime_project) is None
             or not expected_runtime_project.endswith("-" + runtime_source[:8])):
@@ -620,13 +628,16 @@ def assess_session(*, session: date, ledger_summary: dict, cloud_before: dict, c
         report["identity"]["runtime_source_sha"] = runtime_source
     if expected_runtime_project is not None:
         report["identity"]["runtime_project"] = expected_runtime_project
+    if api_only:
+        report["identity"]["api_only"] = True
     if not decision.verified or not decision.is_trade_day:
         report["reason"] = "verified_trading_day_required"
         return report
     checks = {"cloud_zero_growth": compare_cloud_captures(cloud_before, cloud_after),
               "runtime": _runtime(runtime_before, runtime_after, runtime_source, expected_image_id,
                                   expected_source_sha if expected_runtime_project is not None else None,
-                                  expected_config_hash if expected_runtime_project is not None else None),
+                                  expected_config_hash if expected_runtime_project is not None else None,
+                                  api_only=api_only),
               "delivery": _delivery(session, ledger_summary, expected_source_sha, expected_config_hash,
                                     expected_scope_hash, deadlines or DEFAULT_DEADLINES, as_of=as_of)}
     start = datetime.combine(session, time(13, 55), SHANGHAI)

@@ -10,6 +10,7 @@ param(
     [Parameter(Mandatory=$true)][string]$ExpectedRuntimeSourceSha,
     [Parameter(Mandatory=$true)][string]$ExpectedObserverSha,
     [Parameter(Mandatory=$true)][string]$RuntimeProject,
+    [switch]$ApiOnly,
     [switch]$Apply
 )
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,7 @@ $observer = Join-Path $tree 'scripts\observe_local_cadence.py'
 if (-not (Test-Path -LiteralPath (Join-Path $rootPath '.local-live') -PathType Leaf) -or
     -not (Test-Path -LiteralPath $observer -PathType Leaf)) { throw 'Required owned root or observer missing' }
 $common = '--root "{0}" --expected-source-sha {1} --expected-config-hash {2} --expected-image-id {3} --expected-scope-hash {4} --expected-runtime-source-sha {5} --runtime-project {6}' -f $rootPath,$ExpectedSourceSha,$ExpectedConfigHash,$ExpectedImageId,$ExpectedScopeHash,$ExpectedRuntimeSourceSha,$RuntimeProject
+if ($ApiOnly) { $common += ' --api-only' }
 $tasks = @(
     [ordered]@{name='ETF-Local-Cadence-Observe-Before-V2';mode='before';at='13:50';enabled=$false;arguments=('"{0}" before {1}' -f $observer,$common)},
     [ordered]@{name='ETF-Local-Cadence-Observe-After-V2';mode='after';at='17:51';enabled=$false;arguments=('"{0}" after {1}' -f $observer,$common)}

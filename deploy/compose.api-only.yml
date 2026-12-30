@@ -1,0 +1,14 @@
+# Explicit opt-in for a verified local-bundle receiver. Does not stop existing containers.
+services:
+  api:
+    environment:
+      WORKSPACE_RESEARCH_SOURCE: local_bundle
+      SCHEDULER_ENABLED: "false"
+      WORKSPACE_BRIDGE_ENABLED: "false"
+      WORKSPACE_DAILY_REVIEW_ENABLED: "false"
+      WORKSPACE_DISCOVERY_ENABLED: "false"
+      LOCAL_DISPLAY_V2_CACHE_ENTRIES: "1"
+      MALLOC_TRIM_THRESHOLD_: "131072"
+      MALLOC_ARENA_MAX: "2"
+  worker: !reset null
+  scheduler: !reset null

@@ -41,11 +41,22 @@ NATURAL_TRIGGER = {"state": "NOT_RUN", "reason": "task operational metadata is n
 # Neither complete inspect JSON, healthcheck output nor Config.Env is printed.
 RUNTIME_PROGRAM = r'''
 import datetime,json,re,subprocess,sys
-if len(sys.argv)>2: raise RuntimeError('invalid runtime project')
-project=sys.argv[1] if len(sys.argv)==2 else None
+api_only=len(sys.argv)==3 and sys.argv[2]=='--api-only'
+if len(sys.argv)>2 and not api_only: raise RuntimeError('invalid runtime project')
+project=sys.argv[1] if len(sys.argv)>=2 else None
 if project is not None and not re.fullmatch(r'etf-v1-0-[0-9]+-[0-9a-f]{8}',project):
     raise RuntimeError('invalid runtime project')
-roles=('api','worker','scheduler')
+roles=('api',) if api_only else ('api','worker','scheduler')
+def only_api():
+    fmt='{{.Label "com.docker.compose.service"}}|{{.Names}}|{{.ID}}'
+    result=subprocess.run(['docker','ps','--no-trunc','--filter','label=com.docker.compose.project='+project,
+                           '--format',fmt],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=15,check=True)
+    members=[line for line in result.stdout.decode().splitlines()
+             if line.split('|')[0] in ('api','worker','scheduler')]
+    if len(members)!=1 or not re.fullmatch(r'api\|'+re.escape(project)+r'-api-1\|[0-9a-f]{64}',members[0]):
+        raise RuntimeError('unexpected display roles')
+    return members[0].split('|')[-1]
+if api_only: pinned_api=only_api()
 if project is None:
     names=[(role,'etf-workspace-v108-production-'+role) for role in roles]
     keys=('GIT_COMMIT_SHA','SCHEDULER_ENABLED','WORKSPACE_RESEARCH_SOURCE')
@@ -60,7 +71,7 @@ sources=[]
 producer_sources=[]
 producer_configs=[]
 for role,name in names:
-    result=subprocess.run(['docker','inspect','--format',template,name],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=25)
+    result=subprocess.run(['docker','inspect','--format',template,pinned_api if api_only else name],stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=25)
     if result.returncode: raise RuntimeError('runtime inspection failed')
     lines=result.stdout.decode('utf-8').strip().splitlines()
     value=json.loads(lines[0]); env={}
@@ -97,6 +108,9 @@ if project is not None and (len(set(producer_sources))!=1 or len(set(producer_co
 report={'captured_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),'source_sha':sources[0],'services':services}
 if project is not None:
     report.update(producer_source_sha=producer_sources[0],producer_config_hash=producer_configs[0])
+if api_only:
+    if only_api()!=pinned_api: raise RuntimeError('display changed during capture')
+    report['api_only']=True
 print(json.dumps(report))
 '''
 
@@ -187,7 +201,7 @@ def _run(command: list[str], *, runner, deadline: float, input: str | None = Non
     return result.stdout
 
 
-def _capture(mode, session, *, runner, deadline, runtime_project=None):
+def _capture(mode, session, *, runner, deadline, runtime_project=None, api_only=False):
     if runtime_project is not None:
         if re.fullmatch(r"etf-v1-0-[0-9]+-[0-9a-f]{8}", runtime_project) is None:
             raise ObservationError("invalid_runtime_project")
@@ -218,12 +232,18 @@ def _capture(mode, session, *, runner, deadline, runtime_project=None):
     runtime_command = [GIT_SSH if runtime_project is not None else "ssh", *SSH_OPTIONS, "aliyun-etf", "python3", "-"]
     if runtime_project is not None:
         runtime_command.append(runtime_project)
+    if api_only:
+        runtime_command.append("--api-only")
     runtime = _json(_run(runtime_command, runner=runner, deadline=deadline, input=RUNTIME_PROGRAM))
     task = _json(_run(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", TASK_PROGRAM],
                      runner=runner, deadline=deadline))
     runtime_keys = ("captured_at", "source_sha", "services")
     if runtime_project is not None:
         runtime_keys += ("producer_source_sha", "producer_config_hash")
+    if runtime.get("api_only", False) is not api_only:
+        raise ObservationError("runtime_topology_mismatch")
+    if api_only:
+        runtime_keys += ("api_only",)
     runtime = {key: runtime[key] for key in runtime_keys}
     service_keys = ("role", "image_id", "state", "health", "restart_count", "oom_killed", "started_at",
                     "scheduler_enabled", "workspace_research_source")
@@ -295,7 +315,7 @@ def _summary(root: Path, identity: dict, *, as_of: datetime) -> dict:
 def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
             expected_config_hash: str, expected_image_id: str, expected_scope_hash: str | None = None,
             expected_runtime_source_sha: str | None = None, runtime_project: str | None = None,
-            calendar=None, now=lambda: datetime.now(timezone.utc), runner=subprocess.run) -> dict:
+            api_only: bool = False, calendar=None, now=lambda: datetime.now(timezone.utc), runner=subprocess.run) -> dict:
     root = _safe_path(Path(root))
     if not _safe_path(root / ".local-live").is_file():
         raise ValueError("owned .local-live root required")
@@ -318,6 +338,10 @@ def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
         identity["runtime_source_sha"] = runtime_source
     if runtime_project is not None:
         identity["runtime_project"] = runtime_project
+    if type(api_only) is not bool or (api_only and not runtime_project):
+        raise ValueError("single API requires a pinned runtime project")
+    if api_only:
+        identity["api_only"] = True
     if mode == "summary":
         summary_time = now()
         if summary_time.tzinfo is None:
@@ -355,14 +379,16 @@ def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
             if mode == "before":
                 return {**attempt, "state": "ALREADY_CAPTURED"}
         else:
-            capture = _capture(mode, session, runner=runner, deadline=time.monotonic() + 120, runtime_project=runtime_project)
+            capture = _capture(mode, session, runner=runner, deadline=time.monotonic() + 120,
+                               runtime_project=runtime_project, api_only=api_only)
             runtime = capture["runtime"]
             if (runtime.get("source_sha") != runtime_source
                     or (runtime_project is not None and (runtime.get("producer_source_sha") != expected_source_sha
                                                        or runtime.get("producer_config_hash") != expected_config_hash))
                     or capture["windows_task"].get("action_sha") != expected_source_sha):
                 raise ObservationError("runtime_or_task_source_mismatch")
-            if len(runtime["services"]) != 3 or {row["role"] for row in runtime["services"]} != {"api", "worker", "scheduler"}:
+            roles = {"api"} if api_only else {"api", "worker", "scheduler"}
+            if len(runtime["services"]) != len(roles) or {row["role"] for row in runtime["services"]} != roles:
                 raise ObservationError("runtime_roles_missing")
             failures = runtime_health_failures(runtime["services"], expected_image_id)
             if failures:
@@ -389,7 +415,7 @@ def observe(*, mode: str, root: Path, session: date, expected_source_sha: str,
                 runtime_before=before["runtime"], runtime_after=capture["runtime"],
                 expected_source_sha=expected_source_sha, expected_config_hash=expected_config_hash,
                 expected_image_id=expected_image_id, expected_scope_hash=expected_scope_hash,
-                expected_runtime_source_sha=expected_runtime_source_sha, expected_runtime_project=runtime_project,
+                expected_runtime_source_sha=expected_runtime_source_sha, expected_runtime_project=runtime_project, api_only=api_only,
                 expected_observation_end=datetime.combine(session, lower, SHANGHAI),
                 calendar=calendar, as_of=now())
             report["natural_trigger"] = NATURAL_TRIGGER
@@ -422,12 +448,13 @@ def main(argv=None) -> int:
     parser.add_argument("--expected-scope-hash")
     parser.add_argument("--expected-runtime-source-sha")
     parser.add_argument("--runtime-project")
+    parser.add_argument("--api-only", action="store_true")
     args = parser.parse_args(argv)
     report = observe(mode=args.mode, root=Path(args.root),
         session=date.fromisoformat(args.session) if args.session else datetime.now(SHANGHAI).date(),
         expected_source_sha=args.expected_source_sha, expected_config_hash=args.expected_config_hash,
         expected_image_id=args.expected_image_id, expected_scope_hash=args.expected_scope_hash,
-        expected_runtime_source_sha=args.expected_runtime_source_sha, runtime_project=args.runtime_project)
+        expected_runtime_source_sha=args.expected_runtime_source_sha, runtime_project=args.runtime_project, api_only=args.api_only)
     print(json.dumps(report, ensure_ascii=False, allow_nan=False))
     return 0 if report["state"] in {"CAPTURED", "ALREADY_CAPTURED", "PASS"} else 1
 
