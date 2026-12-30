@@ -412,12 +412,12 @@ def test_fallback_remains_historical_when_current_recovers_between_page_requests
     native = store._load_pointer
     failed_once = False
 
-    def fail_once(path):
+    def fail_once(path, **kwargs):
         nonlocal failed_once
         if path == store.latest_link and not failed_once:
             failed_once = True
             return None
-        return native(path)
+        return native(path, **kwargs)
 
     monkeypatch.setattr(store, "_load_pointer", fail_once)
     reader = LocalDisplayReader(store, code_sha="a" * 40, config_hash="b" * 64)
@@ -442,3 +442,62 @@ def test_historical_fallback_never_relabels_its_quote_as_realtime(tmp_path):
         assert detail["quote"]["status"] == "stale"
         assert detail["quote"]["is_realtime"] is False
         assert detail["quote"]["actionable"] is False
+
+
+@pytest.mark.parametrize('selector', ['sequence', 'hash'])
+def test_pinned_history_does_not_displace_itself_with_latest(tmp_path, monkeypatch, selector):
+    monkeypatch.setattr(ldr, '_BUNDLE_CACHE_MAX', 1)
+    ldr.clear_bundle_cache()
+    store = LocalDisplayStore(tmp_path)
+    for seq in (1, 2):
+        store.publish(bundle(seq), now=NOW)
+    ldr.clear_bundle_cache()  # Exercise a process restart without any publication proofs.
+    original = store._load_file
+    reads = []
+
+    def record(path, **kwargs):
+        reads.append(path.name)
+        return original(path, **kwargs)
+
+    monkeypatch.setattr(store, '_load_file', record)
+    reader = LocalDisplayReader(store)
+    generation = '1' if selector == 'sequence' else digest(bundle(1)['manifest'])
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        history = list(pool.map(lambda _: reader.load_bundle(generation), range(8)))
+    assert all(item['manifest']['sequence'] == 1 and item['historical_identity'] for item in history)
+    assert len(reads) == 8 and all(name.startswith('bundle_1_') for name in reads)
+    assert not reader.load_bundle('2').get('historical_identity')
+    assert reader.load_bundle(None)['manifest']['sequence'] == 2
+
+
+def test_pinned_current_requires_a_valid_matching_pointer(tmp_path):
+    import json
+
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    reader = LocalDisplayReader(store)
+    pointer = json.loads(store.latest_link.read_bytes())
+    original = pointer['bundle_file']
+    for invalid in ({'bundle_file': '../' + original}, {'bundle_id': '0' * 64},
+                    {'sequence': 2}, {'expires_at': 'invalid'}, {'accepted': []}):
+        store.latest_link.write_bytes(canonical({**pointer, **invalid}))
+        assert reader.load_bundle('1')['historical_identity'] is True
+    store.latest_link.write_bytes(canonical(pointer))
+    assert not reader.load_bundle('1').get('historical_identity')
+
+
+def test_pinned_current_stays_historical_on_final_read_failure(tmp_path, monkeypatch):
+    store = LocalDisplayStore(tmp_path)
+    store.publish(bundle(1), now=NOW)
+    native = store._load_file
+    reads = 0
+
+    def lose_file(path, **kwargs):
+        nonlocal reads
+        reads += 1
+        if reads == 3:  # Selected successfully, then disappeared after pointer validation.
+            return None
+        return native(path, **kwargs)
+
+    monkeypatch.setattr(store, '_load_file', lose_file)
+    assert LocalDisplayReader(store).load_bundle('1').get('historical_identity') is True
