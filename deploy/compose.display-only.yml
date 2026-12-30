@@ -5,3 +5,4 @@ services:
     environment:
       MALLOC_TRIM_THRESHOLD_: "131072"
       MALLOC_ARENA_MAX: "2"
+      LOCAL_DISPLAY_V2_CACHE_ENTRIES: "1"

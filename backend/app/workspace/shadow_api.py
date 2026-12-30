@@ -62,8 +62,6 @@ def _decode_single(raw, encoding, settings):
 
 @router.post('/sync')
 async def sync(request: Request, response: Response):
-    import json
-
     target=store();settings=get_settings();_producer_auth(request,settings)
     raw=await _read_bounded(request,min(CHUNK_MAX_WIRE_BYTES, settings.shadow_sync_max_request_bytes))
     domain=sync_domain(settings)
@@ -74,7 +72,7 @@ async def sync(request: Request, response: Response):
             if len(encodings) > 1:
                 raise HTTPException(415, "ambiguous bundle encoding")
             raw = _decode_single(raw, encodings[0].lower() if encodings else "", settings)
-            value, size = json.loads(raw), len(raw)
+            value, size = _parse_verified_body(raw, settings), len(raw)
             del raw
             return _publish_value(value, size, target, settings, domain, response=response)
     except HTTPException:
@@ -83,10 +81,20 @@ async def sync(request: Request, response: Response):
         raise HTTPException(409,'bundle rejected') from None
 
 
+def _parse_verified_body(raw, settings):
+    import json
+
+    # Both transports have authenticated and bounded the incoming body. Release
+    # the previous parsed copy before allocating its replacement, not on reads.
+    if getattr(settings, "workspace_research_source", None) == "local_bundle":
+        from app.workspace.local_display_read import release_single_entry_for_upload
+        release_single_entry_for_upload(settings.local_display_v2_store_root)
+    return json.loads(raw)
+
+
 def _publish_decoded(raw_body,target,settings,domain=None):
     """Shared atomic publish for single-request and reassembled chunked bundles."""
-    import json
-    return _publish_value(json.loads(raw_body), len(raw_body), target, settings, domain)
+    return _publish_value(_parse_verified_body(raw_body, settings), len(raw_body), target, settings, domain)
 
 
 def _publish_value(value, size, target, settings, domain, *, response=None):
@@ -121,7 +129,7 @@ def _publish_value(value, size, target, settings, domain, *, response=None):
         try:
             latest_path = store_v2.latest_link
             if latest_path.exists():
-                latest = store_v2._load_pointer(latest_path)
+                latest = store_v2._load_pointer(latest_path, for_budget=True)
         except Exception:
             latest = None
         is_historical = (

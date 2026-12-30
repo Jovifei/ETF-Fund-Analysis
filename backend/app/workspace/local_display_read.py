@@ -114,6 +114,16 @@ def clear_bundle_cache() -> None:
 
 
 
+def release_single_entry_for_upload(store_dir: str | Path) -> None:
+    """Drop only an idle reference. Active readers and byte proofs remain valid."""
+    if _BUNDLE_CACHE_MAX != 1:
+        return
+    with _BUNDLE_CACHE_LOCK:
+        key = next(iter(_BUNDLE_CACHE), None)
+        if key is not None and Path(key[0]).parent == Path(store_dir):
+            del _BUNDLE_CACHE[key]
+
+
 class LocalDisplayStore:
     """Immutable v2 generations with validation on every read and bounded publication."""
     FILE_RE = re.compile(r"bundle_([1-9][0-9]*)_([0-9a-f]{16})\.json")
@@ -164,6 +174,7 @@ class LocalDisplayStore:
                     # during a miss. Only the in-memory copy is evicted.
                     if _BUNDLE_CACHE_MAX == 1:
                         _BUNDLE_CACHE.clear()
+                    checksum = hashlib.sha256(raw).digest() if force_disk and _BUNDLE_CACHE_MAX else None
                     value = json.loads(raw)
                     del raw
                     if not verify_bundle_integrity(value):
@@ -172,7 +183,11 @@ class LocalDisplayStore:
                     identity = digest(manifest)
                     if str(manifest["sequence"]) != match[1] or identity[:16] != match[2]:
                         return None
-                    if _BUNDLE_CACHE_MAX:
+                    if checksum is not None:
+                        # A writer only needs metadata. Keep the byte proof, not a
+                        # second parsed tree alongside the incoming generation.
+                        self._remember_locked(path, checksum, manifest, identity)
+                    elif _BUNDLE_CACHE_MAX:
                         for stale in [k for k in _BUNDLE_CACHE if k[0] == key[0]]:
                             del _BUNDLE_CACHE[stale]
                         _BUNDLE_CACHE[key] = (value, identity)
@@ -214,16 +229,13 @@ class LocalDisplayStore:
         return records
 
     @staticmethod
-    def _remember_generation(path: Path, data: bytes, manifest, identity: str) -> None:
-        if not _BUNDLE_CACHE_MAX:
-            return
-        # Save only validated scalars. Never hold another chart tree for GC.
-        key = (str(path), hashlib.sha256(data).digest())
-        with _BUNDLE_CACHE_LOCK:
-            _GENERATION_PROOFS[key] = (identity, manifest.sequence, manifest.generated_at, manifest.expires_at)
-            _GENERATION_PROOFS.move_to_end(key)
-            while len(_GENERATION_PROOFS) > 100:
-                _GENERATION_PROOFS.popitem(last=False)
+    def _remember_locked(path: Path, checksum: bytes, manifest: dict, identity: str) -> None:
+        """Caller holds _BUNDLE_CACHE_LOCK and has validated the exact bytes."""
+        key = (str(path), checksum)
+        _GENERATION_PROOFS[key] = (identity, manifest["sequence"], manifest["generated_at"], manifest["expires_at"])
+        _GENERATION_PROOFS.move_to_end(key)
+        while len(_GENERATION_PROOFS) > 100:
+            _GENERATION_PROOFS.popitem(last=False)
 
     def _budget_manifest(self, path: Path, expected_id: str | None = None) -> dict | None:
         """Recheck exact on-disk bytes before protecting or evicting a generation."""
@@ -372,7 +384,7 @@ class LocalDisplayStore:
         try:
             if any(path.is_symlink() for path in (self.latest_link, self.previous_link)):
                 raise ValueError("symlink publication path rejected")
-            current = self._load_pointer(self.latest_link) if self.latest_link.exists() else None
+            current = self._load_pointer(self.latest_link, for_budget=True) if self.latest_link.exists() else None
             if self.latest_link.exists() and current is None:
                 raise ValueError("invalid latest generation pointer")
             if current is None and self.previous_link.exists():
@@ -380,7 +392,7 @@ class LocalDisplayStore:
             history = self._acceptance_history(current) if current else []
             if current and "acceptance_history_version" not in current and self.previous_link.exists():
                 # Upgrade only validated pointer evidence; orphan cache files prove nothing.
-                previous = self._load_pointer(self.previous_link)
+                previous = self._load_pointer(self.previous_link, for_budget=True)
                 if previous is None:
                     raise ValueError("invalid previous generation pointer")
                 if previous["sequence"] < current["sequence"]:
@@ -465,7 +477,10 @@ class LocalDisplayStore:
                 if created:
                     target.unlink(missing_ok=True)
                 raise
-            self._remember_generation(target, data, manifest, identity)
+            if _BUNDLE_CACHE_MAX:
+                checksum = hashlib.sha256(data).digest()
+                with _BUNDLE_CACHE_LOCK:
+                    self._remember_locked(target, checksum, pointer, identity)
             return self._receipt(manifest_dict, identity, "accepted")
         finally:
             lock.release()

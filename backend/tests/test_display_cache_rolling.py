@@ -189,3 +189,149 @@ def test_single_entry_cache_releases_old_bundle_before_parsing_next(tmp_path, mo
     assert observed == [0]
     assert store.load_bundle(2)
     assert observed == [0]
+
+
+@pytest.mark.parametrize("entries", [1, 2])
+def test_receiver_checks_disk_without_retaining_old_trees(tmp_path, monkeypatch, entries):
+    from types import SimpleNamespace
+    from app.workspace import local_display_read as module
+    from app.workspace.shadow_api import _publish_decoded
+
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", entries)
+    module.clear_bundle_cache()
+    store = LocalDisplayStore(tmp_path)
+    settings = SimpleNamespace(local_display_v2_store_root=tmp_path, shadow_sync_code_sha="a" * 40,
+                               shadow_sync_config_hash="c" * 64)
+    calls = []
+    original = LocalDisplayStore._load_file
+
+    def watch(self, path, **kwargs):
+        calls.append(path.name)
+        return original(self, path, **kwargs)
+
+    monkeypatch.setattr(LocalDisplayStore, "_load_file", watch)
+    bodies = [canonical(candidate(i)) for i in range(1, 5)]
+    for body in bodies:
+        assert _publish_decoded(body, None, settings)["status"] == "accepted"
+        assert _publish_decoded(body, None, settings)["status"] == "already_accepted"
+    assert calls == []
+    assert not module._BUNDLE_CACHE
+
+    # Cold restart: validate the actual bytes once, even on a retry.
+    module.clear_bundle_cache()
+    assert _publish_decoded(bodies[-1], None, settings)["status"] == "already_accepted"
+    assert len(calls) == 1
+    assert not module._BUNDLE_CACHE
+    assert _publish_decoded(bodies[-1], None, settings)["status"] == "already_accepted"
+    assert len(calls) == 1
+    assert store.load_bundle()["manifest"]["sequence"] == 4
+    assert store.load_previous_bundle()["manifest"]["sequence"] == 3
+
+
+def test_receiver_rejects_corrupt_hot_latest_before_any_publication(tmp_path, monkeypatch):
+    from app.workspace import local_display_read as module
+
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", 1)
+    module.clear_bundle_cache()
+    store = LocalDisplayStore(tmp_path)
+    store.publish(candidate(1))
+    second = candidate(2)
+    store.publish(second)
+    assert store.load_bundle()["manifest"]["sequence"] == 2
+    before = (store.latest_link.read_bytes(), store.previous_link.read_bytes())
+    path, = tmp_path.glob("bundle_2_*.json")
+    data = path.read_bytes()
+    altered = data.replace(b'"price":4.12', b'"price":9.12')
+    assert len(altered) == len(data) and altered != data
+    path.write_bytes(altered)
+    for payload in (second, candidate(3)):
+        with pytest.raises(ValueError, match="invalid latest generation"):
+            store.publish(payload)
+    assert before == (store.latest_link.read_bytes(), store.previous_link.read_bytes())
+    assert path.read_bytes() == altered
+    assert not list(tmp_path.glob("bundle_3_*.json"))
+
+
+@pytest.mark.parametrize("entries,other", [(1, False), (2, False), (1, True)])
+def test_decode_releases_only_this_single_entry_and_keeps_live_reader(tmp_path, monkeypatch, entries, other):
+    from types import SimpleNamespace
+    from app.workspace import local_display_read as module
+    from app.workspace.shadow_api import _publish_decoded
+
+    module.clear_bundle_cache()
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", entries)
+    root = tmp_path / "v2"
+    store = LocalDisplayStore(tmp_path / "other" if other else root)
+    first = candidate(1)
+    store.publish(first)
+    active = store.load_bundle()
+    proof_keys = set(module._GENERATION_PROOFS)
+    assert active == first and len(module._BUNDLE_CACHE) == 1 and proof_keys
+    settings = SimpleNamespace(local_display_v2_store_root=root, workspace_research_source="local_bundle",
+                               shadow_sync_code_sha="a" * 40, shadow_sync_config_hash="c" * 64)
+    raw = canonical(candidate(2))
+    original = module.json.loads
+    counts = []
+
+    def spy(data, *args, **kwargs):
+        if data is raw:
+            counts.append(len(module._BUNDLE_CACHE))
+        return original(data, *args, **kwargs)
+
+    monkeypatch.setattr(module.json, "loads", spy)
+    assert _publish_decoded(raw, None, settings)["status"] == "accepted"
+    assert counts == [int(entries != 1 or other)]
+    assert proof_keys <= set(module._GENERATION_PROOFS)
+    assert active == first
+    if not other:
+        assert store.load_previous_bundle()["manifest"]["sequence"] == 1
+
+
+def test_failed_incoming_decode_preserves_published_generation(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from app.workspace import local_display_read as module
+    from app.workspace.shadow_api import _publish_decoded
+
+    module.clear_bundle_cache()
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", 1)
+    store = LocalDisplayStore(tmp_path)
+    value = candidate()
+    store.publish(value)
+    assert store.load_bundle() == value
+    pointer = store.latest_link.read_bytes()
+    settings = SimpleNamespace(local_display_v2_store_root=tmp_path, workspace_research_source="local_bundle")
+    with pytest.raises(ValueError):
+        _publish_decoded(b'{"parts":', None, settings)
+    assert store.latest_link.read_bytes() == pointer
+    assert store.load_bundle() == value
+
+
+def test_concurrent_release_cannot_forget_proofs_or_invalidate_a_reader(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from app.workspace import local_display_read as module
+
+    monkeypatch.setattr(module, "_BUNDLE_CACHE_MAX", 1)
+    module.clear_bundle_cache()
+    store = LocalDisplayStore(tmp_path)
+    store.publish(candidate(1))
+    active = store.load_bundle()
+    gate = Barrier(2, timeout=10)
+
+    def release():
+        for _ in range(8):
+            gate.wait()
+            module.release_single_entry_for_upload(tmp_path)
+            gate.wait()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(release)
+        for sequence in range(2, 10):
+            gate.wait()
+            store.publish(candidate(sequence))
+            gate.wait()
+            assert len(module._GENERATION_PROOFS) == sequence
+            assert active["manifest"]["sequence"] == 1
+            assert store.load_bundle()["manifest"]["sequence"] == sequence
+        future.result(timeout=10)
+    assert store.load_previous_bundle()["manifest"]["sequence"] == 8
