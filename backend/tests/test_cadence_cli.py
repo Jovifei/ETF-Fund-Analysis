@@ -158,6 +158,13 @@ def test_full_mode_keeps_partial_market_context_and_flags_failed_sectors(cli, ru
     assert cli.cmd_run(run_args) == 0
 
 
+def _synthetic_upload_config(run_args, monkeypatch):
+    (Path(run_args.root) / 'config' / 'producer_auth.json').write_text(json.dumps({
+        'producer_token': 'test-only', 'key_id': 'test-only', 'signing_secret': 'test-only'}))
+    for key in ('SHADOW_PRODUCER_TOKEN', 'SHADOW_SIGNING_KEY_ID', 'SHADOW_SIGNING_SECRET'):
+        monkeypatch.setenv(key, 'test-only')
+
+
 @pytest.mark.parametrize('failure_stage', ['pre_upload_validation', 'transport_receipt'])
 def test_upload_failure_reports_actual_safe_diagnostic(cli, run_args, monkeypatch, failure_stage):
     from app.workspace import shadow_client
@@ -183,10 +190,7 @@ def test_upload_failure_reports_actual_safe_diagnostic(cli, run_args, monkeypatc
         raise TimeoutError('secret=private-payload https://private.invalid')
     monkeypatch.setattr(shadow_client, 'upload_bundle_auto', upload)
     # Synthetic authentication is confined to pytest's temporary root.
-    (Path(run_args.root) / 'config' / 'producer_auth.json').write_text(json.dumps({
-        'producer_token': 'test-only', 'key_id': 'test-only', 'signing_secret': 'test-only'}))
-    for key in ('SHADOW_PRODUCER_TOKEN', 'SHADOW_SIGNING_KEY_ID', 'SHADOW_SIGNING_SECRET'):
-        monkeypatch.setenv(key, 'test-only')
+    _synthetic_upload_config(run_args, monkeypatch)
     assert cli.cmd_run(run_args) == 1
     failed = [event for event in events if event['status'] == 'failed']
     assert len(failed) == 1
@@ -220,10 +224,7 @@ def test_dispatch_cli_persists_first_upload_error_through_real_ledger(cli, run_a
             'universe': kwargs['universe'], 'generated_at': at.isoformat(),
             'expires_at': (at + timedelta(hours=2)).isoformat(), 'execution_lineage': kwargs['execution_lineage']}}
     monkeypatch.setattr(cli, 'export_local_v2', export)
-    (Path(run_args.root) / 'config' / 'producer_auth.json').write_text(json.dumps({
-        'producer_token': 'test-only', 'key_id': 'test-only', 'signing_secret': 'test-only'}))
-    for key in ('SHADOW_PRODUCER_TOKEN', 'SHADOW_SIGNING_KEY_ID', 'SHADOW_SIGNING_SECRET'):
-        monkeypatch.setenv(key, 'test-only')
+    _synthetic_upload_config(run_args, monkeypatch)
     def upload(*a):
         raise TypeError('private-payload must not persist')
     monkeypatch.setattr(shadow_client, 'upload_bundle_auto', upload)
@@ -384,3 +385,38 @@ def test_handoff_revalidates_the_owner(cli, run_args, monkeypatch, drift):
     monkeypatch.setattr(cli, 'cmd_run', mutate)
     with pytest.raises(ValueError, match='inputs changed'):
         cli.cmd_dispatch(run_args)
+
+
+@pytest.mark.parametrize('slot,finish,success,follow', [
+    ('14:45', '14:50:00', True, True),
+    ('14:50', '14:55:07', True, True),
+    ('14:55', '15:00:59', True, True),
+    ('14:45', '14:49:59', True, False),
+    ('14:50', '14:56:00', True, False),
+    ('14:45', '14:55:03', True, False),
+    ('14:55', '15:00:03', False, False),
+])
+def test_replay_handoff_uses_delivered_slot_only(cli, run_args, monkeypatch, slot, finish, success, follow):
+    from app.workspace import local_dispatch
+
+    run_args.no_upload = False
+    run_args.sync_url = 'unused'
+    sid = '2026-10-16 ' + slot
+    _synthetic_upload_config(run_args, monkeypatch)
+    monkeypatch.setattr(cli, 'get_current_git_sha', lambda: run_args.expected_sha)
+    monkeypatch.setattr(local_dispatch, 'load_pending_bundle', lambda *a, **k: {'manifest': {}})
+    monkeypatch.setattr(local_dispatch, 'utc_now', lambda: datetime.fromisoformat('2026-10-16T' + finish + '+08:00'))
+    monkeypatch.setattr(cli, 'replay_receipt', lambda *a: {'status': 'accepted'})
+    calls = []
+
+    def dispatch(*args, **kwargs):
+        calls.append(kwargs.get('follow_from'))
+        if len(calls) == 1:
+            kwargs['replay'](attempt={'slot_id': sid, 'bundle_file': 'bundle_1.json'},
+                             on_receipt=lambda *a: None)
+            return 0 if success else 1
+        return 0
+
+    monkeypatch.setattr(local_dispatch, 'dispatch_once', dispatch)
+    assert cli.cmd_dispatch(run_args) == (0 if success else 1)
+    assert calls == ([None, sid] if follow else [None])
