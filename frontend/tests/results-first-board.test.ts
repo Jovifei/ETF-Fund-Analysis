@@ -26,6 +26,46 @@ function board(attachTo?: HTMLElement) {
 }
 
 describe('results-first presentation uses the existing captured board', () => {
+  it.each([
+    ['confirmed_daily_close', '收盘涨跌'],
+    ['dated_quote_observation', '报价涨跌'],
+    ['provisional_research_observation', '暂算涨跌'],
+    ['unexpected', '口径待核'],
+  ])('labels the displayed %s return without changing its sign', (basis, label) => {
+    const original = fixture.rows
+    try {
+      fixture.rows = original.map(row => ({ ...row, returns: { basis, today: -0.011, unit: 'decimal_ratio' } }))
+      const table = board().get('table')
+      expect(table.get('thead').text()).toContain(label)
+      expect(table.get('caption').text()).not.toContain('涨跌幅按已确认的日线')
+      expect(table.get('tbody').text()).toContain('-1.10%')
+    } finally {
+      fixture.rows = original
+    }
+  })
+
+  it('keeps different return bases attached to individual rows', () => {
+    const original = fixture.rows
+    try {
+      const bases = ['confirmed_daily_close', 'dated_quote_observation', 'provisional_research_observation', null]
+      fixture.rows = original.slice(0, 4).map((row, i) => ({
+        ...row, returns: { basis: bases[i], today: i ? 0.01 : -0.01, unit: 'decimal_ratio' },
+      }))
+      const table = board().get('table')
+      expect(table.get('thead').text()).toContain('涨跌幅')
+      const labels = ['收盘涨跌', '报价涨跌', '暂算涨跌', '口径待核']
+      const lines = table.findAll('tbody tr')
+      expect(lines).toHaveLength(4)
+      labels.forEach((label, i) => {
+        const line = lines.find(x => x.text().includes(String(original[i].name)))!
+        expect(line.text()).toContain(label)
+        expect(line.text()).toContain(i ? '+1.00%' : '-1.00%')
+      })
+    } finally {
+      fixture.rows = original
+    }
+  })
+
   it('shows a single dated cross-section, not a synthetic price history', async () => {
     const original = fixture.rows
     const generated = fixture.generated_at

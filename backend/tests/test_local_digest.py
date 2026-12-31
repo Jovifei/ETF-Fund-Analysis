@@ -201,3 +201,15 @@ def test_late_digest_distinguishes_slot_freshness_from_send_data_age(packet):
     assert digest_result.binding["slot_freshness_minutes"] == 142
     assert digest_result.binding["send_data_age_minutes"] == 387
     assert digest_result.binding["send_delay_minutes"] == 245
+
+
+@pytest.mark.parametrize("invalid_price", [True, "3.50"])
+def test_digest_checks_original_price_type_before_display_projection(packet, invalid_price):
+    bundle, receipt = packet
+    manifest = bundle["manifest"]
+    code, = manifest["universe"]
+    bundle["parts"]["details"][code]["quote"]["price"] = invalid_price
+    manifest["parts_hashes"] = compute_parts_hashes(bundle["parts"])
+    receipt.update(bundle_id=digest(manifest), manifest_hash=digest(manifest))
+    with pytest.raises(ValueError, match="finite published price required"):
+        build(packet)

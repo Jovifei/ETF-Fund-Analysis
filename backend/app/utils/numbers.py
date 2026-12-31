@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from typing import Any
 
 
@@ -10,6 +11,11 @@ def finite_or_none(value: Any) -> float | None:
     except (TypeError, ValueError):
         return None
     return result if math.isfinite(result) else None
+
+
+def is_finite_number(value: Any) -> bool:
+    """Accept JSON numbers representable as floats, without coercing strings or booleans."""
+    return type(value) in (int, float) and abs(value) <= sys.float_info.max
 
 
 def clamp(value: float, lower: float, upper: float) -> float:

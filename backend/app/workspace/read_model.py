@@ -7,6 +7,7 @@ Private holdings are joined per request and never enter a shared response cache.
 from __future__ import annotations
 
 from app.utils.horizons import DEFAULT_RESEARCH_HORIZONS, forecast_evidence
+from app.utils.numbers import is_finite_number
 import json
 from collections import OrderedDict
 from datetime import UTC, datetime, time
@@ -127,12 +128,15 @@ def quote_view(quote, settings: Settings, *, as_of: datetime | None = None) -> d
     reference = market_time(as_of or datetime.now(UTC))
     age = (reference.astimezone(UTC) - observed.astimezone(UTC)).total_seconds() if observed else None
     state = "mock" if mock else "unverified" if not quote.timestamp_verified else "degraded" if quote.degraded_reason else "stale" if age is None or age < 0 or age > 600 else "observed"
-    price = number(quote.price)
-    if isinstance(quote.price, bool) or price is None or price <= 0:
+    price = quote.price
+    if not is_finite_number(price) or price <= 0:
         price, state = None, "invalid"
+    change = quote.pct_change
+    change_ratio = change / 100 if price is not None and is_finite_number(change) else None
     source_time_missing = str(quote.degraded_reason or "").startswith("source_timestamp_missing")
     return {
-        "price": price, "change_ratio": number(quote.pct_change / 100) if quote.pct_change is not None else None,
+        "price": price,
+        "change_ratio": change_ratio,
         "status": state, "source_time": None if source_time_missing else iso(observed), "fetched_at": iso(quote.fetched_at),
         "source": quote.source, "timestamp_verified": bool(quote.timestamp_verified),
         "is_realtime": bool(quote.is_realtime and state == "observed"), "is_mock": mock,
@@ -444,7 +448,7 @@ def instrument_detail(db: Session, settings: Settings, code: str, user_id: int |
     display_values = (research_last or {}).get("indicators") or (indicator.values_json if indicator and not issue else {})
     indicator_as_of = research_last["date"] if research_last and display_values else iso(indicator.as_of_date) if indicator and not issue else None
     if view_quote["price"] is None and last:
-        view_quote = {**view_quote, "price": last["close"], "status": "historical_close",
+        view_quote = {**view_quote, "price": last["close"], "change_ratio": None, "status": "historical_close",
                       "source": last["source"], "source_time": last["date"],
                       "price_basis": "historical_close", "is_realtime": False}
     if issue:

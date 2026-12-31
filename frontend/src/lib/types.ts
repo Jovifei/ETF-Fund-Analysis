@@ -9,7 +9,7 @@ export interface ContextReadView {
   research_source?: 'local_bundle' | 'database'; index_history_available?: boolean;
 }
 export interface Metric { label?: string; kind?: string; status?: string; value?: number | null; j?: number | null; [key: string]: unknown }
-export interface Quote { price: number | null; change_ratio?: number | null; status: string; source_time?: string | null; fetched_at?: string | null; source?: string | null; is_mock?: boolean }
+export interface Quote { price: number | null; price_basis?: string | null; change_ratio?: number | null; status: string; source_time?: string | null; fetched_at?: string | null; source?: string | null; is_mock?: boolean }
 export interface ModuleAvailability { status: string; reason_code: string | null; by_horizon?: Record<string, { status: string; reason_code: string | null }> }
 export interface DetailAvailability { instrument: ModuleAvailability; price: ModuleAvailability; history: ModuleAvailability; price_basis: ModuleAvailability; indicators: ModuleAvailability; volume: ModuleAvailability; forecasts: ModuleAvailability; decision: ModuleAvailability; support_resistance?: ModuleAvailability }
 export interface StructureEvidence { kind: string; text: string; bar_index?: number | null }

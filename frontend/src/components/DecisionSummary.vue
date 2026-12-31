@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 import {withGeneration} from '../lib/generation'
-import { num, pct, record, stamp, grades } from '../lib/format'
+import { num, pct, record, stamp, grades, returnLabel } from '../lib/format'
 import { decisionRows, historicalClose, explainStatus, shortStatus, resultGrade, sectorTimingDigest } from '../lib/decisionSummary'
 import DeferredContent from './DeferredContent.vue'
 import SampleFrequency from './SampleFrequency.vue'
@@ -62,7 +62,7 @@ function horizonInput(event:Event){emit('controls',{filter:props.filter,horizon:
         <template #preview><RouterLink :to="withGeneration(`/etf/${row.ts_code}`,board?.generation as string|number|undefined)" class="mobile-instrument"><strong>{{row.name}}</strong><span class="mono">{{row.ts_code}}</span><span class="mobile-link-hint" aria-hidden="true">›</span></RouterLink></template>
         <div class="rationale"><p class="mobile-reason">{{ row.grade_reason === 'selected_horizon_grade_not_published' ? '所选期限的分级未发布' : row.grade_reason || '原因待核验' }}</p>
         <p class="small-note row-health">{{shortStatus(row)}}</p></div>
-        <div class="mobile-price-pair"><div><small>历史收盘 · {{historicalClose(row).date??'日期未知'}}</small><strong>{{num(historicalClose(row).price,3)}}</strong></div><div><small>涨跌幅 · {{record(row.returns).as_of_date??'日期待核验'}}</small><strong :class="direction(record(row.returns).today)">{{pct(record(row.returns).today)}}</strong></div></div>
+        <div class="mobile-price-pair"><div><small>历史收盘 · {{historicalClose(row).date??'日期未知'}}</small><strong>{{num(historicalClose(row).price,3)}}</strong></div><div><small>{{ returnLabel(row.returns) }} · {{record(row.returns).as_of_date??'日期待核验'}}</small><strong :class="direction(record(row.returns).today)">{{pct(record(row.returns).today)}}</strong></div></div>
         <p class="small-note">支撑带 {{num(record(record(row.entry_exit_ref).support_zone).low,3)}}–{{num(record(record(row.entry_exit_ref).support_zone).high,3)}} · 压力带 {{num(record(record(row.entry_exit_ref).resistance_zone).low,3)}}–{{num(record(record(row.entry_exit_ref).resistance_zone).high,3)}} · {{record(row.theme_relative_strength).label??'主题相对强弱不足'}}</p>
         <div class="mobile-study">
   <small>{{ horizon }} 日历史上涨频率 · 相似样本，未校准</small>

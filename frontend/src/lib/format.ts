@@ -1,4 +1,4 @@
-import type { Forecast, Metric, SupportLevel } from './types'
+import type { Forecast, Metric, Quote, SupportLevel } from './types'
 export const horizons = [1, 3, 7, 20, 60] as const
 export const horizonLabels: Record<number, string> = { 1: '明日', 3: '3日', 7: '7日', 20: '一个月', 60: '3个月' }
 export const grades = ['可加仓', '可入场', '可试探', '观望', '减仓']
@@ -32,6 +32,25 @@ export function stamp(value: unknown, withDate = true): string {
 export function olderThan(value: string | null | undefined, seconds: number) { const date = parseTimestamp(value); return !date || Date.now() - date.valueOf() > seconds * 1000 }
 export function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {} }
 export function numeric(value: unknown): number | null { return typeof value === 'number' && Number.isFinite(value) ? value : null }
+export function returnLabel(returns: unknown): string {
+  switch (record(returns).basis) {
+    case 'confirmed_daily_close': return '收盘涨跌'
+    case 'dated_quote_observation': return '报价涨跌'
+    case 'provisional_research_observation': return '暂算涨跌'
+    default: return '口径待核'
+  }
+}
+
+export function historicalQuote(quote: Quote): boolean {
+  return quote.status === 'historical_close' || quote.price_basis === 'historical_close'
+}
+
+export function quoteChange(quote: Quote): number | null {
+  if (!quote.status || historicalQuote(quote) || quote.status === 'invalid' || quote.status === 'missing') return null
+  if ((numeric(quote.price) ?? 0) <= 0) return null
+  return numeric(quote.change_ratio)
+}
+
 export function levelPrice(level: SupportLevel | number | null | undefined): number | null { return typeof level === 'number' ? level : numeric(level?.price ?? level?.level) }
 export function levelDirection(level: SupportLevel): 'support' | 'resistance' | 'unknown' {
   // Nullish kind is absent; any explicit unknown kind must not borrow type's direction.
@@ -88,7 +107,7 @@ export function relativeAge(value: unknown, now = Date.now()): RelativeAge {
   const delta = now - date.valueOf()
   return delta < 0 ? { valid: true, future: true, hours: null } : { valid: true, future: false, hours: delta / 3600000 }
 }
-export const statusNames: Record<string, string> = { external_unverified: '外部来源未验证', invalid: '数据异常', queued: '等待处理', running: '处理中', completed: '待审核结果', succeeded: '已完成', partial: '部分完成', failed: '失败', cancelled: '已取消', expired: '已过期', pending: '待审核', accepted: '已采纳', rejected: '未采纳', mock: '演示数据', observed: '最近观测', fresh: '快照时有效', stale: '历史数据', unverified: '未核验', missing: '缺失', degraded: '已降级', research: '研究用途', incomplete: '证据不完整', active: '已配对', revoked: '已撤销', preview: '待确认', confirmed: '已导入', undone: '已撤销导入' }
+export const statusNames: Record<string, string> = { external_unverified: '外部来源未验证', invalid: '数据异常', historical_close: '历史收盘', queued: '等待处理', running: '处理中', completed: '待审核结果', succeeded: '已完成', partial: '部分完成', failed: '失败', cancelled: '已取消', expired: '已过期', pending: '待审核', accepted: '已采纳', rejected: '未采纳', mock: '演示数据', observed: '最近观测', fresh: '快照时有效', stale: '历史数据', unverified: '未核验', missing: '缺失', degraded: '已降级', research: '研究用途', incomplete: '证据不完整', active: '已配对', revoked: '已撤销', preview: '待确认', confirmed: '已导入', undone: '已撤销导入' }
 export function statusName(value: unknown) { return typeof value === 'string' ? statusNames[value] ?? value : '未知' }
 
 export const wyckoffLabels: Record<string, string> = { unknown: '未知', accumulation: '吸筹', markup: '拉升', distribution: '派发', markdown: '下跌', reaccumulation: '再吸筹', redistribution: '再派发', range: '震荡' }

@@ -2,7 +2,7 @@
 import {nextTick, ref} from 'vue'
 import {useQuery} from '../lib/query'
 import {api,errorText} from '../lib/api'
-import {num,pct,direction,stamp} from '../lib/format'
+import {num,pct,direction,quoteChange,historicalQuote,stamp} from '../lib/format'
 import type {SearchItem} from '../lib/types'
 import PageState from '../components/PageState.vue'
 import Badge from '../components/Badge.vue'
@@ -47,8 +47,8 @@ async function remove(id: number, index: number, event: MouseEvent) {
       <tr>
         <th scope="col">ETF</th>
         <th scope="col">行业</th>
-        <th scope="col" class="numeric">最后报价</th>
-        <th scope="col" class="numeric">涨跌</th>
+        <th scope="col" class="numeric">观测价格</th>
+        <th scope="col" class="numeric">报价涨跌</th>
         <th scope="col">数据状态</th>
         <th scope="col">操作</th>
       </tr>
@@ -60,8 +60,8 @@ async function remove(id: number, index: number, event: MouseEvent) {
           <small>{{item.ts_code}}</small>
         </td>
         <td class="theme">{{item.theme}}</td>
-        <td class="numeric"><span class="compact-label" aria-hidden="true">最后报价</span>{{num(item.quote.price,3)}}</td>
-        <td class="numeric" :class="direction(item.quote.change_ratio)"><span class="compact-label" aria-hidden="true">涨跌</span>{{pct(item.quote.change_ratio)}}</td>
+        <td class="numeric"><span class="compact-label" aria-hidden="true">观测价格</span>{{num(item.quote.price,3)}}<small v-if="historicalQuote(item.quote)">历史收盘</small></td>
+        <td class="numeric" :class="direction(quoteChange(item.quote))"><span class="compact-label" aria-hidden="true">报价涨跌</span>{{pct(quoteChange(item.quote))}}</td>
         <td class="quote-status">
           <Badge :value="item.quote.status"/>
           <small v-if="item.quote.source_time || !item.unpriced_reason">{{stamp(item.quote.source_time)}}</small>
