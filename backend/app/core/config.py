@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     # Audited maintenance exceptions in local_bundle mode; only refresh_decision_board is honoured.
     display_only_allowed_tasks: list[str] = Field(default_factory=list)
     local_display_v2_store_root: str = str(PROJECT_ROOT / '.local' / 'local-display-v2')
+    # Opt in on the display receiver. Zero keeps the existing read cache lifetime.
+    local_display_v2_cache_idle_seconds: int = Field(default=0, ge=0, le=86400)
     local_display_v2_max_bytes: int = Field(default=335544320, ge=1024, le=536870912)  # ~20 x 16MiB bundles
     local_display_v2_max_decompressed_bytes: int = Field(default=67108864, ge=1024, le=67108864)
     # C1: bounded parallel network fetch for the private daily-bar refresh.
