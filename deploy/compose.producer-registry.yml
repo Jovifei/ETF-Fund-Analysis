@@ -1,0 +1,16 @@
+# Opt in before compose.api-only.yml. No automatic creation of a missing registry.
+x-producer-registry: &producer-registry
+  type: bind
+  source: "${REVIEWED_REGISTRY:?Provide the reviewed registry file path}"
+  target: /app/config/bundle_identity_registry.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  api:
+    volumes: [*producer-registry]
+  worker:
+    volumes: [*producer-registry]
+  scheduler:
+    volumes: [*producer-registry]

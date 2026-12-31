@@ -43,6 +43,7 @@ def _plan():
     ("after", "swapped"), ("after", "writable"), ("before", "missing_config"),
     ("after", "wrong_project"), ("before", "unknown"), ("after", "extra_replica"),
     ("before", "late_replica"), ("before", "changed_contents"), ("after", "conflict"),
+    ("before", "missing_revision"), ("after", "duplicate_revision"),
 ])
 def test_three_roles_must_match_the_selected_phase(monkeypatch, phase, change):
     plan = _plan()
@@ -52,11 +53,16 @@ def test_three_roles_must_match_the_selected_phase(monkeypatch, phase, change):
 
     def inspect(name, projection):
         role = name.split("-")[1]
+        assert "GIT_COMMIT_SHA=" + code in projection
         assert "SHADOW_SYNC_CODE_SHA=" + code in projection
         assert "SHADOW_SYNC_CONFIG_HASH=" + config in projection
         assert "SHADOW_SYNC_ENABLED=true" in projection
         assert "bundle_identity_registry.json" in projection and ".RW" in projection
-        fields = [role, "demo", "true", ids[role], "display", "disabled", "code", "config", "enabled", "readonly"]
+        fields = [role, "demo", "true", ids[role], "display", "disabled", "code", "config", "enabled", "readonly", "revision"]
+        if role == "worker" and change == "missing_revision":
+            fields.remove("revision")
+        if role == "scheduler" and change == "duplicate_revision":
+            fields.append("revision")
         if role == "api" and change == "wrong_id":
             fields.remove("code")
         if role == "worker" and change == "missing_config":
@@ -148,17 +154,19 @@ def test_running_roles_uses_only_project_service_labels(monkeypatch):
 
 def test_every_monitored_environment_key_emits_unexpected_value_marker():
     projection = guard.producer_projection("a" * 40, "b" * 64)
-    for key in ("SHADOW_SYNC_CODE_SHA", "SHADOW_SYNC_CONFIG_HASH", "SHADOW_SYNC_ENABLED",
+    for key in ("GIT_COMMIT_SHA", "SHADOW_SYNC_CODE_SHA", "SHADOW_SYNC_CONFIG_HASH", "SHADOW_SYNC_ENABLED",
                 "SCHEDULER_ENABLED", "WORKSPACE_RESEARCH_SOURCE"):
         assert f'upper (index (split . "=") 0)) "{key}"' in projection
     assert "|conflict" in projection
 
 
-@pytest.mark.parametrize("defect", ["", "worker", "scheduler", "replica", "changed", "conflict", "writable"])
+@pytest.mark.parametrize("defect", ["", "worker", "scheduler", "replica", "changed", "conflict", "writable", "missing_revision"])
 def test_explicit_api_topology_rejects_residual_or_changed_roles(monkeypatch, defect):
     data = _plan()
     cid = "a" * 64
-    fields = ["api", "demo", "true", cid, "code", "config", "disabled", "display", "enabled", "readonly"]
+    fields = ["api", "demo", "true", cid, "code", "config", "disabled", "display", "enabled", "readonly", "revision"]
+    if defect == "missing_revision":
+        fields.remove("revision")
     if defect == "conflict":
         fields.append("conflict")
     if defect == "writable":

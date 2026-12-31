@@ -8,6 +8,7 @@ Advancing the producer is a deliberate, recorded act, never a deploy side effect
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from datetime import date
@@ -54,8 +55,30 @@ def validate_registry(data) -> list[dict]:
     return identities
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate registry field")
+        result[key] = value
+    return result
+
+
+def registry_snapshot(registry=None) -> tuple[list[dict], str]:
+    """Validate exactly the bytes hashed for producer deployment checks."""
+    path = Path(registry) if registry is not None else DEFAULT_REGISTRY
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("invalid registry file")
+    with path.open("rb") as stream:
+        raw = stream.read(262145)
+    if len(raw) > 262144:
+        raise ValueError("registry too large")
+    entries = validate_registry(json.loads(raw.decode("utf-8"), object_pairs_hook=unique_fields))
+    return entries, hashlib.sha256(raw).hexdigest()
+
+
 def load_identities(path=None) -> list[dict]:
-    return validate_registry(json.loads(Path(path or DEFAULT_REGISTRY).read_text(encoding="utf-8")))
+    return registry_snapshot(path)[0]
 
 
 def approved_identity(code_sha: str, config_hash: str, *, path=None) -> dict | None:

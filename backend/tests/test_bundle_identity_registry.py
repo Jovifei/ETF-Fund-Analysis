@@ -100,3 +100,51 @@ def test_plan_checks_both_identities_and_hashes_exact_release_file(tmp_path, cap
         path.write_bytes(broken)
         assert cli.main(args) == 1
         assert json.loads(capsys.readouterr().out) == {"status": "blocked"}
+
+
+@pytest.mark.parametrize("fault", ["duplicate", "nested", "oversized", "symlink"])
+def test_single_identity_uses_the_same_strict_file_as_a_plan(tmp_path, capsys, fault):
+    cli = load_cli("check_bundle_identity")
+    path = tmp_path / "reviewed.json"
+    raw = bundle_identity.DEFAULT_REGISTRY.read_bytes()
+    if fault == "duplicate":
+        raw = b'{"identities":[],' + raw.lstrip()[1:]
+    if fault == "nested":
+        raw = raw.replace(b'"code_sha":', b'"code_sha":"other","code_sha":', 1)
+    if fault == "oversized":
+        raw += b' ' * 262144
+    if fault == "symlink":
+        try:
+            path.symlink_to(bundle_identity.DEFAULT_REGISTRY)
+        except OSError:
+            pytest.skip("symlinks unavailable")
+    else:
+        path.write_bytes(raw)
+    with pytest.raises(ValueError):
+        bundle_identity.load_identities(path)
+    assert cli.main(["--registry", str(path), "--code-sha", QUALIFIED_CODE_SHA,
+                     "--config-hash", CURRENT_CONFIG_HASH]) == 1
+    assert json.loads(capsys.readouterr().out) == {"status": "blocked"}
+
+
+def test_pinned_plan_rejects_reformatted_or_unreviewed_registry(tmp_path, capsys):
+    import hashlib
+
+    cli = load_cli("check_bundle_identity")
+    path = tmp_path / "reviewed.json"
+    raw = bundle_identity.DEFAULT_REGISTRY.read_bytes()
+    path.write_bytes(raw)
+    approved = hashlib.sha256(raw).hexdigest()
+    args = ["--registry", str(path), "--code-sha", QUALIFIED_CODE_SHA, "--config-hash", CURRENT_CONFIG_HASH,
+            "--rollback-code-sha", CURRENT_CODE_SHA, "--rollback-config-hash", CURRENT_CONFIG_HASH,
+            "--registry-sha256", approved]
+    assert cli.main(args) == 0
+    assert json.loads(capsys.readouterr().out)["registry_sha256"] == approved
+    for wrong in ("", "0" * 64, approved.upper()):
+        assert cli.main(args[:-1] + [wrong]) == 1
+        assert json.loads(capsys.readouterr().out) == {"status": "blocked"}
+    assert cli.main(args[:6] + args[-2:]) == 1
+    assert json.loads(capsys.readouterr().out) == {"status": "blocked"}
+    path.write_bytes(raw + b" ")
+    assert cli.main(args) == 1
+    assert json.loads(capsys.readouterr().out) == {"status": "blocked"}

@@ -98,6 +98,8 @@ def producer_projection(code, config):
     expected = {
         "WORKSPACE_RESEARCH_SOURCE": ("local_bundle", "display"),
         "SCHEDULER_ENABLED": ("false", "disabled"),
+        # Same producer metadata required by observe_local_cadence. The image has its own OCI revision.
+        "GIT_COMMIT_SHA": (code, "revision"),
         "SHADOW_SYNC_CODE_SHA": (code, "code"),
         "SHADOW_SYNC_CONFIG_HASH": (config, "config"),
         "SHADOW_SYNC_ENABLED": ("true", "enabled"),
@@ -139,13 +141,13 @@ def producers_ok(project, phase, plan, *, api_only=False):
 
     code, config = plan["rollback" if phase == "before" else "target"]
     projection = producer_projection(code, config)
-    expected = ["code", "config", "disabled", "display", "enabled", "readonly"]
+    expected = ["code", "config", "disabled", "display", "enabled", "readonly", "revision"]
     initial = running_roles(project)
     checked = {}
     for role in (("api",) if api_only else ROLES):
         name = f"{project}-{role}-1"
         fields = inspect(name, projection)
-        if (len(fields) != 10 or fields[:3] != [role, project, "true"]
+        if (len(fields) != 4 + len(expected) or fields[:3] != [role, project, "true"]
                 or not re.fullmatch("[0-9a-f]{64}", fields[3]) or sorted(fields[4:]) != expected):
             return False
         if registry_hash(fields[3]) != plan["registry_sha256"]:
