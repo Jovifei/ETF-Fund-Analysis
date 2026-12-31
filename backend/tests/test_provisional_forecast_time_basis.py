@@ -3,14 +3,13 @@ from __future__ import annotations
 import inspect
 from datetime import datetime, time, timedelta
 
-from sqlalchemy import func, select
-
+import pytest
 from app.core.config import PROJECT_ROOT
 from app.models import DailyBar, ForecastSnapshot, Instrument
 from app.services.decision_board_service import DecisionBoardService
 from app.services.etf_1430_service import ETF1430WorkbenchService
 from app.services.kline_stabilization_service import KlineStabilizationService
-
+from sqlalchemy import func, select
 
 FORECAST_PROVENANCE_FIELDS = {
     "source",
@@ -18,6 +17,15 @@ FORECAST_PROVENANCE_FIELDS = {
     "as_of_date",
     "intraday_provisional_used",
 }
+
+
+@pytest.fixture(name="db_session")
+def _isolated_board_session(db_session):
+    # The shared session commits after teardown. Neither a future nor a current test board may escape.
+    try:
+        yield db_session
+    finally:
+        db_session.rollback()
 
 
 def _assert_settled_daily_forecasts(items: list[dict]) -> None:
