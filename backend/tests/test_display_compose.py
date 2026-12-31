@@ -17,10 +17,12 @@ def render(overlay, services, tmp_path, *, profile=""):
     env = dict(os.environ, COMPOSE_DISABLE_ENV_FILE="1", COMPOSE_PROFILES=profile)
     if subprocess.run(["docker", "compose", "version"], env=env, capture_output=True).returncode:
         pytest.skip("Docker Compose unavailable")
+    overlays = (overlay,) if isinstance(overlay, str) else overlay
+    flags = [part for name in overlays for part in ("-f", str(ROOT / "deploy" / name))]
     source = tmp_path / "base.json"
     source.write_text(json.dumps({"services": services}), encoding="utf-8")
     result = subprocess.run(
-        ["docker", "compose", "-p", "isolated", "-f", str(source), "-f", str(ROOT / "deploy" / overlay),
+        ["docker", "compose", "-p", "isolated", "-f", str(source), *flags,
          "config", "--format", "json"],
         check=True, env=env, capture_output=True, timeout=30,
     )
@@ -73,3 +75,29 @@ def test_explicit_api_only_removes_background_even_with_scheduled_profile(tmp_pa
         assert view["db"]["image"] == "fixture:local"
         assert not any("backup" in key.lower() for key in view["api"]["environment"])
         assert not view["api"].get("volumes")
+
+
+@pytest.mark.parametrize("api_only", [False, True])
+def test_registry_file_is_explicit_read_only_and_not_auto_created(tmp_path, monkeypatch, api_only):
+    base = {role: {"image": "fixture:local"} for role in ("api", "worker", "scheduler", "db")}
+    base["api"]["volumes"] = ["/data:/data", "/old:/app/config/bundle_identity_registry.json"]
+    overlays = ["compose.producer-registry.yml"]
+    if api_only:
+        overlays.append("compose.api-only.yml")
+    source = tmp_path / "verified.json"
+    monkeypatch.delenv("REVIEWED_REGISTRY", raising=False)
+    with pytest.raises(subprocess.CalledProcessError):
+        render(overlays, base, tmp_path, profile="*")
+    monkeypatch.setenv("REVIEWED_REGISTRY", str(source))
+    rendered = render(overlays, base, tmp_path, profile="*")
+    assert not source.exists()
+    roles = {"api"} if api_only else {"api", "worker", "scheduler"}
+    assert set(rendered) == roles | {"db"}
+    assert not rendered["db"].get("volumes")
+    for role in roles:
+        volumes = rendered[role]["volumes"]
+        mount, = [v for v in volumes if v["target"] == "/app/config/bundle_identity_registry.json"]
+        assert mount["type"] == "bind" and mount["read_only"]
+        assert not mount.get("bind", {}).get("create_host_path")
+        assert Path(mount["source"]) == source
+    assert any(v["target"] == "/data" for v in rendered["api"]["volumes"])

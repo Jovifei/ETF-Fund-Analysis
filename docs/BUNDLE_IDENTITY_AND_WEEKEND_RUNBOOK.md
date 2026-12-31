@@ -47,6 +47,7 @@ set -euo pipefail
 set -C
 python scripts/check_bundle_identity.py \
   --registry "$REVIEWED_REGISTRY" \
+  --registry-sha256 "$REVIEWED_REGISTRY_SHA256" \
   --code-sha "$TARGET_CODE_SHA" --config-hash "$TARGET_CONFIG_HASH" \
   --rollback-code-sha "$PREVIOUS_CODE_SHA" --rollback-config-hash "$PREVIOUS_CONFIG_HASH" > "$NEW_PLAN_FILE"
 sha256sum "$NEW_PLAN_FILE"
@@ -60,6 +61,13 @@ python3 scripts/check_display_overlay.py producers "$DISPLAY_PROJECT" --phase be
 ```
 
 通过只代表登记和运行配置相符。按 [发布清单](../OPERATIONS.md) 另核同提交 CI、制品、两次容量、时钟、迁移、隔离恢复和切换窗口。保留原任务、队列、上次受理指针和发布材料，避免两个生产者同时运行。采用后仅重跑最后的检查，把 `before` 改成 `after`。保留原输入与固定的摘要。核对后台心跳、登录隔离、工作台首页与静态资源、默认页同批 34 只，确认来源审计和新鲜度。身份检查通过仍需独立执行 `scripts/workspace_image_smoke.py`。任一不符，恢复旧镜像、登记表、身份、指针和唯一旧任务，重新验旧版，留存失败记录。
+
+### 登记原件与应用版本分开验收
+
+1. 先由本机从独立的已审发布记录取得原始文件摘要 `REVIEWED_REGISTRY_SHA256`。不得使用待验文件现场计算的值充当批准值。双身份命令带上这个参数后，任何字节变化、错误回退身份或重复 JSON 键都会阻断。兼容旧命令的单对查询无法替代双阶段验收。即使发布只改网站，也要核实现用和撤回所需的生产者均在登记内。
+2. 发布窗口获批后，使用已审原件的绝对路径作为 `REVIEWED_REGISTRY` 并导出到 Compose 进程。先独立核对源是普通文件、无符号链接、目录受控且原件不被原地改写。把 `deploy/compose.producer-registry.yml` 追加到已有应用配置后，执行仅展示模式时最后追加 `deploy/compose.api-only.yml`。两种方式都要求支持长格式文件级只读 bind，禁用源路径自动创建。只在本机使用合成输入渲染，避免输出运行环境和凭据。核对原端口、网络、健康检查及其他数据卷保留。
+3. 应用版本取镜像 OCI revision。展示进程中的 `GIT_COMMIT_SHA` 和 `SHADOW_SYNC_CODE_SHA` 在此拓扑均代表已批生产者，两者应各出现一次且相同。配置摘要、禁用调度和展示来源也须匹配。登记文件通过容器内两次读取摘要核对，任何角色配置、实例集合或摘要不一致都停止。只读挂载本身不能证明上游文件未变动。
+4. 旧挂载缺少现用或回退身份时先停止。单独申请登记挂载的修复窗口，验证应用继续读取原生产者的数据，全程保留现有任务。只有正式身份另获批准后才能变更生产者。所有备份和恢复演练只在本机进行，云端不创建备用副本或额外运行栈。切换失败时保留能识别现用和回退身份的已审核原件，恢复上个验证过的版本、动作和配置后重验；不把已知不合格的登记文件恢复为合格依据。
 
 ### 生产者替换与本机恢复
 
