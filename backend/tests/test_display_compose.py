@@ -67,6 +67,7 @@ def test_explicit_api_only_removes_background_even_with_scheduled_profile(tmp_pa
         view = render("compose.api-only.yml", base, tmp_path, profile=profile)
         assert set(view) == {"api", "db"}
         assert view["api"]["environment"]["KEEP"] == "yes"
+        assert view["api"]["environment"]["LOCAL_DISPLAY_V2_CACHE_IDLE_SECONDS"] == "300"
         assert view["api"]["environment"]["SCHEDULER_ENABLED"] == "false"
         assert view["api"]["environment"]["WORKSPACE_RESEARCH_SOURCE"] == "local_bundle"
         assert view["db"]["image"] == "fixture:local"

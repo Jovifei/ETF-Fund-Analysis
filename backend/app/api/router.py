@@ -142,6 +142,9 @@ def health(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict:
     db.execute(text("SELECT 1"))
+    if settings.workspace_research_source == "local_bundle" and settings.local_display_v2_cache_idle_seconds:
+        from app.workspace.local_display_read import release_idle_display_cache
+        release_idle_display_cache(settings.local_display_v2_store_root, settings.local_display_v2_cache_idle_seconds)
     return {
         "status": "ok",
         "app": settings.app_name,

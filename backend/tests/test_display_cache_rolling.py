@@ -335,3 +335,53 @@ def test_concurrent_release_cannot_forget_proofs_or_invalidate_a_reader(tmp_path
             assert store.load_bundle()["manifest"]["sequence"] == sequence
         future.result(timeout=10)
     assert store.load_previous_bundle()["manifest"]["sequence"] == 8
+
+
+@pytest.mark.parametrize("case", ["before", "boundary", "reset", "wrong_root", "off", "database", "two", "busy"])
+def test_idle_health_releases_only_unused_display_tree(tmp_path, monkeypatch, case):
+    from unittest.mock import Mock
+
+    from app.api.router import health
+    from app.core.config import Settings
+    from app.workspace import local_display_read as m
+
+    m.clear_bundle_cache()
+    monkeypatch.setattr(m, "_BUNDLE_CACHE_MAX", 2 if case == "two" else 1)
+    clock = [100.]
+    monkeypatch.setattr(m, "monotonic", lambda: clock[0])
+    settings = Settings(_env_file=None, workspace_research_source="database" if case == "database" else "local_bundle",
+                        local_display_v2_store_root=str(tmp_path / "other" if case == "wrong_root" else tmp_path),
+                        local_display_v2_cache_idle_seconds=0 if case == "off" else 300)
+    store = LocalDisplayStore(tmp_path)
+    first, second = candidate(1), candidate(2)
+    store.publish(first)
+    store.publish(second)
+    active = store.load_current()
+    assert active == second and len(m._BUNDLE_CACHE) == 1
+    before = {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    proofs = dict(m._GENERATION_PROOFS)
+    assert proofs
+    clock[0] += 299
+    if case == "reset":
+        assert store.load_current() is active
+    if case != "before":
+        clock[0] += 1
+    db = Mock()
+    if case == "busy":
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            with m._BUNDLE_CACHE_LOCK:
+                assert pool.submit(health, db, settings).result(timeout=3)["status"] == "ok"
+    else:
+        assert health(db, settings)["status"] == "ok"
+    assert len(m._BUNDLE_CACHE) == (0 if case == "boundary" else 1)
+    assert before == {p: p.read_bytes() for p in tmp_path.iterdir() if p.is_file()}
+    assert proofs == dict(m._GENERATION_PROOFS) and active == second
+    assert store.load_current() == second and store.load_previous_bundle()["manifest"] == first["manifest"]
+    assert store.publish(second)["status"] == "already_accepted"
+    m.clear_bundle_cache()
+
+
+def test_idle_expiration_default_off():
+    from app.core.config import Settings
+    assert Settings(_env_file=None).local_display_v2_cache_idle_seconds == 0

@@ -12,6 +12,7 @@ import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 from app.workspace.local_display_contract import (
@@ -105,6 +106,7 @@ _BUNDLE_CACHE_MAX = _cache_entries_from_env()
 _BUNDLE_CACHE: "OrderedDict[tuple, dict[str, Any]]" = OrderedDict()
 _GENERATION_PROOFS: OrderedDict[tuple[str, bytes], tuple[str, int, str, str]] = OrderedDict()
 _BUNDLE_CACHE_LOCK = threading.Lock()
+_LAST_SINGLE_READ = 0.0
 
 
 def clear_bundle_cache() -> None:
@@ -112,6 +114,20 @@ def clear_bundle_cache() -> None:
         _BUNDLE_CACHE.clear()
         _GENERATION_PROOFS.clear()
 
+
+
+def release_idle_display_cache(store_dir: str | Path, idle_seconds: int) -> None:
+    """Best effort on health probes. Never queue behind a load or touch disk."""
+    if _BUNDLE_CACHE_MAX != 1 or idle_seconds <= 0 or not _BUNDLE_CACHE_LOCK.acquire(blocking=False):
+        return
+    try:
+        if _BUNDLE_CACHE and monotonic() - _LAST_SINGLE_READ >= idle_seconds:
+            key = next(iter(_BUNDLE_CACHE))
+            if Path(key[0]).parent == Path(store_dir):
+                # Retain a local reference until the cache lock is released.
+                _evicted = _BUNDLE_CACHE.pop(key)
+    finally:
+        _BUNDLE_CACHE_LOCK.release()
 
 
 def release_single_entry_for_upload(store_dir: str | Path) -> None:
@@ -148,6 +164,7 @@ class LocalDisplayStore:
 
     def _load_file(self, path: Path, *, expected_id: str | None = None,
                    force_disk: bool = False) -> dict[str, Any] | None:
+        global _LAST_SINGLE_READ
         match = self.FILE_RE.fullmatch(path.name)
         if not match or path.parent != self.store_dir or path.is_symlink():
             return None
@@ -193,6 +210,8 @@ class LocalDisplayStore:
                         _BUNDLE_CACHE[key] = (value, identity)
                         while len(_BUNDLE_CACHE) > _BUNDLE_CACHE_MAX:
                             _BUNDLE_CACHE.popitem(last=False)
+                if _BUNDLE_CACHE_MAX == 1 and not force_disk:
+                    _LAST_SINGLE_READ = monotonic()
             if expected_id is not None and identity != expected_id:
                 return None
             return value
