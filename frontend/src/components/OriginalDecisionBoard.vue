@@ -5,7 +5,7 @@ import { Star, Search, ChevronDown, ScanEye, TableProperties } from 'lucide-vue-
 import { useQuery } from '../lib/query'
 import { useFavorites } from '../stores/favorites'
 import { errorText } from '../lib/api'
-import { num, pct, direction, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, forecastUsable } from '../lib/format'
+import { num, pct, direction, returnLabel, wyckoffLabel, dowLabel, atrRiskLabel, wyckoffDetail, dowDetail, atrDetail, record, numeric, forecastUsable } from '../lib/format'
 import { decisionRows, historicalClose, explainStatus, shortStatus, publishedResultGrades, resultGrade } from '../lib/decisionSummary'
 import DecisionSummary from './DecisionSummary.vue'
 import FundMoves from './FundMoves.vue'
@@ -135,6 +135,10 @@ const focusPreview = computed(() => {
 })
 
 // Repeat row context only when it differs within the visible table.
+const sharedReturnLabel = computed(() => {
+  const labels = new Set(filteredRows.value.map(row => returnLabel(row.returns)))
+  return labels.size === 1 ? [...labels][0] : null
+})
 const sharedCloseDate = computed(() => {
   const dates = filteredRows.value.map(row => historicalClose(row).date)
   return dates.length > 1 && dates[0] && dates.every(d => d === dates[0]) ? dates[0] : null
@@ -319,13 +323,13 @@ defineExpose({
   <div v-if="!showIframe" class="native-decision-wrapper" :class="{ detailed }">
     <DeferredContent v-if="displayed" class="table-scroll decision-table-wrap" :estimated-height="900" :eager="eager" tabindex="0" role="region" aria-label="完整指标表格">
       <table class="decision-table" :class="{ compact: !detailed }">
-          <caption>收盘、涨跌幅按已确认的日线展示。样本收益及上涨频率为历史相似样本统计，未经校准。</caption>
+          <caption>样本收益及上涨频率为历史相似样本统计，未经校准。</caption>
         <thead>
           <tr>
             <th scope="col" class="fav-heading">自选</th>
             <th scope="col">基金 / 代码<small v-if="allSectorsDeferred">板块未更新</small></th>
             <th scope="col" class="numeric">历史收盘<small v-if="sharedCloseDate">{{ sharedCloseDate }}</small></th>
-            <th scope="col" class="numeric">涨跌幅</th>
+            <th scope="col" class="numeric">{{ sharedReturnLabel ?? '涨跌幅' }}</th>
             <th scope="col">决策分级</th>
             <template v-if="detailed">
               <th scope="col" class="technical">MACD (DIF/DEA)</th>
@@ -366,6 +370,7 @@ defineExpose({
             </td>
             <td class="numeric mono" :class="direction(record(row.returns).today)">
               {{ pct(record(row.returns).today) }}
+              <small v-if="!sharedReturnLabel" class="close-date">{{ returnLabel(row.returns) }}</small>
             </td>
             <td>
               <span class="grade" :data-grade="row.grade">{{ row.grade_reason === 'selected_horizon_grade_not_published' ? '分级未发布' : row.grade ?? '未知' }}</span>

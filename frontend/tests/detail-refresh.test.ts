@@ -120,12 +120,31 @@ describe('detail data refresh lifecycle', () => {
     expect(wrapper.find('[data-testid="close-history"]').exists()).toBe(shown)
   })
 
+  it.each([
+    { status: 'historical_close', price_basis: undefined },
+    { status: 'stale', price_basis: 'historical_close' },
+    { status: 'observed', price_basis: 'historical_close' },
+  ])('does not attach a quote move to a $status close', async fields => {
+    vi.mocked(api).mockImplementation(async (path: string) => path.includes('/chart?') ? chart : {
+      ...detail, quote: { ...detail.quote, ...fields, price: 3.21, change_ratio: 0.0123, source_time: '2026-09-17' },
+    })
+    const card = (await openDetail()).get('[data-testid="detail-result-cards"] article')
+    expect(card.text()).toContain('历史收盘')
+    expect(card.text()).not.toContain('historical_close')
+    expect(card.text()).toContain('3.210')
+    expect(card.text()).toContain('2026-09-17')
+    expect(card.text()).not.toContain('1.23%')
+    expect(card.text()).not.toContain('报价涨跌')
+  })
+
   it('presents price and key levels before detailed research explanations', async () => {
     const wrapper = await openDetail()
     const values = wrapper.get('[data-testid="detail-result-cards"]')
     const explanation = wrapper.get('[data-testid="decision-explanation"]')
     expect(values.element.compareDocumentPosition(explanation.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(values.text()).toContain('最后观测价格')
+    expect(values.text()).toContain('报价涨跌')
+    expect(values.get('article').text()).toContain('0.00%')
     expect(values.text()).toContain('支撑带')
     expect(values.text()).toContain('压力带')
     expect(values.text()).toContain('我的每份成本')

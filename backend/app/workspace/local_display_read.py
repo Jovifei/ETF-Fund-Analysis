@@ -15,6 +15,7 @@ from pathlib import Path
 from time import monotonic
 from typing import Any
 
+from app.utils.numbers import is_finite_number
 from app.workspace.local_display_contract import (
     CONTRACT_VERSION,
     MAX_BUNDLE_BYTES,
@@ -81,12 +82,34 @@ def quote_display_state(raw: dict[str, Any], *, expired: bool, now: datetime | N
     except (TypeError, ValueError):
         source_time = None
     age = (reference - source_time).total_seconds() if source_time else None
-    observed = raw.get("status") == "observed"
-    stale = bool(expired) or (observed and (age is None or age < 0 or age > QUOTE_OBSERVATION_MAX_AGE_SECONDS))
-    return {**raw,
-            "status": "stale" if stale else raw.get("status", "missing"),
-            "is_realtime": bool(raw.get("is_realtime")) and observed and not stale,
-            "actionable": False}
+    # Project legacy bundles without changing the signed, shared data.
+    result = {**raw, "actionable": False, "is_realtime": False}
+    status = raw.get("status")
+    price = raw.get("price")
+    if status == "missing" or (not status and price is None):
+        status = "missing"
+        result.update(price=None, change_ratio=None)
+    elif status == "invalid" or not is_finite_number(price) or price <= 0:
+        status = "invalid"
+        result.update(price=None, change_ratio=None)
+    elif status == "historical_close" or raw.get("price_basis") == "historical_close":
+        result.update(price_basis="historical_close", change_ratio=None)
+        if status != "stale":
+            status = "historical_close"
+    elif not status:
+        # A legacy price alone establishes neither its baseline nor a live quote.
+        status = "unverified"
+        result["change_ratio"] = None
+    else:
+        if not is_finite_number(raw.get("change_ratio")):
+            result["change_ratio"] = None
+        if status == "observed":
+            if age is None or age < 0 or age > QUOTE_OBSERVATION_MAX_AGE_SECONDS:
+                status = "stale"
+            elif not expired:
+                result["is_realtime"] = raw.get("is_realtime") is True
+    result["status"] = "stale" if expired else status
+    return result
 
 # Process-wide cache of validated, immutable bundle files.  A bundle is ~16 MB
 # of JSON and ~70 MB once parsed; the overview page fires 5-8 reads at once,

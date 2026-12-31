@@ -3,7 +3,7 @@ import {computed,defineAsyncComponent,ref} from 'vue'
 import {useRoute} from 'vue-router'
 import {useQuery} from '../lib/query'
 import {useVisibleRefresh} from '../lib/useVisibleRefresh'
-import {num,pct,direction,stamp,levelPrice,record,numeric} from '../lib/format'
+import {num,pct,direction,stamp,levelPrice,record,numeric,historicalQuote,quoteChange} from '../lib/format'
 import type {Detail,ChartData,SupportLevel} from '../lib/types'
 import PageState from '../components/PageState.vue'
 import Badge from '../components/Badge.vue'
@@ -99,6 +99,12 @@ const studies = computed<Record<string, Forecast>>(() => {
   return rows
 })
 const themeRank=computed(()=>record(q.data.value?.decision?.theme_relative_strength))
+const isHistorical = computed(() => q.data.value && historicalQuote(q.data.value.quote))
+const displayedChange = computed(() => q.data.value && quoteChange(q.data.value.quote))
+const closeDate = computed(() => {
+  const source = q.data.value?.quote.source_time
+  return typeof source === 'string' && /^\d{4}-\d{2}-\d{2}/.test(source) ? source.slice(0, 10) : '日期待核验'
+})
 const quoteWarning = computed(() => {
   const warnings: Record<string, string> = {
     stale: '报价已过期，仅供回看。', degraded: '报价来源已降级，不能当作实时行情。',
@@ -145,7 +151,15 @@ const supportLevelContext = computed(() => {
 <CloseHistory v-if="chartView && (!chartView.basis_transition || chartBasis) && !q.data.value.history_issue
   && q.data.value.chart_series_id && chartView.series_id === q.data.value.chart_series_id
   && chartView.source_as_of === q.data.value.daily_as_of" :chart="chartView" :research="chartBasis === 'research'"/>
-<div class="detail-result-cards" data-testid="detail-result-cards"><article class="stat-card"><div class="label">最后观测价格<Badge :value="q.data.value.quote.status"/></div><div class="value" :class="direction(q.data.value.quote.change_ratio)">{{num(q.data.value.quote.price,3)}}<span class="delta">{{pct(q.data.value.quote.change_ratio)}}</span></div><small>报价 {{stamp(q.data.value.quote.source_time)}}</small></article><article class="stat-card"><div class="label">支撑带</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{pricePosition}}</small></article><article class="stat-card"><div class="label">压力带</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small v-if="q.data.value.holding">盈亏 <span :class="direction(q.data.value.holding.pnl_ratio)">{{pct(q.data.value.holding.pnl_ratio)}}</span></small><small v-else>持仓未录入</small></article></div>
+<div class="detail-result-cards" data-testid="detail-result-cards"><article class="stat-card">
+  <div class="label">{{ isHistorical ? '历史收盘' : '最后观测价格' }}<Badge v-if="q.data.value.quote.status !== 'historical_close'" :value="q.data.value.quote.status"/></div>
+  <div class="value" :class="direction(displayedChange)">
+    {{ num(q.data.value.quote.price, 3) }}
+    <span v-if="displayedChange != null" class="delta">{{ pct(displayedChange) }}</span>
+  </div>
+  <small v-if="isHistorical">收盘 · {{ closeDate }}</small>
+  <small v-else>{{ displayedChange == null ? '报价' : '报价涨跌' }} · {{ stamp(q.data.value.quote.source_time) }}</small>
+</article><article class="stat-card"><div class="label">支撑带</div><div class="value">{{zoneText(sr?.nearest_support)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_support))}} · {{pricePosition}}</small></article><article class="stat-card"><div class="label">压力带</div><div class="value">{{zoneText(sr?.nearest_resistance)}}</div><small>{{distanceLabel}} {{pct(distance(sr?.nearest_resistance))}} · {{String(themeRank.label??'主题相对强弱不足')}}</small></article><article class="stat-card"><div class="label">我的每份成本</div><div class="value">{{num(q.data.value.holding?.cost_price,3)}}</div><small v-if="q.data.value.holding">盈亏 <span :class="direction(q.data.value.holding.pnl_ratio)">{{pct(q.data.value.holding.pnl_ratio)}}</span></small><small v-else>持仓未录入</small></article></div>
   <div class="level-source">{{ supportLevelContext }}</div>
 <section class="quarter-panel" data-testid="quarter-evidence" aria-label="三个月研究样本">
   <div><h2>三个月 · 60 个交易日</h2><small>历史相似样本上涨频率 · 未校准</small></div>

@@ -7,6 +7,7 @@ import re
 from zoneinfo import ZoneInfo
 
 from app.analysis.contracts import AnalysisEnvelope, AnalysisStatus, VerifiedAnalysisInput
+from app.utils.numbers import is_finite_number
 from app.workspace.local_display_contract import verify_bundle_integrity
 from app.workspace.local_display_read import quote_display_state
 from app.workspace.protocol import safe_text
@@ -88,13 +89,14 @@ def build_digest(*,bundle,receipt,session,slot,recipient_id,now,expected_code_sh
             date.fromisoformat(daily)
         if row.get("grade") is not None and not isinstance(row["grade"],str):
             raise ValueError("published research grade text required")
+        raw_price = raw_quote.get("price")
+        if raw_price is not None and not is_finite_number(raw_price):
+            raise ValueError("finite published price required")
         quote=quote_display_state(raw_quote,expired=False,now=now)
         if quote.get("is_mock") is True or "mock" in str(quote.get("source","")).lower():
             raise ValueError("mock material cannot become a live digest")
         grade=safe_text(str(row.get("grade") or "数据未就绪")[:64])
         price=quote.get("price")
-        if price is not None and (type(price) not in (int,float) or not __import__("math").isfinite(price)):
-            raise ValueError("finite published price required")
         facts.append({"code":code,"research_grade":grade,"daily_as_of":detail.get("daily_as_of"),
                       "price":price,"quote_source_time":quote.get("source_time"),
                       "quote_status":quote.get("status"),"is_realtime":quote.get("is_realtime") is True})
