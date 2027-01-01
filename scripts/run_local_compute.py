@@ -256,6 +256,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         mode = getattr(args, 'cadence_mode', 'full')
         base_path = root / 'state' / 'settled_base.json'
         base = None
+        # Share derived history only within this locked invocation. Each validation
+        # still reads all inputs. The export transaction recomputes independently.
+        history_cache = {}
         if mode in {'fast', 'auto'}:
             try:
                 with phase_diagnostic(args, 'base_validation'):
@@ -266,7 +269,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     if base.get('target_trade_date') != settled_session(settings, run_now).isoformat():
                         raise ValueError('settled session changed')
                     validate_base_manifest(settings, universe, base, code_sha=sha, execution_hash=execution['execution_hash'],
-                                           now=run_now,
+                                           now=run_now, _history_cache=history_cache,
                                            partial_settlement_coverage=base.get('settlement_coverage'))
                 mode = 'fast'
             except (OSError, ValueError, TypeError):
@@ -281,7 +284,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         elif mode in {'fast', 'auto'}:
             results = compute_local_fast(settings, universe, base_manifest=base, code_sha=sha,
                 admission=admission, private_research=private_research, on_task=observer,
-                execution_hash=execution['execution_hash'])
+                execution_hash=execution['execution_hash'], _history_cache=history_cache)
         else:
             results = compute_local(settings, universe=universe, admission=admission, private_research=private_research,
                                     closed_session_research=closed_session_research, on_task=observer,
@@ -345,7 +348,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             if mode in {'fast', 'auto'}:
                 with phase_diagnostic(args, 'base_validation'):
                     validate_base_manifest(settings, universe, base, code_sha=sha, execution_hash=execution['execution_hash'],
-                                           now=run_now,
+                                           now=run_now, _history_cache=history_cache,
                                            partial_settlement_coverage=base.get('settlement_coverage'))
                     validate_fast_result(settings, universe, results)
         validate_fast()

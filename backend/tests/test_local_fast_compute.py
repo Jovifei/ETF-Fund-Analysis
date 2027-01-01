@@ -754,3 +754,31 @@ def test_cached_history_does_not_authorize_changed_inputs(baseline, changed, rea
             db.delete(db.scalar(select(DailyBar).where(DailyBar.instrument_id == 1, DailyBar.trade_date == DAY)))
     with pytest.raises(ValueError, match=reason):
         local.validate_base_manifest(settings, codes, base, code_sha=SHA, now=now, _history_cache=cache)
+
+
+def test_fast_shares_analysis_with_independent_checks_but_not_export_transaction(baseline, monkeypatch):
+    settings, codes, now, engine = baseline
+    base = local.create_base_manifest(settings, codes, code_sha=SHA, now=now)
+    fake_fast_tasks(monkeypatch, now)
+    analyze = local._analyze_base_history
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+        return analyze(*args)
+
+    monkeypatch.setattr(local, "_analyze_base_history", count)
+    cache = {}
+    options = dict(code_sha=SHA, now=now, _history_cache=cache)
+    local.validate_base_manifest(settings, codes, base, **options)
+    local.compute_local_fast(settings, codes, base_manifest=base, private_research=True, **options)
+    local.validate_base_manifest(settings, codes, base, **options)
+    assert len(calls) == 1
+    with Session(engine) as db:
+        assert local._base_state(settings, codes, SHA, now, _db=db, _history_cache=cache) == base
+    assert len(calls) == 2
+    with Session(engine) as db, db.begin():
+        db.scalar(select(DailyBar).where(DailyBar.instrument_id == 3)).amount += 1
+    with pytest.raises(ValueError, match="base snapshot identity invalid"):
+        local.validate_base_manifest(settings, codes, base, **options)
+    assert len(calls) == 3

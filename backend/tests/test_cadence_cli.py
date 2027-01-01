@@ -70,13 +70,18 @@ def test_fast_rechecks_inputs_before_export_and_marks_optional_unavailable(cli, 
         'target_trade_date': settled_day.isoformat(), 'settlement_coverage': coverage}))
     checks = []
     seen_coverage = []
+    caches = []
     monkeypatch.setattr(cli, 'get_current_git_sha', lambda: 'b' * 40)
     def validate_base(*a, **k):
         checks.append('base')
         seen_coverage.append(k.get('partial_settlement_coverage'))
+        caches.append(k.get('_history_cache'))
     monkeypatch.setattr(cli, 'validate_base_manifest', validate_base)
     monkeypatch.setattr(cli, 'validate_fast_result', lambda *a, **k: checks.append('quotes'))
-    monkeypatch.setattr(cli, 'compute_local_fast', lambda *a, **k: [{'status': 'succeeded', 'task_name': 'refresh_quotes'}])
+    def compute_fast(*args, **kwargs):
+        caches.append(kwargs.get('_history_cache'))
+        return [{'status': 'succeeded', 'task_name': 'refresh_quotes'}]
+    monkeypatch.setattr(cli, 'compute_local_fast', compute_fast)
     monkeypatch.setattr(cli, 'build_execution_lineage', lambda *a, **k: {'mode': k['mode'],
         'execution_hash': k['execution_hash'], 'config_file_hash': k['config_file_hash']})
     def export(*a, **k):
@@ -91,6 +96,12 @@ def test_fast_rechecks_inputs_before_export_and_marks_optional_unavailable(cli, 
     # A base built from an accepted 17:40 partial must be revalidated with its
     # coverage proof, otherwise the stored bars stage would be judged failed.
     assert seen_coverage == [coverage, coverage]
+    assert len(caches) == 3 and isinstance(caches[0], dict)
+    assert caches[0] is caches[1] is caches[2]
+    checks.clear()
+    assert cli.cmd_run(run_args) == 0
+    assert caches[3] is caches[4] is caches[5]
+    assert caches[0] is not caches[3]
 
 
 @pytest.mark.parametrize('field,value', [('no_upload', True), ('compute_only', True),
