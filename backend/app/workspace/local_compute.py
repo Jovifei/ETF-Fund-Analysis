@@ -1579,14 +1579,15 @@ def validate_fast_result(settings, universe, results, *, now=None):
 
 
 def compute_local_fast(settings, universe, *, base_manifest, code_sha, admission=None,
-                       private_research=False, now=None, on_task=None, execution_hash=None):
+                       private_research=False, now=None, on_task=None, execution_hash=None,
+                       _history_cache=None):
     """Refresh current observations without fetching history or retraining forecasts."""
     from app.models import DecisionBoardProvisionalInput
     from app.services.execution_policy import TaskExecutionPolicy
     from app.services.task_service import TaskService
     from app.workspace.local_job_ledger import public_error_type
     initial = now or datetime.now(settings.timezone)
-    history_cache = {}
+    history_cache = {} if _history_cache is None else _history_cache
 
     def check_base(at):
         validate_base_manifest(settings, universe, base_manifest, code_sha=code_sha, now=at,
