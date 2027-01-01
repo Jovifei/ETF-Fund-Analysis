@@ -1,7 +1,12 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
+
+from app.db.base import Base
+from app.models import DailyBar, Instrument
 
 from app.workspace.local_reconcile import SHANGHAI, recent_base_days, reconcile_delivery, run_reconcile
 from app.workspace.shadow_bundle import digest
@@ -34,18 +39,33 @@ def test_delivery_states_and_session_filter(tmp_path):
     assert result["latest_matched"]["sequence"] == _seq(day, 14)
 
 
-def test_reconcile_outcomes_mature_or_pending_and_report_local(tmp_path, bootstrapped, db_session):
-    from app.models import DailyBar, Instrument
-    inst = db_session.scalars(select(Instrument)).first()
-    days = sorted(db_session.scalars(select(DailyBar.trade_date).where(DailyBar.instrument_id == inst.id,
-                                                                       DailyBar.adjust == "none")).all())
-    assert len(days) > 8
-    session = days[-1]
+@pytest.fixture
+def outcome_db():
+    engine = create_engine("sqlite://")
+    try:
+        Base.metadata.create_all(engine)
+        with Session(engine) as db:
+            inst = Instrument(ts_code="TEST.SH", symbol="TEST", name="synthetic")
+            db.add(inst)
+            db.flush()
+            for day in (21, 22, 23, 24, 25, 28, 29, 30, 31):
+                db.add(DailyBar(instrument_id=inst.id, trade_date=date(2026, 12, day),
+                                open=1, high=1, low=1, close=1, source="mock", quality_hash=str(day) * 32))
+            db.flush()
+            yield db, inst
+    finally:
+        engine.dispose()
+
+
+def test_reconcile_outcomes_mature_or_pending_and_report_local(tmp_path, outcome_db):
+    db_session, inst = outcome_db
+    session = date(2026, 12, 31)
     outbox = tmp_path / "outbox"; outbox.mkdir()
     ok = lambda bid, seq: {"bundle_id": bid, "manifest_hash": bid, "status": "accepted", "sequence": seq,
                            "received_at": "2026-10-14T06:31:00+00:00"}
     _write(outbox, _seq(session, 14), [inst.ts_code], ok)
     bases = recent_base_days(db_session, session, 6)
+    assert bases == [date(2026, 12, day) for day in (24, 25, 28, 29, 30, 31)]
     cutoff = datetime(session.year, session.month, session.day, 16, 30, tzinfo=SHANGHAI)
     report = run_reconcile(tmp_path, session=session, db=db_session, outcome_base_days=bases, as_of=cutoff)
     assert report["consumer_identity"]["state"] == "NOT_RUN"
@@ -54,11 +74,21 @@ def test_reconcile_outcomes_mature_or_pending_and_report_local(tmp_path, bootstr
     newest = by_base[session.isoformat()]
     assert newest["t1"]["state"] == "PENDING_OUTCOME" and newest["t5"]["state"] == "PENDING_OUTCOME"
     oldest = by_base[bases[0].isoformat()]
-    # Bootstrapped bars are mock and have no same-vintage comparable price proof.
+    # Mock bars have no same-vintage comparable price proof.
+    assert oldest["t1"]["reason"] == "settled_comparable_price_evidence_missing"
     assert oldest["t1"]["state"] == "UNKNOWN"
     assert report["state"] == "INCOMPLETE"
     saved = json.loads((tmp_path / "receipts" / "reconcile" / f"reconcile_{session.isoformat()}.json").read_text())
     assert saved["delivery"]["counts"] == {"MATCHED": 1}
+
+
+def test_closed_base_day_cannot_start_a_pending_outcome(outcome_db):
+    from app.workspace.local_reconcile import realised_outcomes
+
+    db, inst = outcome_db
+    row, = realised_outcomes(db, [inst.ts_code], date(2027, 1, 1),
+                             as_of=datetime(2027, 1, 1, 16, 30, tzinfo=SHANGHAI))
+    assert row["t1"] == row["t5"] == {"state": "UNKNOWN", "reason": "calendar_unverified"}
 
 
 def test_reconcile_without_matched_bundle_has_no_outcomes(tmp_path):
